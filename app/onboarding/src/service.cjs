@@ -3,19 +3,22 @@ const path=require('node:path');
 const os=require('node:os');
 const crypto=require('node:crypto');
 const {providers,voices,connections}=require('./catalog.cjs');
-const {atomic,exists,realDirectory,run,terminal}=require('./system.cjs');
+const {atomic,exists,isInsideDir,realDirectory,run,terminal}=require('./system.cjs');
 const runtime=require('./ahi-runtime.cjs');
 const {isLang,systemLang,t}=require('../ui/i18n.js');
 const STEPS=['space','folder','models','brain','voice','remote','connections','ready'];
 // The installed AHI runtime runs its agents on Claude only (src/claude-invoke.ts), so setup requires Claude and makes it
 // the default brain. Other providers can still be connected and are kept for when the runtime can route to them.
 const BRAIN='claude';
+// The setup answers a finish depends on (the language is not one: it follows Settings and never reopens setup).
+const answers=s=>JSON.stringify([s.owner,s.workspace,s.selected,s.brain,s.connections]);
 class SetupService {
   // ahi = { serverDir, seed, port }: the bundled AHI server and the hidden OS folder's seed (absent = setup handoff only).
   // inWindow: the desktop app shows AHI in its own window (else Open AHI opens the browser).
   // systemLanguages: the OS's preferred languages; a new setup starts in the first one AHI speaks (Hebrew or English).
-  constructor({dataDir,chooseFolder,openExternal,node=process.execPath,npmCli,runner=run,launchTerminal=terminal,keyring,fetcher=fetch,sandboxRoot,ahi,inWindow=false,systemLanguages=[]}={}){
-    Object.assign(this,{dataDir,chooseFolder,openExternal,node,npmCli,runner,launchTerminal,keyring,fetcher,sandboxRoot,ahi,inWindow,systemLanguages});
+  // appDir: the folder the app itself is installed in. An update or uninstall deletes it whole, so no home goes there.
+  constructor({dataDir,chooseFolder,openExternal,node=process.execPath,npmCli,runner=run,launchTerminal=terminal,keyring,fetcher=fetch,sandboxRoot,ahi,inWindow=false,systemLanguages=[],appDir}={}){
+    Object.assign(this,{dataDir,chooseFolder,openExternal,node,npmCli,runner,launchTerminal,keyring,fetcher,sandboxRoot,ahi,inWindow,systemLanguages,appDir});
     this.busy=new Set();
   }
   async init(){
@@ -75,6 +78,7 @@ class SetupService {
     const parent=await realDirectory(chosen,this.language);
     const root=path.basename(parent).toLowerCase()==='ahi'?parent:path.join(parent,'AHI');
     if(this.sandboxRoot&&!root.startsWith(path.resolve(this.sandboxRoot)+path.sep))throw Error(t(this.language,'err.previewSandbox'));
+    if(this.appDir&&isInsideDir(await fs.realpath(this.appDir).catch(()=>path.resolve(this.appDir)),root))throw Error(t(this.language,'err.insideApp'));
     if(await exists(root)){
       await realDirectory(root,this.language);
       const items=await fs.readdir(root);
@@ -116,14 +120,18 @@ class SetupService {
     this.state.step=step;return this.save();
   }
   async patch(values){
+    const before=answers(this.state);
     for(const key of Object.keys(values))if(!['owner','workspace','selected','brain','connections','language'].includes(key))throw Error(t(this.language,'err.unsupportedField'));
     if(values.owner!==undefined){if(typeof values.owner!=='string'||values.owner.length>100)throw Error(t(this.language,'err.nameTooLong'));this.state.owner=values.owner;}
     if(values.workspace!==undefined){if(typeof values.workspace!=='string'||values.workspace.length>100)throw Error(t(this.language,'err.workspaceTooLong'));this.state.workspace=values.workspace;}
     if(values.selected!==undefined){if(!Array.isArray(values.selected)||values.selected.some(id=>!providers[id]))throw Error(t(this.language,'err.unsupportedProvider'));this.state.selected=[...new Set(values.selected)];}
     if(values.brain!==undefined){if(values.brain!==BRAIN)throw Error(t(this.language,'err.needClaude'));if(this.state.providers[values.brain]?.status!=='verified')throw Error(t(this.language,'err.verifiedModel'));this.state.brain=values.brain;}
-    if(values.language!==undefined){if(!isLang(values.language))throw Error(t(this.language,'err.unsupportedLanguage'));this.state.language=values.language;if(Object.keys(values).length===1)return this.save();}
+    if(values.language!==undefined){if(!isLang(values.language))throw Error(t(this.language,'err.unsupportedLanguage'));this.state.language=values.language;}
     if(values.connections!==undefined){if(!Array.isArray(values.connections)||values.connections.some(id=>!connections.includes(id)))throw Error(t(this.language,'err.unsupportedConnection'));this.state.connections=[...new Set(values.connections)];}
-    this.state.completed=false;return this.save();
+    // Only a real change makes a new finish necessary. The setup screens re-save the name on every click, so a
+    // finished owner who opens Setup from the tray and looks around must not land back in setup on the next start.
+    if(answers(this.state)!==before)this.state.completed=false;
+    return this.save();
   }
   async complete(){return this.exclusive('complete',async()=>{
     await this.navigate('ready');

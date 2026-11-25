@@ -17,6 +17,9 @@ async function atomic(file, value) {
   await fs.writeFile(temp,typeof value==='string'?value:JSON.stringify(value,null,2),{mode:0o600,flag:'wx'});
   await fs.rename(temp,file);
 }
+/** Is candidate root itself or inside it? Through relative(), so it holds for backslashes, a drive letter in either
+ * case and another drive (Windows), not just "root/" prefixes. */
+function isInsideDir(root,candidate,p=path){const rel=p.relative(p.resolve(root),p.resolve(candidate));return rel===''||(rel!=='..'&&!rel.startsWith('..'+p.sep)&&!p.isAbsolute(rel));}
 async function exists(file) {try {await fs.lstat(file);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
 async function realDirectory(file, lang='en') {
   const st=await fs.lstat(file);
@@ -60,4 +63,4 @@ async function terminal(command,args,home,{platform=process.platform,launch=spaw
   }
   return {message:t(lang,'setup.msg.terminalOpen')};
 }
-module.exports={cleanEnv,atomic,exists,realDirectory,run,terminal,quoteSh,quotePs};
+module.exports={cleanEnv,atomic,exists,isInsideDir,realDirectory,run,terminal,quoteSh,quotePs};

@@ -4,7 +4,7 @@ const path=require('node:path');
 const {pathToFileURL}=require('node:url');
 const {SetupService}=require('./service.cjs');
 const {RemoteSetup}=require('./remote.cjs');
-const {allowedCall,signIn,sessionLanguage,linuxAutostart}=require('./desktop.cjs');
+const {allowedCall,firstWindow,signIn,sessionLanguage,linuxAutostart}=require('./desktop.cjs');
 const {t,systemLang}=require('../ui/i18n.js');
 let win,winKind,tray,service,remote,starting=null,startAbort=null,stopping=null,stopped=false,quitting=false,trayHintShown=false;
 const headless=app.commandLine.hasSwitch('headless-setup')||process.argv.includes('--headless-setup');
@@ -157,7 +157,7 @@ if(primary)app.whenReady().then(async()=>{
     const child=require('node:child_process').spawn(runtimeNode,[runner,dataDir],{stdio:'inherit',env:{...process.env,...(!app.isPackaged?{AHI_SETUP_NATIVE_BINDING:require.resolve('@napi-rs/keyring')}:{})}});
     const keepAlive=setInterval(()=>{},1000);child.once('error',()=>app.quit());child.once('exit',()=>app.quit());app.on('before-quit',()=>{clearInterval(keepAlive);child.kill();});process.once('SIGTERM',()=>{child.kill();app.quit();});process.once('SIGINT',()=>{child.kill();app.quit();});return;
   }
-  service=new SetupService({dataDir,systemLanguages:systemLanguages(),node:runtimeNode,npmCli:app.isPackaged?path.join(process.resourcesPath,'app.asar.unpacked/node_modules/npm/bin/npm-cli.js'):undefined,keyring,sandboxRoot:sandbox,inWindow:true,
+  service=new SetupService({dataDir,systemLanguages:systemLanguages(),node:runtimeNode,npmCli:app.isPackaged?path.join(process.resourcesPath,'app.asar.unpacked/node_modules/npm/bin/npm-cli.js'):undefined,keyring,sandboxRoot:sandbox,inWindow:true,appDir:app.isPackaged?path.dirname(app.getPath('exe')):undefined,
     chooseFolder:async()=>{const picked=await dialog.showOpenDialog(win,{title:t(L(),'dialog.chooseFolder'),properties:['openDirectory','createDirectory']});return picked.canceled?null:picked.filePaths[0];},
     openExternal:url=>shell.openExternal(url),
     // The bundled AHI server and the hidden OS folder's seed: packaged resources, or this repo while developing.
@@ -185,7 +185,8 @@ if(primary)app.whenReady().then(async()=>{
   await applyLoginItem();
   app.on('activate',showMain); // the Mac dock icon
   // Set up already: AHI itself (the start screen starts it, then hands over). First run: the setup screens.
-  if(!service.state.completed)await openWindow('setup',setupUrl);else if(hiddenStart)await startHidden();else await openWindow('start',startUrl);
+  const first=firstWindow({completed:service.state.completed,hiddenStart});
+  if(first==='setup')await openWindow('setup',setupUrl);else if(first==='hidden')await startHidden();else await openWindow('start',startUrl);
 }).catch(error=>{logLine(`AHI could not open: ${error.stack||error.message}`);if(headless)process.stderr.write(`AHI Setup server could not start. Check application folder access and that port 4189 is free. Error class: ${error.code||error.name}\n`);else dialog.showErrorBox(t(L(),'dialog.couldNotOpenTitle'),t(L(),'dialog.couldNotOpenBody'));quitting=true;app.quit();});
 // Closing the window keeps AHI running, so the last window closing is not a quit.
 app.on('window-all-closed',()=>{if(headless)app.quit();});
