@@ -25,6 +25,8 @@ const wrapper = path.join(work, 'wine.sh');
 fs.writeFileSync(wrapper, `#!/bin/sh\nexport WINEPREFIX="$AHI_E2E_PREFIX" HOME="$AHI_E2E_HOME" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" DISPLAY=\nexec "${WINE}" "$@"\n`, { mode: 0o755 });
 const wineEnv = (prefix) => ({ ...process.env, AHI_E2E_PREFIX: prefix, AHI_E2E_HOME: path.join(path.dirname(prefix), 'home') });
 const wine = (prefix, args, timeout = 600000) => spawnSync(wrapper, args, { env: wineEnv(prefix), encoding: 'utf8', timeout });
+// wineserver is its own program (not one wine runs): -w waits for the prefix to go idle, -k stops it.
+const wineserver = (prefix, flag) => spawnSync(path.join(path.dirname(WINE), 'wineserver'), [flag], { env: { ...wineEnv(prefix), WINEPREFIX: prefix }, timeout: 120000 });
 
 function newPrefix(dir) {
   fs.mkdirSync(path.join(dir, 'home'), { recursive: true });
@@ -36,7 +38,7 @@ function newPrefix(dir) {
   // - wine's powershell.exe is a stub that answers "yes" to everything, so the installer thinks AHI is running and
   //   gives up. Without it the template uses its own tasklist fallback, as on a Windows without PowerShell.
   wine(prefix, ['reg', 'add', 'HKCU\\Software\\Wine\\Drivers', '/v', 'Graphics', '/d', 'null', '/f']);
-  wine(prefix, ['wineserver', '-w']);
+  wineserver(prefix, '-w');
   for (const sys of ['system32', 'syswow64']) fs.rmSync(path.join(prefix, 'drive_c', 'windows', sys, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), { force: true });
   return prefix;
 }
@@ -121,7 +123,7 @@ function scenario(name, fn) {
   fs.mkdirSync(path.join(dir, 'home'), { recursive: true });
   log(`--- ${name}`);
   try { fn(machine(path.join(dir, 'prefix'))); } catch (e) { check(`${name}: ran`, false, e.message); }
-  wine(path.join(dir, 'prefix'), ['wineserver', '-k']);
+  wineserver(path.join(dir, 'prefix'), '-k');
   if (!keep) fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -144,6 +146,7 @@ function legacy(m, folder, homeRel) {
 function expectSetAside(m, name, folder, intact, newFolder = `${m.profile}\\AppData\\Local\\Programs\\AHI`) {
   check(`${name}: every file of the home is there`, intact().length === 0, intact().join(', '));
   check(`${name}: the old app's files are left, untouched`, fs.existsSync(path.join(m.linux(folder), 'AHI.exe')) && fs.existsSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt')));
+  check(`${name}: the old uninstaller was set aside, not run`, fs.existsSync(path.join(m.linux(folder), 'Uninstall AHI.exe.set-aside-by-AHI')) && !fs.existsSync(path.join(m.linux(folder), 'Uninstall AHI.exe')));
   check(`${name}: this version is in its own folder`, fs.existsSync(path.join(m.linux(newFolder), 'AHI.exe')), newFolder);
   const entries = ahiEntries(m);
   check(`${name}: one uninstall registration, the new one`, entries.length === 1 && entries[0][1].UninstallString.includes(`${newFolder}\\`) && !(entries[0][1].QuietUninstallString || '').includes(`${folder}\\`), JSON.stringify(entries.map(([, v]) => v.UninstallString)));
@@ -206,6 +209,79 @@ scenario('legacy-empty-install-location', (m) => {
   check('empty InstallLocation: it is empty', installKey(m)?.[1]?.InstallLocation === undefined);
   installs(m, 'empty InstallLocation');
   expectSetAside(m, 'empty InstallLocation', folder, intact);
+});
+
+scenario('upgrade-delete-app-data-home-in-appdata', (m) => {
+  // 0.2.5 in its default folder, a home in AppData\Roaming\AHI, the update run with --delete-app-data: the old
+  // uninstaller would delete that folder. It must never run; this version goes beside the old folder.
+  const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
+  if (m.run(OLD, ['/S']) !== 0) throw Error('0.2.5 did not install');
+  fs.writeFileSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt'), 'old');
+  const intact = makeHome(m.linux(`${m.profile}\\AppData\\Roaming\\AHI`));
+  wine(m.prefix, ['reg', 'add', RUN, '/v', 'electron.app.AHI', '/d', `"${folder}\\AHI.exe" --hidden`, '/f']);
+  const code = m.run(NEW, ['/S', '--delete-app-data']);
+  check('--delete-app-data upgrade: installs', code === 0, `exit ${code}`);
+  expectSetAside(m, '--delete-app-data upgrade', folder, intact, `${m.profile}\\AppData\\Local\\Programs\\AHI app`);
+});
+
+/** A link inside FOLDER to a home elsewhere (wine shows a unix symlink as a reparse point, as a junction is). */
+function linkedHome(m, folder) {
+  const target = m.linux('C:\\elsewhere\\My AI\\AHI');
+  const intact = makeHome(target);
+  fs.symlinkSync(target, path.join(m.linux(folder), 'resources', 'linked'));
+  return intact;
+}
+
+scenario('control-0.2.5-follows-a-link', (m) => {
+  // Why links count as homes: the old uninstaller deletes through them.
+  const folder = 'C:\\apps\\AHI';
+  if (m.run(OLD, ['/S', `/D=${folder}`]) !== 0) throw Error('0.2.5 did not install');
+  const intact = linkedHome(m, folder);
+  m.run(OLD, ['/S']);
+  check('control: 0.2.5 over 0.2.5 deletes a home behind a link (the danger is real)', intact().length > 0, `${intact().length} files gone`);
+});
+
+scenario('legacy-link-under-the-old-folder', (m) => {
+  const folder = 'C:\\apps\\AHI';
+  if (m.run(OLD, ['/S', `/D=${folder}`]) !== 0) throw Error('0.2.5 did not install');
+  fs.writeFileSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt'), 'old');
+  const intact = linkedHome(m, folder);
+  wine(m.prefix, ['reg', 'add', RUN, '/v', 'electron.app.AHI', '/d', `"${folder}\\AHI.exe" --hidden`, '/f']);
+  installs(m, 'link');
+  expectSetAside(m, 'link', folder, intact);
+});
+
+scenario('fresh-install-d-into-a-home', (m) => {
+  // /D= still sets the folder: pointed at a home, this version refuses and changes nothing.
+  const folder = 'C:\\homes\\My AI\\AHI';
+  const intact = makeHome(m.linux(folder));
+  const code = m.run(NEW, ['/S', `/D=${folder}`]);
+  check('/D= into a home: refused', code === 2, `exit ${code}`);
+  check('/D= into a home: the home is intact and nothing was put there', intact().length === 0 && !fs.existsSync(path.join(m.linux(folder), 'AHI.exe')));
+  check('/D= into a home: no registration', ahiEntries(m).length === 0);
+});
+
+scenario('machine-legacy-stops', (m) => {
+  // An earlier install for everyone holding a home: not migrated; the installer stops and changes nothing.
+  const folder = 'C:\\machine\\AHI';
+  if (m.run(OLD, ['/S', '/allusers', `/D=${folder}`]) !== 0) throw Error('0.2.5 did not install for everyone');
+  const intact = makeHome(path.join(m.linux(folder), 'Shared', 'AHI'));
+  const before = JSON.stringify(m.reg('HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'));
+  const code = m.run(NEW, ['/S']);
+  check('machine legacy: stops', code === 2, `exit ${code}`);
+  check('machine legacy: the home is intact', intact().length === 0, intact().join(', '));
+  check('machine legacy: the old app and its uninstaller are as they were', fs.existsSync(path.join(m.linux(folder), 'AHI.exe')) && fs.existsSync(path.join(m.linux(folder), 'Uninstall AHI.exe')));
+  check('machine legacy: its registration is as it was', JSON.stringify(m.reg('HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall')) === before);
+  check('machine legacy: nothing installed for this user', !fs.existsSync(m.linux(`${m.profile}\\AppData\\Local\\Programs\\AHI\\AHI.exe`)) && ahiEntries(m).length === 0);
+});
+
+scenario('uninstall-refuses-a-link-inside', (m) => {
+  const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
+  if (m.run(NEW, ['/S']) !== 0) throw Error('this version did not install');
+  const intact = linkedHome(m, folder);
+  const code = m.run(path.join(m.linux(folder), 'Uninstall AHI.exe'), ['/S', `_?=${folder}`]);
+  check('uninstall, link inside: refused', code === 2, `exit ${code}`);
+  check('uninstall, link inside: the home behind it is intact, nothing removed', intact().length === 0 && fs.existsSync(path.join(m.linux(folder), 'AHI.exe')));
 });
 
 scenario('uninstall-refuses-a-home-inside', (m) => {
