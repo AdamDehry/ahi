@@ -26,7 +26,23 @@ class SetupService {
     this.file=path.join(this.dataDir,'setup.json');
     if(await exists(this.file)){this.state=JSON.parse(await fs.readFile(this.file,'utf8'));if(this.state.version!==1)throw Error(t(this.language,'err.otherVersion'));}
     else this.state={version:1,id:crypto.randomUUID(),step:'space',owner:'',workspace:'My AHI',root:null,selected:[],providers:{},brain:null,voice:{},remote:{stage:'later'},connections:[],completed:false,language:systemLang(this.systemLanguages)};
+    await this.repairFinished();
     return this.snapshot();
+  }
+  /** Up to 0.2.5 the setup screens re-saving an unchanged name marked a finished setup unfinished (see patch()), and
+   * that was saved. Put it back, but only when this home's own marker is this setup's and its finish record holds
+   * exactly the answers saved now: then it is the very setup that finished, and nothing changed since. Never throws. */
+  async repairFinished(){
+    const s=this.state;
+    if(s.completed||!s.folderReady||s.brain!==BRAIN||s.providers[BRAIN]?.status!=='verified'||!s.owner.trim()||!s.workspace.trim())return;
+    try{
+      const managed=await this.managed(); // refuses a home whose setup-owner.json is another setup's
+      const handoff=JSON.parse(await fs.readFile(path.join(managed,'setup-handoff.json'),'utf8'));
+      const same=handoff.setupId===s.id&&handoff.root===s.root&&handoff.owner===s.owner&&handoff.workspace===s.workspace&&handoff.defaultBrain===s.brain&&JSON.stringify(handoff.pendingConnections)===JSON.stringify(s.connections);
+      // With the bundled server, a finish also made the owner's sign-in; without it, it never completed.
+      if(!same||(this.ahi&&!await exists(path.join(managed,'state','users.json'))))return;
+      s.completed=true;await this.save();
+    }catch{/* no home, another setup's home, or no finish record: setup really is unfinished */}
   }
   snapshot(){return structuredClone({...this.state,catalog:{providers,voices},platform:process.platform,ahiReady:!!this.ahi,ahiUrl:this.ahiUrl||null,inWindow:this.inWindow,...(this.freshToken?{token:this.freshToken}:{})});}
   async save(){const record=structuredClone(this.state);this.saveChain=(this.saveChain||Promise.resolve()).catch(()=>{}).then(()=>atomic(this.file,record));await this.saveChain;return this.snapshot();}

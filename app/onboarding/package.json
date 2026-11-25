@@ -16,7 +16,8 @@
     "pack": "node scripts/package.cjs --dir",
     "dist": "node scripts/package.cjs",
     "test:native": "node scripts/native-smoke.cjs",
-    "test:packaged": "node scripts/packaged-smoke.cjs"
+    "test:packaged": "node scripts/packaged-smoke.cjs",
+    "check:installer": "node scripts/installer-compile-check.cjs"
   },
   "dependencies": {
     "@napi-rs/keyring": "2.1.2",
@@ -147,7 +148,7 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
+      "allowToChangeInstallationDirectory": false,
       "deleteAppDataOnUninstall": false,
       "shortcutName": "AHI",
       "createStartMenuShortcut": true,

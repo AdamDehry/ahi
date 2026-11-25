@@ -232,34 +232,20 @@ async function createThumbnail(userId: string, id: string, filePath: string): Pr
 
 /** The model's input edge: past 1568 px it downsizes anyway. */
 const MODEL_EDGE = 1568;
-/** The largest original sent unchanged (its base64 stays under the API's 5 MB image limit). Only for when sharp
- *  cannot make the smaller copy. */
-const MODEL_RAW_MAX_BYTES = 3_700_000;
-
-/** Width and height are 0 when the original went unchanged (not measured). */
+/** Width and height of the copy the model is shown. */
 export type ModelImage = Pick<ScreenFrame, "mime" | "data" | "width" | "height">;
-
-/** What a file's first bytes say it is, among the types the model reads as they are; null for anything else. The
- *  declared type and the file name are the sender's word, not the file's. */
-export function sniffImageType(head: Uint8Array): ModelImage["mime"] | null {
-  const at = (offset: number, bytes: number[]) => bytes.every((b, i) => head[offset + i] === b);
-  if (at(0, [0xff, 0xd8, 0xff])) return "image/jpeg";
-  if (at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
-  if (at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) return "image/webp"; // RIFF....WEBP
-  return null;
-}
 
 /**
  * The copy of a stored image the model is shown inline: auto-rotated, at most 1568 px on the long edge, JPEG, with
  * transparency on white (JPEG has none, and a black logo on a clear background would otherwise turn all black).
- * The original stays as it was saved. When sharp cannot read it (an install without its native module, a format it
- * lacks) the original goes unchanged if its own bytes say it is a JPEG, PNG or WebP the model takes at its size.
- * Otherwise null: the agent is told the picture could not be read. Never throws: one bad picture never fails a turn.
+ * The original stays as it was saved. Only a picture sharp fully decodes is ever shown: anything it cannot read (not
+ * an image, a truncated one, a format it lacks) is null, and the agent is told the picture could not be read; a
+ * broken image sent inline could fail the whole turn. Never throws.
  */
 export async function modelImage(filePath: string, mime: string): Promise<ModelImage | null> {
   try {
     const sharp = (await import("sharp")).default;
-    const { data, info } = await sharp(filePath)
+    const { data, info } = await sharp(filePath, { failOn: "warning" })
       .rotate()
       .resize({ width: MODEL_EDGE, height: MODEL_EDGE, fit: "inside", withoutEnlargement: true })
       .flatten({ background: "#ffffff" })
@@ -267,16 +253,7 @@ export async function modelImage(filePath: string, mime: string): Promise<ModelI
       .toBuffer({ resolveWithObject: true });
     return { mime: "image/jpeg", data, width: info.width, height: info.height };
   } catch (err) {
-    try {
-      if (statSync(filePath).size <= MODEL_RAW_MAX_BYTES) {
-        const data = readFileSync(filePath);
-        const type = sniffImageType(data);
-        if (type) return { mime: type, data, width: 0, height: 0 };
-      }
-    } catch {
-      /* unreadable: below */
-    }
-    console.warn(`[media] no model copy of ${basename(filePath)} (declared ${baseMime(mime) || "no type"}): ${(err as Error).message}`);
+    console.warn(`[media] ${basename(filePath)} (declared ${baseMime(mime) || "no type"}) could not be read as a picture: ${(err as Error).message}`);
     return null;
   }
 }
@@ -286,7 +263,7 @@ export interface ChatPictures {
   frames: ScreenFrame[];
   /** Ids of the attachments shown inline. */
   shown: Set<string>;
-  /** Ids of pictures that could not be read (not a real image, or too large with no smaller copy). */
+  /** Ids of pictures sharp could not decode (not an image, truncated, a format it lacks): never sent inline. */
   unreadable: Set<string>;
 }
 
