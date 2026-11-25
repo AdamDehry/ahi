@@ -2016,8 +2016,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     // further one, which is what the lock exists to stop.
     // Pictures also go to the model inline, as images it sees on this turn;
     // the list says which, so it opens only the files it was not shown.
-    const pictures = cargo.some((m) => m.type === "image") ? await chatPictures(cargo) : null;
-    const shown = pictures?.shown ?? new Set<string>();
+    const { frames: pictures, shown } = await chatPictures(cargo);
     const cargoPreamble = cargo.length
       ? `[The user attached ${cargo.length} file${cargo.length === 1 ? "" : "s"}, in order:\n` +
         cargo
@@ -2045,7 +2044,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
       abortSignal,
       onStreamEvent: (e) => broadcastEvent(scopedStreamEvent(e, user)),
       thread: { userId: user.userId, excludeMessageId: inEvent.meta?.messageId ?? null },
-      pictures: pictures?.frames,
+      pictures,
     })).then((result) =>
       // Same reply path as an app voice note: files the agent made land in
       // the chat, and an always-voice agent (Miriam) answers in a voice note

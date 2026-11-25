@@ -237,13 +237,8 @@ const MODEL_EDGE = 1568;
 const MODEL_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MODEL_RAW_MAX_BYTES = 3_700_000;
 
-export interface ModelImage {
-  mime: "image/jpeg" | "image/png" | "image/webp";
-  data: Buffer;
-  /** 0 when the original went unchanged (not measured). */
-  width: number;
-  height: number;
-}
+/** Width and height are 0 when the original went unchanged (not measured). */
+export type ModelImage = Pick<ScreenFrame, "mime" | "data" | "width" | "height">;
 
 /**
  * The copy of a stored image the model is shown inline: auto-rotated, at most 1568 px on the long edge, JPEG. The
@@ -279,15 +274,15 @@ export async function modelImage(filePath: string, mime: string): Promise<ModelI
  * no model copy is left out here; the message text still names its path.
  */
 export async function chatPictures(cargo: MediaRef[]): Promise<{ frames: ScreenFrame[]; shown: Set<string> }> {
+  const images = await Promise.all(cargo.map((m) => (m.type === "image" ? modelImage(m.path, m.mime) : null)));
   const frames: ScreenFrame[] = [];
   const shown = new Set<string>();
-  for (const m of cargo) {
-    if (m.type !== "image") continue;
-    const image = await modelImage(m.path, m.mime);
-    if (!image) continue;
+  cargo.forEach((m, i) => {
+    const image = images[i];
+    if (!image) return;
     frames.push({ ...image, capturedAt: Date.now(), label: `the attached picture "${m.originalName}"` });
     shown.add(m.id);
-  }
+  });
   return { frames, shown };
 }
 
