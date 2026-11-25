@@ -99,6 +99,7 @@ export const en = {
   // Voice notes
   "media.pauseVoiceNote": "Pause voice note",
   "media.playVoiceNote": "Play voice note",
+  "media.couldNotPlay": "Couldn't play this. Try again in a moment.",
   "media.playbackSpeed": "Playback speed",
   "media.transcriptCaps": "TRANSCRIPT",
 
@@ -226,6 +227,7 @@ export const he: Record<keyof typeof en, string> = {
 
   "media.pauseVoiceNote": "השהיית ההודעה הקולית",
   "media.playVoiceNote": "השמעת ההודעה הקולית",
+  "media.couldNotPlay": "לא הצלחנו להשמיע את זה. נסו שוב בעוד רגע.",
   "media.playbackSpeed": "מהירות השמעה",
   "media.transcriptCaps": "תמליל",
 

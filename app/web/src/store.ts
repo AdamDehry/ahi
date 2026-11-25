@@ -6,7 +6,8 @@ import { BOT_ORDER, isPrivate } from "./lib/types";
 import type { ConnectionStatus } from "./lib/ws";
 import { loadSnapshot, saveSnapshot, type AnswerLink } from "./lib/cache";
 import { answersFor, MAX_ANSWERS, type SentAnswer } from "./lib/answers";
-import { setLang, t, type Key } from "./i18n";
+import { getLang, setLang, t, type Key } from "./i18n";
+import { saveLanguage } from "./lib/prefs";
 
 export interface StreamState {
   streamId: string;
@@ -433,6 +434,9 @@ function stampIsCurrent(stamp: AuthStamp): boolean {
 function userChange(user: UserPublic | null): Partial<AppState> {
   // The saved language rides on the session: a new device opens in it without a reload.
   if (user?.language) setLang(user.language);
+  // Never saved, but the app is showing another language (picked at sign-in, or the device's own): the agents
+  // follow the server's copy, so it is saved there — the app in Hebrew means Hebrew answers.
+  else if (user && getLang() !== "en") void saveLanguage(getLang());
   if ((user?.userId ?? null) === (state.user?.userId ?? null)) return {};
   authGeneration++;
   return { bills: null, billSettings: null, attentionDismissed: loadDismissed(user?.userId) };

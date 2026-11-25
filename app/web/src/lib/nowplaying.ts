@@ -20,6 +20,9 @@ let audio: HTMLAudioElement | null = null;
 let currentId: string | null = null;
 let playing = false;
 let progress = 0; // 0..1 for the currentId note
+// The note whose last play failed (the file would not load, or the browser
+// refused it). Pressing play used to do nothing at all in that case.
+let failedId: string | null = null;
 const listeners = new Set<() => void>();
 const emit = () => {
   for (const l of listeners) l();
@@ -41,13 +44,31 @@ export function voicePlaying(id: string): boolean {
 export function voiceProgress(id: string): number {
   return currentId === id ? progress : 0;
 }
+export function voiceFailed(id: string): boolean {
+  return failedId === id;
+}
+
+function fail(id: string): void {
+  playing = false;
+  failedId = id;
+  emit();
+}
 
 export function playVoice(id: string, url: string, speed: number): void {
-  if (currentId !== id) {
+  // A failed note gets a fresh element: the old one stays broken.
+  const retry = failedId === id;
+  failedId = null;
+  if (currentId !== id || retry) {
     audio?.pause();
-    audio = new Audio(url);
+    const el = new Audio(url);
+    audio = el;
     currentId = id;
     progress = 0;
+    // A load failure after play() was accepted (the file 404s, the
+    // connection drops) only shows here.
+    el.addEventListener("error", () => {
+      if (audio === el) fail(id);
+    });
     audio.addEventListener("timeupdate", () => {
       if (audio!.duration) {
         progress = audio!.currentTime / audio!.duration;
@@ -68,14 +89,18 @@ export function playVoice(id: string, url: string, speed: number): void {
   }
   audio!.playbackRate = speed;
   claimPlayback(audio!); // one player at a time, notes + TTS alike
+  emit();
   void audio!.play()
     .then(() => {
       playing = true;
       emit();
     })
-    .catch(() => {
-      playing = false;
-      emit();
+    .catch((err: unknown) => {
+      // Paused before it started (another note, a quick second tap) is not a failure.
+      if ((err as { name?: string } | null)?.name === "AbortError") {
+        playing = false;
+        emit();
+      } else fail(id);
     });
 }
 

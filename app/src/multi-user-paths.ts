@@ -1,7 +1,7 @@
 import { AI_ROOT } from "./ai-root.js";
 import { accessSync, constants, existsSync, mkdirSync, renameSync, writeFileSync } from "fs";
 import { homedir } from "os";
-import { dirname, join, resolve } from "path";
+import path, { dirname, join, resolve } from "path";
 
 export interface MultiUserDataPaths {
   userId: string;
@@ -111,6 +111,16 @@ export function warnDeprecatedPath(key: string, legacyPath: string, canonicalPat
   console.warn(
     `[multi-user-paths] deprecated legacy path in use: ${legacyPath} -> canonical ${canonicalPath}`,
   );
+}
+
+/**
+ * Is `candidate` the folder `root` or inside it? Asked through `relative`, never as a `root + "/"` prefix: on
+ * Windows a resolved path uses backslashes and its drive letter's case varies, so a slash prefix refuses every file.
+ * `p` is the platform's path module; tests pass `path.win32`.
+ */
+export function isInsideDir(root: string, candidate: string, p: typeof path = path): boolean {
+  const rel = p.relative(p.resolve(root), p.resolve(candidate));
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + p.sep) && !p.isAbsolute(rel));
 }
 
 export function safeSegment(value: string | undefined | null, fallback: string): string {

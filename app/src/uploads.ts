@@ -1,7 +1,7 @@
 import { ownerUserId } from "./users.js";
 import { readdirSync, statSync, unlinkSync, existsSync, mkdirSync, renameSync, rmdirSync } from "fs";
 import { writeFile } from "fs/promises";
-import { join } from "path";
+import { extname, join } from "path";
 import { ensureDir, multiUserPaths, safeSegment, warnDeprecatedPath } from "./multi-user-paths.js";
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
@@ -77,13 +77,38 @@ export async function saveFile(
   if (data.byteLength > MAX_FILE_SIZE) {
     throw new Error("File too large (max 50MB)");
   }
-  const safe = name.replace(/[/\\]/g, "");
   const cat = safeSegment(category, DEFAULT_CONVERSATION_ID);
   const dir = multiUserPaths(userId).filesDir(cat);
   ensureDir(dir);
-  const full = join(dir, safe);
-  await writeFile(full, Buffer.from(data));
-  return `${cat}/${safe}`;
+  // Never over an existing file: every pasted screenshot is "image.png", and an earlier message still shows
+  // the picture it was sent with. "wx" makes the check and the write one step, so two uploads cannot collide.
+  for (let i = 1; ; i++) {
+    const candidate = numbered(safeFileName(name), i);
+    try {
+      await writeFile(join(dir, candidate), Buffer.from(data), { flag: "wx" });
+      return `${cat}/${candidate}`;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+  }
+}
+
+/**
+ * A file name every OS can store: no path separators, none of the characters Windows refuses (:*?"<>|), no
+ * control characters, no leading dot (hidden from the list) or trailing dot/space, and never a Windows device
+ * name (CON, NUL, COM1…). Hebrew letters, spaces and the extension stay as they were.
+ */
+export function safeFileName(name: string): string {
+  const cleaned = name.replace(/[\u0000-\u001f<>:"/\\|?*]/g, "").replace(/^[. ]+|[. ]+$/g, "");
+  const device = /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(cleaned.split(".")[0]);
+  return device ? `_${cleaned}` : cleaned || "file";
+}
+
+/** "photo.png", then "photo-2.png", "photo-3.png"… */
+function numbered(name: string, i: number): string {
+  if (i === 1) return name;
+  const ext = extname(name);
+  return `${name.slice(0, name.length - ext.length)}-${i}${ext}`;
 }
 
 export function deleteFile(userId: string, name: string): boolean {
@@ -169,16 +194,10 @@ export function deleteCategory(userId: string, name: string): { ok: true } | { o
   const fallback = paths.filesDir(DEFAULT_CONVERSATION_ID);
   ensureDir(fallback);
   for (const entry of readdirSync(dir).filter((f) => !f.startsWith("."))) {
-    let target = join(fallback, entry);
-    if (existsSync(target)) {
-      // Collision in general/ — keep both, suffix the incoming file.
-      const dot = entry.lastIndexOf(".");
-      const stem = dot > 0 ? entry.slice(0, dot) : entry;
-      const ext = dot > 0 ? entry.slice(dot) : "";
-      let i = 2;
-      while (existsSync(target)) target = join(fallback, `${stem}-${i++}${ext}`);
-    }
-    renameSync(join(dir, entry), target);
+    // Collision in general/ — keep both, suffix the incoming file.
+    let i = 1;
+    while (existsSync(join(fallback, numbered(entry, i)))) i++;
+    renameSync(join(dir, entry), join(fallback, numbered(entry, i)));
   }
   rmdirSync(dir);
   return { ok: true };

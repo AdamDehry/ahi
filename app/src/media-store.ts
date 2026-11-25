@@ -4,7 +4,8 @@ import { randomUUID } from "crypto";
 import { basename, dirname, extname, join, resolve } from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
-import { atomicWriteJson, ensureDir, multiUserPaths } from "./multi-user-paths.js";
+import { atomicWriteJson, ensureDir, isInsideDir, multiUserPaths } from "./multi-user-paths.js";
+import type { ScreenFrame } from "./voice/screen-frame.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -229,6 +230,67 @@ async function createThumbnail(userId: string, id: string, filePath: string): Pr
   }
 }
 
+/** The model's input edge: past 1568 px it downsizes anyway. */
+const MODEL_EDGE = 1568;
+/** Types the model reads as they are, and the largest original sent unchanged (its base64 stays under the API's
+ *  5 MB image limit). Only for when sharp cannot make the smaller copy. */
+const MODEL_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const MODEL_RAW_MAX_BYTES = 3_700_000;
+
+export interface ModelImage {
+  mime: "image/jpeg" | "image/png" | "image/webp";
+  data: Buffer;
+  /** 0 when the original went unchanged (not measured). */
+  width: number;
+  height: number;
+}
+
+/**
+ * The copy of a stored image the model is shown inline: auto-rotated, at most 1568 px on the long edge, JPEG. The
+ * original stays as it was saved. When sharp cannot read it (an install without its native module, a format it
+ * lacks) the original goes unchanged if the model takes its type and size; otherwise null, and the agent still has
+ * the file's path to open.
+ */
+export async function modelImage(filePath: string, mime: string): Promise<ModelImage | null> {
+  try {
+    const sharp = (await import("sharp")).default;
+    const { data, info } = await sharp(filePath)
+      .rotate()
+      .resize({ width: MODEL_EDGE, height: MODEL_EDGE, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 82 })
+      .toBuffer({ resolveWithObject: true });
+    return { mime: "image/jpeg", data, width: info.width, height: info.height };
+  } catch (err) {
+    const type = baseMime(mime) as ModelImage["mime"];
+    try {
+      if (MODEL_MIMES.has(type) && statSync(filePath).size <= MODEL_RAW_MAX_BYTES) {
+        return { mime: type, data: readFileSync(filePath), width: 0, height: 0 };
+      }
+    } catch {
+      /* unreadable: below */
+    }
+    console.warn(`[media] no model copy of ${basename(filePath)} (${type}): ${(err as Error).message}`);
+    return null;
+  }
+}
+
+/**
+ * The pictures among a chat message's attachments, as inline images for the model, in send order. A picture with
+ * no model copy is left out here; the message text still names its path.
+ */
+export async function chatPictures(cargo: MediaRef[]): Promise<{ frames: ScreenFrame[]; shown: Set<string> }> {
+  const frames: ScreenFrame[] = [];
+  const shown = new Set<string>();
+  for (const m of cargo) {
+    if (m.type !== "image") continue;
+    const image = await modelImage(m.path, m.mime);
+    if (!image) continue;
+    frames.push({ ...image, capturedAt: Date.now(), label: `the attached picture "${m.originalName}"` });
+    shown.add(m.id);
+  }
+  return { frames, shown };
+}
+
 function baseMime(mime: string): string {
   return (mime || "").split(";")[0].trim().toLowerCase();
 }
@@ -337,10 +399,8 @@ export function resolveMedia(userId: string, id: string): MediaRecord | null {
 }
 
 function isAllowedMediaPath(userId: string, filePath: string): boolean {
-  const fullPath = resolve(filePath);
   const paths = multiUserPaths(userId);
-  const allowedRoots = [paths.mediaRoot, paths.filesRoot].map((p) => resolve(p));
-  return allowedRoots.some((root) => fullPath === root || fullPath.startsWith(root + "/"));
+  return [paths.mediaRoot, paths.filesRoot].some((root) => isInsideDir(root, filePath));
 }
 
 function resolveStoredMediaPath(userId: string, storedPath: string): string | null {
@@ -349,7 +409,7 @@ function resolveStoredMediaPath(userId: string, storedPath: string): string | nu
 
   const paths = multiUserPaths(userId);
   const escapedUser = userId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const legacyMatch = fullPath.match(new RegExp(`/business/${escapedUser}/(media|files)/(.+)$`));
+  const legacyMatch = fullPath.match(new RegExp(`[\\\\/]business[\\\\/]${escapedUser}[\\\\/](media|files)[\\\\/](.+)$`));
   if (legacyMatch) {
     const [, bucket, rest] = legacyMatch;
     const root = bucket === "media" ? paths.mediaRoot : paths.filesRoot;
@@ -396,7 +456,6 @@ export function contentDisposition(kind: "inline" | "attachment", name: string):
 export function mediaThumbPath(record: MediaRecord): string | null {
   if (!record.thumbPath) return null;
   const fullPath = resolve(record.thumbPath);
-  const thumbRoot = resolve(join(dirname(mediaIndexPath(record.userId)), "thumbs"));
-  if (fullPath !== thumbRoot && !fullPath.startsWith(thumbRoot + "/")) return null;
+  if (!isInsideDir(join(dirname(mediaIndexPath(record.userId)), "thumbs"), fullPath)) return null;
   return existsSync(fullPath) ? fullPath : null;
 }

@@ -2,6 +2,7 @@ import { readFileSync, existsSync } from "fs";
 import { canonicalAgentId } from "./agent-rename.js";
 import { resolve } from "path";
 import { userLanguage, type Language } from "./ui-prefs.js";
+import { appPrincipalChatId, isAppPrincipalChatId } from "./session-map.js";
 
 /**
  * Multi-user token registry.
@@ -170,6 +171,12 @@ export function resolveSenderName(chatId: number | undefined | null): string {
 
 /** Resolve a chatId to a userId. Returns null if no match. */
 export function resolveUserId(chatId: number | undefined | null): string | null {
+  // A user with no Telegram (every desktop install) chats in the app under an id derived from their own userId,
+  // in a band no Telegram id can occupy. Without this, their turns ran as nobody: no language, no place, no
+  // personal memory.
+  if (chatId != null && isAppPrincipalChatId(chatId)) {
+    return loadUsers().find((u) => appPrincipalChatId(u.userId) === chatId)?.userId ?? null;
+  }
   return lookupByChatId(chatId)?.userId ?? null;
 }
 

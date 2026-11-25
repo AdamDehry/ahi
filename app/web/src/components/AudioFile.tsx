@@ -1,6 +1,6 @@
 import { memo, useSyncExternalStore } from "react";
 import type { MediaRef } from "../lib/types";
-import { pauseVoice, playVoice, seekVoice, subscribeVoice, voicePlaying, voiceProgress } from "../lib/nowplaying";
+import { pauseVoice, playVoice, seekVoice, subscribeVoice, voiceFailed, voicePlaying, voiceProgress } from "../lib/nowplaying";
 import { formatDuration, formatSize, mediaUrl } from "../lib/mediaFormat";
 import { IconDownload, IconPlay } from "./icons";
 import { useT } from "../i18n";
@@ -19,6 +19,7 @@ const AudioFile = memo(function AudioFile({ media }: { media: MediaRef }) {
   const t = useT();
   const playing = useSyncExternalStore(subscribeVoice, () => voicePlaying(media.id));
   const progress = useSyncExternalStore(subscribeVoice, () => voiceProgress(media.id));
+  const failed = useSyncExternalStore(subscribeVoice, () => voiceFailed(media.id));
   const url = mediaUrl(media.id);
   const meta = [formatDuration(media.durationSec), formatSize(media.size)].filter(Boolean).join(" · ");
 
@@ -58,6 +59,7 @@ const AudioFile = memo(function AudioFile({ media }: { media: MediaRef }) {
           <i style={{ width: `${Math.round(progress * 1000) / 10}%` }} />
         </div>
         <span className="af-meta mono-label">{meta}</span>
+        {failed && <span className="vn-error" role="alert">{t("media.couldNotPlay")}</span>}
       </div>
       <a
         className="af-download"

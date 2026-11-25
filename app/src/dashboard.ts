@@ -53,6 +53,7 @@ import {
   mediaDownloadName,
   mediaRef,
   mediaThumbPath,
+  chatPictures,
   registerMedia,
   resolveMedia,
   saveTelegramMediaFile,
@@ -1969,6 +1970,10 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
         `[dashboard] /app/send dropped ${attachments.length - cargo.length} unresolved attachment id(s) for ${user.userId}`,
       );
     }
+    // Nothing left to say: an empty bubble and an agent answering silence is worse than a plain refusal.
+    if (!cargo.length && !(typeof text === "string" && text.trim())) {
+      return c.json({ error: attachments?.length ? "The attachment could not be found. Attach it again." : "Nothing to send." }, 400);
+    }
 
     // Broadcast the user's message to the feed with source: "app".
     // ONE message carries the caption AND the cargo — never a separate
@@ -2009,12 +2014,16 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     // send order, with real paths, so it can read the files it was actually
     // sent — previously each file spawned its own turn and the caption a
     // further one, which is what the lock exists to stop.
+    // Pictures also go to the model inline, as images it sees on this turn;
+    // the list says which, so it opens only the files it was not shown.
+    const pictures = cargo.some((m) => m.type === "image") ? await chatPictures(cargo) : null;
+    const shown = pictures?.shown ?? new Set<string>();
     const cargoPreamble = cargo.length
       ? `[The user attached ${cargo.length} file${cargo.length === 1 ? "" : "s"}, in order:\n` +
         cargo
-          .map((m, i) => `  ${i + 1}. ${m.type} "${m.originalName}" (${m.mime}) at ${m.path}`)
+          .map((m, i) => `  ${i + 1}. ${m.type} "${m.originalName}" (${m.mime}) at ${m.path}${shown.has(m.id) ? " (shown to you above)" : ""}`)
           .join("\n") +
-        `\nRead them, then respond.]\n\n`
+        `\n${shown.size === cargo.length ? "Look at them" : "Read the ones not shown above"}, then respond.]\n\n`
       : "";
 
     // With no cargo this is the untouched `text` the endpoint always sent —
@@ -2036,6 +2045,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
       abortSignal,
       onStreamEvent: (e) => broadcastEvent(scopedStreamEvent(e, user)),
       thread: { userId: user.userId, excludeMessageId: inEvent.meta?.messageId ?? null },
+      pictures: pictures?.frames,
     })).then((result) =>
       // Same reply path as an app voice note: files the agent made land in
       // the chat, and an always-voice agent (Miriam) answers in a voice note

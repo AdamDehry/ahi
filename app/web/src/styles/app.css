@@ -694,6 +694,8 @@ html.ios select { font-size: var(--fs-field-ios) !important; }
 }
 .vn-chevron.open { transform: rotate(90deg); }
 .vn-transcript { font-size: var(--fs-sm); line-height: 1.55; color: var(--text-body); }
+/* A play that failed says so, under the bar (it used to do nothing). */
+.vn-error { margin: 0; font-size: var(--fs-sm); color: var(--negative); }
 
 /* SENT note (v2 2A/2B): the bubble IS the box — padding 12/14/10, and the
    bar collapses to a bare 24px row on the bubble ground. Bubble width =

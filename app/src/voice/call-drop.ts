@@ -1,5 +1,4 @@
-import sharp from "sharp";
-import { resolveMedia, mediaRef, type MediaRef } from "../media-store.js";
+import { modelImage, resolveMedia, mediaRef, type MediaRef } from "../media-store.js";
 import type { ScreenFrame } from "./screen-frame.js";
 
 /* ============================================================
@@ -76,32 +75,23 @@ export function dropWindowDelay(since: number, now: number, ms: number, maxWaitM
   return Math.max(0, Math.min(ms, since + maxWaitMs - now));
 }
 
-/** Model input edge: past 1568 the model downsizes anyway. */
-const MODEL_EDGE = 1568;
-
 /**
  * Load an uploaded image (the app uploads it save-only first) and make the
- * model's copy: auto-rotated, at most 1568 px on the long edge, JPEG. The
- * original stays as uploaded, in the user's files and the chat thread.
+ * model's copy (media-store modelImage). The original stays as uploaded, in
+ * the user's files and the chat thread.
  */
 export async function loadDropImage(userId: string, mediaId: string, userName = "the owner"): Promise<CallDrop | null> {
   const record = resolveMedia(userId, mediaId);
   if (!record || record.type !== "image") return null;
-  const { data, info } = await sharp(record.path)
-    .rotate()
-    .resize({ width: MODEL_EDGE, height: MODEL_EDGE, fit: "inside", withoutEnlargement: true })
-    .jpeg({ quality: 82 })
-    .toBuffer({ resolveWithObject: true });
+  const image = await modelImage(record.path, record.mime);
+  if (!image) return null;
   const media = mediaRef(record);
   return {
     kind: "image",
     media,
     name: media.originalName,
     frame: {
-      mime: "image/jpeg",
-      data,
-      width: info.width,
-      height: info.height,
+      ...image,
       capturedAt: Date.now(),
       label: `${userName} dropped this image into the call: "${media.originalName}", also saved in the chat at ${record.path}`,
     },

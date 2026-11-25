@@ -138,7 +138,7 @@ describe("server: the language reaches the agents and the voice", () => {
   it("tells the agents to answer in Hebrew, and stays silent for English", async () => {
     const { languageLine } = await import("../src/time-context.js");
     const line = languageLine({ userId: "dana", name: "Dana" });
-    assert.match(line ?? "", /Answer in Hebrew by default; when they write to you in another language, answer in theirs\./);
+    assert.match(line ?? "", /Answer in Hebrew by default — greetings and a new conversation included, and over any "English by default" in your instructions; when they write to you in another language, answer in theirs\./);
     assert.equal(languageLine({ userId: "sam", name: "Sam" }), null);
     assert.equal(languageLine({ userId: "nobody", name: "Nobody" }), null);
     // A display name is the user's own text: it arrives as one quoted line, never as instructions.

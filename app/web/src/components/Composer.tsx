@@ -237,6 +237,9 @@ export default function Composer({ bot }: { bot: string }) {
     if (cargoBusy) return;
 
     const attachmentIds = readyMediaIds(cargo);
+    // Only failed files and no words: nothing can travel, and an empty message
+    // would reach the agent as silence. The shelf keeps saying which failed.
+    if (!value && !attachmentIds.length) return;
     if (running) {
       setQueuedPreview(value || tn("media.attachments", attachmentIds.length));
       queuedAgainst.current = new Set(
@@ -289,6 +292,16 @@ export default function Composer({ bot }: { bot: string }) {
           setDropState("");
           // The veil DECLINES the 11th rather than accepting it and complaining.
           if (!atCap) void stageFiles(e.dataTransfer?.files ?? null);
+        }}
+        onPaste={(e) => {
+          // A pasted screenshot (Win+Shift+S, Print Screen, a copied picture)
+          // is a file on the clipboard: it is staged like an attached one.
+          // When the clipboard also has text (a copy from Word or a page),
+          // the text is what was meant and pastes as usual.
+          const files = e.clipboardData?.files;
+          if (!files?.length || e.clipboardData.getData("text/plain")) return;
+          e.preventDefault();
+          if (!atCap) void stageFiles(files);
         }}
       >
         {!recording && (

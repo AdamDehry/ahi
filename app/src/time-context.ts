@@ -185,10 +185,20 @@ function hebcalLocation(user: UserConfig | null): Location {
   return cloneLocation(DEFAULT_PLACE, user.timezone, user.locationLabel);
 }
 
+/**
+ * The user's display name and place are their own text: in a prompt line each is one line, no control characters,
+ * bounded, and quoted, so it reads as a name and never as an instruction.
+ */
+function quotedName(user: Pick<UserConfig, "userId" | "name">): string {
+  return JSON.stringify(sanitizeLabel(user.name, 60) ?? user.userId);
+}
+
 function locationAssumptionLine(user: UserConfig): string | null {
-  const label = (user.locationLabel ?? "").trim();
+  const label = sanitizeLabel(user.locationLabel, 80);
   if (!label) return null;
-  return `**Location assumption:** ${user.name} is based in ${label}. Assume ${label} unless ${user.name} says, or context clearly shows, that they are somewhere else.`;
+  const who = quotedName(user);
+  const place = JSON.stringify(label);
+  return `**Location assumption:** ${who} is based in ${place}. Assume ${place} unless ${who} says, or context clearly shows, that they are somewhere else.`;
 }
 
 function eventsForDay(now: Date, location: Location): Event[] {
@@ -285,16 +295,14 @@ function elapsedLine(user: UserConfig, now: Date): string | null {
 }
 
 /**
- * Settings → Language reaches the agents as one line: answer in the chosen language by default, and
- * follow the user when they write in another. Silent for English (the default) and for users who never chose.
+ * Settings → Language reaches the agents as one line (in the system prompt and again in each turn's context):
+ * answer in the chosen language by default, and follow the user when they write in another. It names the soul
+ * files' "English by default" because those stay as installed. Silent for English and for users who never chose.
  */
 export function languageLine(user: Pick<UserConfig, "userId" | "name">): string | null {
   const name = nonEnglishLanguageName(user.userId);
   if (!name) return null;
-  // The display name is the user's own text: one line, no control characters, bounded, and quoted, so it
-  // reads as a name and never as an instruction.
-  const who = JSON.stringify(sanitizeLabel(user.name, 60) ?? user.userId);
-  return `**Language:** ${who} uses AHI in ${name}. Answer in ${name} by default; when they write to you in another language, answer in theirs.`;
+  return `**Language:** ${quotedName(user)} uses AHI in ${name}. Answer in ${name} by default — greetings and a new conversation included, and over any "English by default" in your instructions; when they write to you in another language, answer in theirs.`;
 }
 
 interface MomentOptions {

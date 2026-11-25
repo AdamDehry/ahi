@@ -8,6 +8,7 @@ import {
   setActiveRate,
   subscribeVoice,
   voiceCurrentId,
+  voiceFailed,
   voicePlaying,
   voiceProgress,
 } from "../lib/nowplaying";
@@ -89,6 +90,7 @@ const VoiceNote = memo(function VoiceNote({ media, transcript }: { media: MediaR
 
   const playing = useSyncExternalStore(subscribeVoice, () => voicePlaying(media.id));
   const progress = useSyncExternalStore(subscribeVoice, () => voiceProgress(media.id));
+  const failed = useSyncExternalStore(subscribeVoice, () => voiceFailed(media.id));
 
   // A speed change (from ANY note) applies to the active playback live.
   useEffect(() => {
@@ -136,6 +138,7 @@ const VoiceNote = memo(function VoiceNote({ media, transcript }: { media: MediaR
           {speed}×
         </button>
       </div>
+      {failed && <p className="vn-error" role="alert">{t("media.couldNotPlay")}</p>}
       {text && (
         <>
           <button

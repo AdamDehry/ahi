@@ -13,6 +13,7 @@ import { claudeCommand } from "./claude-bin.js";
 import { writeClaudeSettings } from "./claude-settings.js";
 import { assembleStableSystemPrompt } from "./prompt-assembly.js";
 import { lookupByUserId, resolveUserId } from "./users.js";
+import { languageLine } from "./time-context.js";
 import { billsAgentHint } from "./bills.js";
 import { vaultAgentHint } from "./vault/hint.js";
 import { agentFilesHint } from "./chat-files/sentinel.js";
@@ -190,6 +191,12 @@ export interface InvokeOptions {
    * voice/screen-frame.ts.
    */
   images?: ScreenFrame[];
+  /**
+   * Pictures the user put in this chat message: inline image blocks like
+   * `images`, but KEPT in the session — they are already saved in the chat,
+   * and a later turn may ask about them.
+   */
+  pictures?: ScreenFrame[];
 }
 
 export interface InvokeResult {
@@ -780,7 +787,8 @@ export async function invokeAgent(opts: InvokeOptions): Promise<InvokeResult> {
   const sessionIds: Array<string | null> = [readSession()];
   let result: InvokeResult | undefined;
   try {
-    result = await invokeAgentTurn(opts, tail, frames);
+    const pictures = (opts.pictures ?? []).map((frame) => ({ frame, nonce: newFrameNonce() }));
+    result = await invokeAgentTurn(opts, tail, [...pictures, ...frames]);
     return result;
   } finally {
     removeThreadTailFile(tail.path);
@@ -811,7 +819,8 @@ async function invokeAgentTurn(
   const assembled = containment
     ? `${loadSoulContent(botName)}\n\n## Tool Scope\n\n${containment.toolScope}`
     : await assembleSystemPrompt(botName, message, principal);
-  const callerName = principal ? lookupByUserId(principal)?.name ?? principal : "you";
+  const principalUser = principal ? lookupByUserId(principal) : null;
+  const callerName = principalUser?.name ?? principal ?? "you";
   // Bills (bills.ts): the agent may keep THIS user's private bills tab.
   const billsHint = containment ? "" : billsAgentHint(botName, principal, callerName);
   const filesHint = containment ? "" : agentFilesHint(botName, principal, callerName);
@@ -823,7 +832,10 @@ async function invokeAgentTurn(
   // Not on an ephemeral turn: the call's talk lane has no tools and must not
   // start work, and the studio's own background worker must not start more.
   const studioHint = containment || ephemeral ? "" : studioAgentHint(botName, principal, callerName);
-  const hints = [extraSystemHint, voiceStreamId ? voiceCallSystemHint(callerName) : "", billsHint, filesHint, vaultHint, searchHint, studioHint].filter(Boolean);
+  // Settings → Language in the system prompt, not only in the per-turn hook: the hook's line is lost whenever
+  // the hook is (a timeout, a slow first start), and the soul files' "English by default" sits here.
+  const languageHint = principalUser ? languageLine(principalUser) ?? "" : "";
+  const hints = [extraSystemHint, voiceStreamId ? voiceCallSystemHint(callerName) : "", languageHint, billsHint, filesHint, vaultHint, searchHint, studioHint].filter(Boolean);
   const systemPrompt = hints.length ? `${assembled}\n\n${hints.join("\n\n")}` : assembled;
   // An ephemeral turn never resumes and never writes — it must not even LOOK
   // at the shared session key, or a future refactor could resume the owner's
