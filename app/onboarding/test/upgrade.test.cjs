@@ -110,11 +110,14 @@ test('an owner who finished setup on 0.2.5 installs this version over it: AHI op
     await looked.init();
     await looked.patch({ owner: 'Dana', workspace: 'My AHI' });
     assert.equal(looked.state.completed, false, '0.2.5: an unchanged name re-saved reopened setup');
-    // ...and that saved state is repaired by this version: the same setup, finished with these same answers.
-    const repaired = new SetupService({ dataDir: copy, runner, ahi: { serverDir, seed: path.join(dir, 'seed-0.2.5'), port } });
-    await repaired.init();
-    assert.equal(repaired.state.completed, true, 'a 0.2.5 setup left unfinished by looking around is finished again');
-    assert.equal(firstWindow({ completed: repaired.state.completed, hiddenStart: false }), 'start');
+    // This version does not guess: 0.2.5 never wrote the record of a complete finish, so setup shows its last
+    // screen, and one Finish (nothing of the owner's changes; checked at the end) puts it right.
+    const again = new SetupService({ dataDir: copy, runner, ahi: { serverDir, seed: path.join(dir, 'seed-0.2.5'), port } });
+    await again.init();
+    assert.equal(again.state.completed, false, 'no proof of a complete finish in a 0.2.5 home');
+    await again.complete();
+    assert.equal(again.state.completed, true);
+    assert.ok(existsSync(path.join(home, 'AHI_OS', 'state', 'setup-finished.json')), 'the finish is recorded now');
   }
 
   // 0.2.6 installed over it: the same app data folder, a newer bundled seed.
@@ -184,25 +187,51 @@ test('only a real change to a finished setup makes a new finish necessary', asyn
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 
-test('a setup saved unfinished is repaired only when its own home recorded this exact finish', async () => {
+test('a setup saved unfinished is repaired only on the record a complete finish writes last', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ahi-repair-'));
   try {
     await fs.mkdir(path.join(dir, 'home'));
     const dataDir = path.join(dir, 'state');
-    const s = new SetupService({ dataDir, chooseFolder: async () => path.join(dir, 'home'), runner });
+    const ahi = { serverDir, seed: await seed(dir, '0.2.6'), port: 1 };
+    const s = new SetupService({ dataDir, chooseFolder: async () => path.join(dir, 'home'), runner, ahi });
     await s.init();
-    await s.patch({ owner: 'Alex', workspace: 'My AHI', connections: ['gmail'] });
+    await s.patch({ owner: 'Alex', workspace: 'My AHI', selected: ['claude'], connections: ['gmail'] });
     await s.prepareFolder();
     await s.verifyProvider('claude');
     await s.complete();
     const saved = JSON.parse(await fs.readFile(path.join(dataDir, 'setup.json'), 'utf8'));
-    const reopen = async (state) => { await fs.writeFile(path.join(dataDir, 'setup.json'), JSON.stringify(state)); const again = new SetupService({ dataDir, runner }); await again.init(); return again.state.completed; };
-    assert.equal(await reopen({ ...saved, completed: false }), true, 'the 0.2.5 case: same answers, same home');
-    assert.equal(await reopen({ ...saved, completed: false, connections: ['gmail', 'calendar'] }), false, 'an answer changed since the finish');
+    const record = path.join(saved.root, 'AHI_OS', 'state', 'setup-finished.json');
+    const reopen = async (state) => { await fs.writeFile(path.join(dataDir, 'setup.json'), JSON.stringify(state)); const again = new SetupService({ dataDir, runner, ahi }); await again.init(); return again.state.completed; };
+    assert.equal(await reopen({ ...saved, completed: false }), true, 'same setup, same answers, a complete finish on record');
+    assert.equal(await reopen({ ...saved, completed: false, selected: ['claude', 'gemini'] }), false, 'the chosen providers changed');
+    assert.equal(await reopen({ ...saved, completed: false, connections: ['gmail', 'calendar'] }), false, 'a connection changed');
+    assert.equal(await reopen({ ...saved, completed: false, owner: 'Alexa' }), false, 'the name changed');
     assert.equal(await reopen({ ...saved, completed: false, id: 'another-setup' }), false, 'the home belongs to another setup');
     assert.equal(await reopen({ ...saved, completed: false, providers: {} }), false, 'Claude not verified');
-    await fs.rm(path.join(saved.root, 'AHI_OS', 'setup-handoff.json'));
-    assert.equal(await reopen({ ...saved, completed: false }), false, 'never finished');
+    const good = await fs.readFile(record, 'utf8');
+    await fs.writeFile(record, good.slice(0, 20));
+    assert.equal(await reopen({ ...saved, completed: false }), false, 'a cut-off record proves nothing');
+    await fs.rm(record);
+    assert.ok(existsSync(path.join(saved.root, 'AHI_OS', 'state', 'users.json')));
+    assert.equal(await reopen({ ...saved, completed: false }), false, 'the owner key alone (a finish that failed later) is not proof');
+    await fs.writeFile(record, good);
+    const noServer = new SetupService({ dataDir, runner });
+    await fs.writeFile(path.join(dataDir, 'setup.json'), JSON.stringify({ ...saved, completed: false }));
+    await noServer.init();
+    assert.equal(noServer.state.completed, false, 'without the bundled server there is no install to prove');
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('the record of a complete finish is written last, only when install succeeded', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ahi-finished-'));
+  try {
+    const managed = path.join(dir, 'AHI_OS');
+    await fs.mkdir(managed);
+    const { install, finishedFile } = require('../src/ahi-runtime.cjs');
+    await assert.rejects(install({ managed, seed: path.join(dir, 'no-such-seed'), owner: 'Alex', finished: { setupId: 'x' } }));
+    assert.equal(existsSync(finishedFile(managed)), false, 'a failed install leaves no record');
+    await install({ managed, seed: await seed(dir, '0.2.6'), owner: 'Alex', finished: { setupId: 'x', answers: '[]' } });
+    assert.equal(JSON.parse(readFileSync(finishedFile(managed), 'utf8')).setupId, 'x');
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 
@@ -238,7 +267,7 @@ test('setup never puts the owner\'s home inside the app\'s own folder, which an 
 // and a home could sit inside it, at any depth. From 0.2.6 it cannot be chosen; for older installs, a folder holding a
 // home anywhere below loses only the app's own files, by name, checked at the moment of removal.
 const nsh = readFileSync(path.join(__dirname, '..', 'build', 'installer.nsh'), 'utf8');
-const macro = (text, name) => (new RegExp(`!macro ${name}(?: [A-Z]+)?\\r?\\n([\\s\\S]*?)\\n!macroend`).exec(text) || [])[1] || '';
+const macro = (text, name) => (new RegExp(`!macro ${name}(?: [A-Z_]+)*\\r?\\n([\\s\\S]*?)\\n!macroend`).exec(text) || [])[1] || '';
 const template = path.join(__dirname, '..', 'node_modules', 'app-builder-lib', 'templates', 'nsis');
 const words = (t) => t.split('\n').map((l) => l.trim()).filter(Boolean);
 
@@ -248,48 +277,47 @@ test('from 0.2.6 the install folder cannot be chosen, so no new home can land in
   assert.notEqual(nsis.perMachine, true, 'per-user by default');
 });
 
-test('the installer and uninstaller remove only the app\'s own files wherever a home is below, at the moment of removal', () => {
+test('a legacy home is never in a deletion path: installing sets the old app aside, uninstalling refuses', () => {
   // The markers are the files setup writes into every home (service.cjs prepareFolder).
   const service = readFileSync(path.join(__dirname, '..', 'src', 'service.cjs'), 'utf8');
   assert.match(service, /path\.join\(root,'AHI_OS','setup-owner\.json'\)/);
   assert.match(service, /path\.join\(root,'\.ahi-setup-claim'\)/);
+  // The search: either marker, in every folder, no depth limit, links and junctions not followed, and a folder it
+  // cannot read counts as holding a home.
   const find = macro(nsh, 'ahiHomeUnderFunction');
-  assert.ok(find.includes('${FileExists} "$R2\\.ahi-setup-claim"') && find.includes('${FileExists} "$R2\\AHI_OS\\setup-owner.json"'), 'either marker');
-  assert.match(find, /FindFirst[\s\S]*Call \$\{PREFIX\}ahiHomeUnder[\s\S]*FindNext/, 'searches every folder below');
-  assert.match(find, /\$\{ElseIf\} \$R1 > 0\s+IntOp \$R5 \$R1 - 1/, 'to a bounded depth');
+  assert.ok(find.includes('${FileExists} "$R2\\setup-owner.json"') && find.includes('${FileExists} "$R2\\.ahi-setup-claim"'));
+  assert.match(find, /\$\{IfNot\} \$\{FileExists\} "\$R2\\\*"\s+; Nothing there[^\n]*\s+\$\{ElseIf\} \$\{FileExists\} "\$R2\\setup-owner\.json"/, 'a folder not made yet holds no home');
+  assert.match(find, /ClearErrors\s+FindFirst \$R3 \$R4 "\$R2\\\*"\s+\$\{If\} \$\{Errors\}\s+StrCpy \$R0 "1"/, 'unreadable = a home');
+  assert.match(find, /GetFileAttributesW[\s\S]*IntOp \$R6 \$R5 & 0x410\s+\$\{If\} \$R6 == 16\s+Push "\$R2\\\$R4"\s+Call \$\{PREFIX\}ahiHomeUnder/, 'folders only, never a reparse point');
+  assert.doesNotMatch(find, /Push \d|IntOp \$R\d \$R\d - 1|> 0/, 'no depth limit');
 
-  // The app's own files: two named folders, named files, *.pak and *.dll. Never the folder, never anything else.
-  const remove = words(macro(nsh, 'ahiRemoveAppFiles'));
-  assert.deepEqual(remove.filter((l) => l.startsWith('RMDir')), ['RMDir /r "${DIR}\\resources"', 'RMDir /r "${DIR}\\locales"']);
-  for (const l of remove.filter((x) => x.startsWith('Delete'))) assert.match(l, /^Delete "\$\{DIR\}\\(?:[A-Za-z0-9 _.-]+\.(?:exe|ico|dat|bin|json|txt|html)|\*\.pak|\*\.dll)"$/, l);
-  assert.equal(remove.length, remove.filter((l) => /^(RMDir|Delete) /.test(l)).length, 'nothing but removals by name');
-  // Everything an install of this app holds (Electron 45's Windows files, as electron-builder unpacks them, plus the
-  // uninstaller and its icon) is on that list, so nothing the new version dropped is left to load.
-  const covered = (name) => remove.some((l) => { const m = /"\$\{DIR\}\\(.+)"$/.exec(l); return m && (m[1] === name || (m[1].startsWith('*') && name.endsWith(m[1].slice(1)))); });
-  for (const name of ['AHI.exe', 'Uninstall AHI.exe', 'uninstallerIcon.ico', 'chrome_100_percent.pak', 'chrome_200_percent.pak', 'resources.pak', 'd3dcompiler_47.dll', 'dxcompiler.dll', 'electron_wer.dll', 'ffmpeg.dll', 'vk_swiftshader.dll', 'vulkan-1.dll', 'icudtl.dat', 'snapshot_blob.bin', 'v8_context_snapshot.bin', 'vk_swiftshader_icd.json', 'LICENSE.electron.txt', 'LICENSES.chromium.html', 'locales', 'resources']) assert.ok(covered(name), `${name} is removed`);
-  assert.doesNotMatch(nsh, /AHI_OS"|\\Personal|\\Work/, 'never names the owner\'s folders');
-  assert.match(macro(nsh, 'ahiFilesInUse'), /MessageBox MB_OK\|MB_ICONSTOP "AHI could not remove[^"]*\$\\r\$\\n\$\\r\$\\nAHI לא הצליחה להסיר[^"]*" \/SD IDOK/, 'English and Hebrew');
+  // The folder an old uninstaller would remove: InstallLocation, else the parent of UninstallString's program.
+  const legacyIn = macro(nsh, 'ahiLegacyIn');
+  const order = (text, needles) => needles.reduce((at, n) => { const i = text.indexOf(n, at); assert.ok(i >= at, n); return i; }, 0);
+  order(legacyIn, ['ReadRegStr $R9 ${ROOT} "${INSTALL_REGISTRY_KEY}" InstallLocation', '${If} $R9 == ""', 'ReadRegStr $R8 ${ROOT} "${UNINSTALL_REGISTRY_KEY}" UninstallString',
+    'ReadRegStr $R8 ${ROOT} "${UNINSTALL_REGISTRY_KEY_2}" UninstallString', 'Call ahiProgramPath', '${GetParent} $R8 $R9', 'Call ahiHomeUnder', 'StrCpy ${VAR} $R9']);
 
-  // Installing over an older install: a section (it runs only once installing proceeds, never on Cancel), before the
-  // template's "install" section; registry untouched unless the app's files are really gone.
-  const header = macro(nsh, 'customHeader');
-  assert.match(header, /Section "-ahiKeepHomes"[\s\S]*ahiKeepHomeIn SHELL_CONTEXT[\s\S]*\$installMode == "all"[\s\S]*ahiKeepHomeIn HKCU[\s\S]*SectionEnd/);
-  assert.doesNotMatch(nsh, /!macro customInit|!macro customUnInit|!macro customUnInstallCheck/, 'nothing changes before installing proceeds');
-  const keep = macro(nsh, 'ahiKeepHomeIn');
-  const at = (needle) => { const i = keep.indexOf(needle); assert.ok(i >= 0, needle); return i; };
-  assert.ok(at('ReadRegStr $R9 ${ROOT} "${INSTALL_REGISTRY_KEY}" InstallLocation') < at('Call ahiHomeUnder'));
-  assert.ok(at('Push 5') < at('Call ahiHomeUnder'));
-  assert.ok(at('Call ahiHomeUnder') < at('!insertmacro ahiRemoveAppFiles $R9'));
-  assert.ok(at('!insertmacro ahiAppFilesLeft $R9') < at('!insertmacro ahiFilesInUse "$R9"'));
-  assert.ok(at('Quit') < at('DeleteRegKey ${ROOT} "${UNINSTALL_REGISTRY_KEY}"'), 'a file in use stops before the registry changes');
-  for (const k of ['UNINSTALL_REGISTRY_KEY', 'UNINSTALL_REGISTRY_KEY_2', 'INSTALL_REGISTRY_KEY']) assert.ok(keep.includes(`DeleteRegKey \${ROOT} "\${${k}}"`), `${k}: UninstallString and QuietUninstallString go with the key`);
+  // Installing over a legacy folder deletes nothing: no file removal anywhere on that path but the old shortcuts.
+  const header = macro(nsh, 'customHeader'), forget = macro(nsh, 'ahiForget');
+  for (const m of [header, legacyIn, forget, macro(nsh, 'ahiRepointLoginItem')]) {
+    assert.doesNotMatch(m, /RMDir/);
+    for (const d of m.match(/^\s*Delete .*$/gm) || []) assert.match(d.trim(), /^Delete "\$(SMPROGRAMS|DESKTOP)\\AHI( Setup)?\.lnk"$/, d);
+  }
+  order(header, ['Section "-ahiKeepHomes"', 'ahiLegacyIn HKCU $ahiLegacyCU', 'ahiLegacyIn HKLM $ahiLegacyLM',
+    '${AndIfNot} ${UAC_IsAdmin}', 'ahiStop', // an everyone-install it cannot set aside: stop before any change
+    'StrCpy $R7 "$LOCALAPPDATA\\Programs\\${APP_FILENAME}"', 'Call ahiHomeUnder', 'StrCpy $R7 "$LOCALAPPDATA\\Programs\\${APP_FILENAME} app"', 'Call ahiHomeUnder', 'ahiStop',
+    'StrCpy $INSTDIR $R7', 'ahiForget HKLM all $ahiLegacyLM', 'ahiForget HKCU current $ahiLegacyCU', 'StrCpy $installMode CurrentUser',
+    'ahiRepointLoginItem $ahiLegacyCU', 'ahiRepointLoginItem $ahiLegacyLM', 'OldAppFolder $ahiLegacyCU', 'OldAppFolderAllUsers $ahiLegacyLM', 'SectionEnd']);
+  for (const k of ['UNINSTALL_REGISTRY_KEY', 'UNINSTALL_REGISTRY_KEY_2', 'INSTALL_REGISTRY_KEY']) assert.ok(forget.includes(`DeleteRegKey \${ROOT} "\${${k}}"`), `${k}: UninstallString and QuietUninstallString go with the key`);
+  assert.match(macro(nsh, 'ahiRepointLoginItem'), /EnumRegValue \$R6 HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run"[\s\S]*WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" \$R6 '"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" --hidden'/);
 
-  // Uninstalling: checked inside the removal itself, with the final $INSTDIR.
+  // Uninstalling: the install folder, and the app-data folders --delete-app-data removes, checked before anything.
   const removeFiles = macro(nsh, 'customRemoveFiles');
-  assert.match(removeFiles, /^\s*Push \$INSTDIR\s+Push 5\s+Call un\.ahiHomeUnder\s+\$\{if\} \$R0 == "1"/);
-  const own = removeFiles.slice(0, removeFiles.indexOf('${else}'));
-  assert.doesNotMatch(own, /RMDir/);
-  assert.match(own, /ahiAppFilesLeft \$INSTDIR[\s\S]*ahiFilesInUse "\$INSTDIR"[\s\S]*Abort/);
+  order(removeFiles, ['Push $INSTDIR', 'Call un.ahiHomeUnder', '"--delete-app-data"', 'DELETE_APP_DATA_ON_UNINSTALL', 'SetShellVarContext current',
+    'ahiAppDataHome "$APPDATA\\${APP_FILENAME}"', 'ahiAppDataHome "$APPDATA\\${APP_PRODUCT_FILENAME}"', 'ahiAppDataHome "$APPDATA\\${APP_PACKAGE_NAME}"', 'ahiStop', '${if} ${isUpdated}', 'RMDir /r $INSTDIR']);
+  assert.match(macro(nsh, 'ahiStop'), /MessageBox MB_OK\|MB_ICONSTOP "\$\{EN\}\$\\r\$\\n\$\\r\$\\n\$\{HE\}" \/SD IDOK\s+SetErrorLevel 2\s+Quit/);
+  for (const [, he] of nsh.matchAll(/!insertmacro ahiStop "[^"]+" "([^"]+)"/g)) assert.match(he, /[֐-׿]/, 'every stop is in Hebrew too');
+  assert.equal([...nsh.matchAll(/!insertmacro ahiStop /g)].length, 3);
 });
 
 // Where these hooks run, read from the electron-builder template this app is built with (absent in a checkout
@@ -305,18 +333,23 @@ test('electron-builder runs the hooks where the installer relies on them', { ski
   before(main, 'Section "install"', '!include "installSection.nsh"');
   before(main, '!insertmacro customHeader', '!include "uninstaller.nsh"');
   assert.match(read('multiUser.nsh'), /Var installMode/);
-  // The install section closes the app, runs the old uninstaller (none without an UninstallString), then copies.
   const section = read('installSection.nsh');
   before(section, '!insertmacro uninstallOldVersion SHELL_CONTEXT', '!insertmacro installApplicationFiles');
-  assert.match(section, /\$\{if\} \$installMode == "all"\r?\n\s*!insertmacro uninstallOldVersion HKEY_CURRENT_USER/, 'the same hives as ahiKeepHomes');
+  // uninstallOldVersion: UninstallString from KEY, else KEY_2; none = nothing runs; the folder is InstallLocation,
+  // else the parent of the program in quotes, exactly what ahiLegacyIn reads.
   const util = read(path.join('include', 'installUtil.nsh'));
   assert.match(util, /readReg \$uninstallString "\$rootKey" "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString\r?\n\s*\$\{if\} \$uninstallString == ""[\s\S]*?UNINSTALL_REGISTRY_KEY_2[\s\S]*?\$\{if\} \$uninstallString == ""\r?\n\s*ClearErrors\r?\n\s*Return/);
-  // The uninstaller: customRemoveFiles IS the removal, after the mode page and app check, so its $INSTDIR is final.
+  assert.match(util, /!insertmacro GetInQuotes \$uninstallerFileName "\$uninstallString"\s+!insertmacro readReg \$installationDir "\$rootKey" "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation\s+\$\{if\} \$installationDir == ""\s+\$\{andIf\} \$uninstallerFileName != ""[\s\S]*?Call GetFileParent/);
+  // The uninstaller: customRemoveFiles comes before the app-data removal, which deletes these three folders in the
+  // current user's context, and runs with --delete-app-data whatever deleteAppDataOnUninstall says.
   const un = read('uninstaller.nsh');
   const unSection = /Section "un\.\$\{UNINSTALL_SECTION_NAME\}"\r?\n([\s\S]*?)SectionEnd/.exec(un)[1];
-  assert.match(unSection, /!ifmacrodef customRemoveFiles\r?\n\s*!insertmacro customRemoveFiles\r?\n\s*!else\r?\n([\s\S]*?)\r?\n\s*!endif/);
+  before(unSection, '!insertmacro customRemoveFiles', 'RMDir /r "$APPDATA\\${APP_FILENAME}"');
+  assert.match(unSection, /\$\{GetOptions\} \$R0 "--delete-app-data" \$R1[\s\S]*StrCpy \$isDeleteAppData "1"/);
+  for (const d of ['${APP_FILENAME}', '${APP_PRODUCT_FILENAME}', '${APP_PACKAGE_NAME}']) assert.ok(unSection.includes(`RMDir /r "$APPDATA\\${d}"`), d);
+  assert.match(unSection, /\$\{if\} \$installMode == "all"\s+SetShellVarContext current\s+\$\{endif\}\s+RMDir \/r "\$APPDATA/);
   const theirs = words(/!ifmacrodef customRemoveFiles\r?\n\s*!insertmacro customRemoveFiles\r?\n\s*!else\r?\n([\s\S]*?)\r?\n\s*!endif/.exec(unSection)[1]);
   const removeFiles = macro(nsh, 'customRemoveFiles');
-  const ours = words(removeFiles.slice(removeFiles.indexOf('${else}') + '${else}'.length, removeFiles.lastIndexOf('${endif}')));
-  assert.deepEqual(ours, theirs, 'with no home below, electron-builder\'s own removal, word for word');
+  const ours = words(removeFiles.slice(removeFiles.indexOf('${if} ${isUpdated}')));
+  assert.deepEqual(ours, theirs, 'with no home anywhere, electron-builder\'s own removal, word for word');
 });

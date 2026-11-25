@@ -1,0 +1,243 @@
+// Run AHI's REAL Windows installers under wine, on Linux: 0.2.5 built from its release tag, then this version, each
+// scenario in a fresh Windows prefix, for every layout a 0.2.5 owner could have. A home is a folder with setup's
+// markers (.ahi-setup-claim, AHI_OS\setup-owner.json) and the owner's files; every file of it must survive.
+// Needs a wine build: AHI_WINE_BIN=<dir>/bin/wine (WoW64 builds run the 32-bit installer without root).
+// Usage: AHI_WINE_BIN=... node scripts/installer-wine-e2e.cjs [--keep] [--only name,name]
+// Work folder: .tmp/wine-e2e (installers, prefixes; deleted per scenario unless --keep). Wine's HOME is a temp
+// folder there and winemenubuilder is off, so nothing reaches this machine's own desktop or menus.
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawnSync, execFileSync } = require('node:child_process');
+
+const WINE = process.env.AHI_WINE_BIN;
+if (!WINE || !fs.existsSync(WINE)) { console.error('Set AHI_WINE_BIN to a wine binary.'); process.exit(2); }
+const keep = process.argv.includes('--keep');
+const only = (() => { const i = process.argv.indexOf('--only'); return i > 0 ? process.argv[i + 1].split(',') : null; })();
+const onboarding = path.resolve(__dirname, '..');
+const repo = path.resolve(onboarding, '../..');
+const work = path.join(onboarding, '.tmp', 'wine-e2e');
+fs.mkdirSync(work, { recursive: true });
+const log = (...a) => console.log('[wine-e2e]', ...a);
+
+// One wrapper for every wine call: its own prefix and HOME, no desktop integration, no debug noise.
+const wrapper = path.join(work, 'wine.sh');
+fs.writeFileSync(wrapper, `#!/bin/sh\nexport WINEPREFIX="$AHI_E2E_PREFIX" HOME="$AHI_E2E_HOME" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" DISPLAY=\nexec "${WINE}" "$@"\n`, { mode: 0o755 });
+const wineEnv = (prefix) => ({ ...process.env, AHI_E2E_PREFIX: prefix, AHI_E2E_HOME: path.join(path.dirname(prefix), 'home') });
+const wine = (prefix, args, timeout = 600000) => spawnSync(wrapper, args, { env: wineEnv(prefix), encoding: 'utf8', timeout });
+
+function newPrefix(dir) {
+  fs.mkdirSync(path.join(dir, 'home'), { recursive: true });
+  const prefix = path.join(dir, 'prefix');
+  const r = wine(prefix, ['wineboot', '-i']);
+  if (r.status !== 0) throw Error(`wineboot failed: ${r.stderr}`);
+  // Two differences from a real Windows that would stop electron-builder's installer before it does anything:
+  // - no display here: wine's null driver lets the (hidden) installer window exist;
+  // - wine's powershell.exe is a stub that answers "yes" to everything, so the installer thinks AHI is running and
+  //   gives up. Without it the template uses its own tasklist fallback, as on a Windows without PowerShell.
+  wine(prefix, ['reg', 'add', 'HKCU\\Software\\Wine\\Drivers', '/v', 'Graphics', '/d', 'null', '/f']);
+  wine(prefix, ['wineserver', '-w']);
+  for (const sys of ['system32', 'syswow64']) fs.rmSync(path.join(prefix, 'drive_c', 'windows', sys, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), { force: true });
+  return prefix;
+}
+
+// --- the two installers -------------------------------------------------------------------------------------------
+function buildInstaller(project, version, { reuse = false } = {}) {
+  const out = path.join(work, `installer-${version}`);
+  const exe = path.join(out, `AHI-Setup-${version}-win-x64.exe`);
+  if (reuse && fs.existsSync(exe)) return exe; // only the released 0.2.5: this branch's is always built fresh
+  fs.rmSync(out, { recursive: true, force: true });
+  const prefix = path.join(work, 'build', 'prefix');
+  if (!fs.existsSync(prefix)) newPrefix(path.join(work, 'build'));
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'installer-compile-check.cjs'), '--project', project, '--out', out, '--version', version],
+    { cwd: onboarding, env: { ...wineEnv(prefix), AHI_WINE: wrapper }, encoding: 'utf8', timeout: 1800000 });
+  if (r.status !== 0 || !fs.existsSync(exe)) throw Error(`building ${version} failed:\n${(r.stdout + r.stderr).slice(-3000)}`);
+  return exe;
+}
+function release025Project() {
+  const dir = path.join(work, 'v0.2.5-src');
+  const project = path.join(dir, 'app', 'onboarding');
+  if (!fs.existsSync(project)) {
+    fs.mkdirSync(dir, { recursive: true });
+    execFileSync('tar', ['-x', '-C', dir], { input: execFileSync('git', ['-C', repo, 'archive', 'v0.2.5', 'app/onboarding'], { maxBuffer: 1 << 30 }) });
+    execFileSync('cp', ['-al', path.join(onboarding, 'node_modules'), path.join(project, 'node_modules')]);
+  }
+  return project;
+}
+
+// --- a Windows prefix as seen from here --------------------------------------------------------------------------
+function machine(prefix) {
+  const drive = path.join(prefix, 'drive_c');
+  const users = fs.readdirSync(path.join(drive, 'users'));
+  const user = users.find((u) => u === process.env.USER) || users.find((u) => !['Public', 'Default'].includes(u));
+  // Windows paths are case-insensitive; wine's folders here are as wine made them (C:\\users, not C:\\Users).
+  const linux = (winPath) => winPath.replace(/^C:\\/i, '').split('\\').filter(Boolean).reduce((dir, part) => {
+    const match = fs.existsSync(dir) && fs.readdirSync(dir).find((e) => e.toLowerCase() === part.toLowerCase());
+    return path.join(dir, match || part);
+  }, drive);
+  const profile = `C:\\users\\${user}`;
+  const reg = (key) => {
+    const r = wine(prefix, ['reg', 'query', key, '/s']);
+    const keys = {};
+    let current = null;
+    for (const line of (r.stdout || '').split(/\r?\n/)) {
+      if (/^HKEY_/.test(line)) keys[(current = line.trim())] = {};
+      else if (current && /^\s+\S/.test(line)) { const m = /^\s+(.*?)\s+REG_\w+\s*(.*)$/.exec(line); if (m) keys[current][m[1]] = m[2]; }
+    }
+    return keys;
+  };
+  const run = (exe, args) => wine(prefix, [exe, ...args]).status;
+  return { drive, user, profile, linux, reg, run, prefix };
+}
+const UNINSTALL = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall';
+const RUN = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+const ahiEntries = (m) => Object.entries(m.reg(UNINSTALL)).filter(([, v]) => /^AHI\b/.test(v.DisplayName || ''));
+const installKey = (m) => Object.entries(m.reg('HKCU\\Software')).find(([, v]) => v.InstallLocation !== undefined && v.KeepShortcuts !== undefined) || Object.entries(m.reg('HKCU\\Software')).find(([k, v]) => v.InstallLocation !== undefined && /\\[0-9a-f-]{36}$/i.test(k));
+
+/** A home as setup makes it, plus the owner's files: returns a check that every one of them is byte for byte there. */
+function makeHome(dir) {
+  const files = {
+    '.ahi-setup-claim': 'setup-id', 'AHI_OS/setup-owner.json': '{"id":"setup-id","version":1}', 'AHI_OS/state/users.json': '[{"name":"Dana"}]',
+    'AHI_OS/secrets/openai.ps1': "$env:OPENAI_API_KEY = 'placeholder'\r\n", 'AHI_OS/providers/claude/.claude.json': '{"mcpServers":{}}',
+    'Personal/עצים בחורף.txt': 'trees', 'Work/notes.md': '# notes\n',
+  };
+  for (const [rel, body] of Object.entries(files)) { const f = path.join(dir, ...rel.split('/')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); }
+  const sums = Object.fromEntries(Object.entries(files).map(([rel, body]) => [rel, crypto.createHash('sha256').update(body).digest('hex')]));
+  return () => Object.entries(sums).filter(([rel, sum]) => { const f = path.join(dir, ...rel.split('/')); return !fs.existsSync(f) || crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex') !== sum; }).map(([rel]) => rel);
+}
+
+// --- scenarios -----------------------------------------------------------------------------------------------------
+const results = [];
+function check(name, ok, detail = '') { results.push({ name, ok }); log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`); }
+
+let base = null;
+function scenario(name, fn) {
+  if (only && !only.includes(name)) return;
+  const dir = path.join(work, `s-${name}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  base ??= newPrefix(path.join(work, 'base'));
+  execFileSync('cp', ['-a', base, path.join(dir, 'prefix')]);
+  fs.mkdirSync(path.join(dir, 'home'), { recursive: true });
+  log(`--- ${name}`);
+  try { fn(machine(path.join(dir, 'prefix'))); } catch (e) { check(`${name}: ran`, false, e.message); }
+  wine(path.join(dir, 'prefix'), ['wineserver', '-k']);
+  if (!keep) fs.rmSync(dir, { recursive: true, force: true });
+}
+
+const OLD = buildInstaller(release025Project(), '0.2.5', { reuse: true });
+const NEW = buildInstaller(onboarding, '0.2.6');
+log('installers:', path.basename(OLD), path.basename(NEW));
+
+function installs(m, label) { const code = m.run(NEW, ['/S']); check(`${label}: installs`, code === 0, `exit ${code}`); }
+
+/** 0.2.5 installed into FOLDER (Windows path), a home at HOMEDIR inside, an old-only file, its login item. */
+function legacy(m, folder, homeRel) {
+  if (m.run(OLD, ['/S', `/D=${folder}`]) !== 0) throw Error('0.2.5 did not install');
+  fs.writeFileSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt'), 'old');
+  const homeDir = path.join(m.linux(folder), ...homeRel.split('\\').filter(Boolean));
+  const intact = makeHome(homeDir);
+  wine(m.prefix, ['reg', 'add', RUN, '/v', 'electron.app.AHI', '/d', `"${folder}\\AHI.exe" --hidden`, '/f']);
+  return intact;
+}
+/** After this version installed over a LEGACY folder: nothing there deleted, this version in its own folder. */
+function expectSetAside(m, name, folder, intact, newFolder = `${m.profile}\\AppData\\Local\\Programs\\AHI`) {
+  check(`${name}: every file of the home is there`, intact().length === 0, intact().join(', '));
+  check(`${name}: the old app's files are left, untouched`, fs.existsSync(path.join(m.linux(folder), 'AHI.exe')) && fs.existsSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt')));
+  check(`${name}: this version is in its own folder`, fs.existsSync(path.join(m.linux(newFolder), 'AHI.exe')), newFolder);
+  const entries = ahiEntries(m);
+  check(`${name}: one uninstall registration, the new one`, entries.length === 1 && entries[0][1].UninstallString.includes(`${newFolder}\\`) && !(entries[0][1].QuietUninstallString || '').includes(`${folder}\\`), JSON.stringify(entries.map(([, v]) => v.UninstallString)));
+  const key = installKey(m);
+  check(`${name}: the install location is the new folder, the old one recorded`, !!key && key[1].InstallLocation === newFolder && key[1].OldAppFolder === folder, key && JSON.stringify(key[1]));
+  check(`${name}: the login item starts the new app`, (m.reg(RUN)[RUN.replace('HKCU', 'HKEY_CURRENT_USER')] || {})['electron.app.AHI'] === `"${newFolder}\\AHI.exe" --hidden`);
+}
+
+scenario('control-0.2.5-over-legacy-deletes', (m) => {
+  // Why this matters: 0.2.5 reinstalled over a folder holding a home deletes the home (its uninstaller's RMDir /r).
+  const folder = 'C:\\apps\\My AI\\AHI';
+  const intact = legacy(m, folder, '');
+  m.run(OLD, ['/S']);
+  check('control: 0.2.5 over 0.2.5 deletes the home (the danger is real)', intact().length > 0, `${intact().length} files gone`);
+});
+
+scenario('normal-update', (m) => {
+  if (m.run(OLD, ['/S']) !== 0) throw Error('0.2.5 did not install');
+  const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
+  fs.writeFileSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt'), 'old');
+  const intact = makeHome(m.linux(`${m.profile}\\Desktop\\My AI\\AHI`));
+  installs(m, 'normal');
+  check('normal: home outside the app is untouched', intact().length === 0, intact().join(', '));
+  check('normal: the old version was uninstalled as before (its files are gone)', !fs.existsSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt')));
+  check('normal: the new version is in the same folder', fs.existsSync(path.join(m.linux(folder), 'AHI.exe')));
+  check('normal: one registration', ahiEntries(m).length === 1);
+});
+
+scenario('legacy-home-is-the-install-folder', (m) => {
+  const folder = `${m.profile}\\Desktop\\My AI\\AHI`;
+  const intact = legacy(m, folder, '');
+  installs(m, 'home=install');
+  expectSetAside(m, 'home=install', folder, intact);
+});
+
+scenario('legacy-home-8-deep', (m) => {
+  const folder = 'C:\\apps\\AHI';
+  const intact = legacy(m, folder, 'a\\b\\c\\d\\e\\f\\g\\AHI');
+  installs(m, '8 deep');
+  expectSetAside(m, '8 deep', folder, intact);
+});
+
+scenario('legacy-home-under-resources', (m) => {
+  // 0.2.5 in the default per-user folder, a home under its resources\AHI: the fixed folder IS the legacy one, so
+  // this version goes beside it.
+  const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
+  if (m.run(OLD, ['/S']) !== 0) throw Error('0.2.5 did not install');
+  fs.writeFileSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt'), 'old');
+  const intact = makeHome(path.join(m.linux(folder), 'resources', 'AHI'));
+  wine(m.prefix, ['reg', 'add', RUN, '/v', 'electron.app.AHI', '/d', `"${folder}\\AHI.exe" --hidden`, '/f']);
+  installs(m, 'resources\\AHI');
+  expectSetAside(m, 'resources\\AHI', folder, intact, `${m.profile}\\AppData\\Local\\Programs\\AHI app`);
+});
+
+scenario('legacy-empty-install-location', (m) => {
+  const folder = 'C:\\apps\\AHI';
+  const intact = legacy(m, folder, 'Desktop\\My AI\\AHI');
+  const key = installKey(m);
+  wine(m.prefix, ['reg', 'delete', key[0], '/v', 'InstallLocation', '/f']);
+  check('empty InstallLocation: it is empty', installKey(m)?.[1]?.InstallLocation === undefined);
+  installs(m, 'empty InstallLocation');
+  expectSetAside(m, 'empty InstallLocation', folder, intact);
+});
+
+scenario('uninstall-refuses-a-home-inside', (m) => {
+  const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
+  if (m.run(NEW, ['/S']) !== 0) throw Error('this version did not install');
+  const intact = makeHome(path.join(m.linux(folder), 'resources', 'x', 'y', 'z', 'AHI'));
+  const code = m.run(path.join(m.linux(folder), 'Uninstall AHI.exe'), ['/S', `_?=${folder}`]);
+  check('uninstall, home inside: refused', code === 2, `exit ${code}`);
+  check('uninstall, home inside: home intact', intact().length === 0, intact().join(', '));
+  check('uninstall, home inside: nothing removed', fs.existsSync(path.join(m.linux(folder), 'AHI.exe')) && ahiEntries(m).length === 1);
+});
+
+scenario('uninstall-delete-app-data', (m) => {
+  const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
+  if (m.run(NEW, ['/S']) !== 0) throw Error('this version did not install');
+  const intact = makeHome(m.linux(`${m.profile}\\AppData\\Roaming\\AHI`)); // 0.2.5 setup could pick AppData\Roaming
+  const code = m.run(path.join(m.linux(folder), 'Uninstall AHI.exe'), ['/S', '--delete-app-data', `_?=${folder}`]);
+  check('--delete-app-data, home in app data: refused', code === 2, `exit ${code}`);
+  check('--delete-app-data: home intact', intact().length === 0, intact().join(', '));
+  check('--delete-app-data: nothing removed', fs.existsSync(path.join(m.linux(folder), 'AHI.exe')));
+  const plain = m.run(path.join(m.linux(folder), 'Uninstall AHI.exe'), ['/S', `_?=${folder}`]);
+  check('plain uninstall still works, app data untouched', plain === 0 && !fs.existsSync(path.join(m.linux(folder), 'AHI.exe')) && intact().length === 0, `exit ${plain}`);
+});
+
+scenario('uninstall-normal', (m) => {
+  const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
+  if (m.run(NEW, ['/S']) !== 0) throw Error('this version did not install');
+  const code = m.run(path.join(m.linux(folder), 'Uninstall AHI.exe'), ['/S', `_?=${folder}`]);
+  check('normal uninstall: removes the app as before', code === 0 && !fs.existsSync(path.join(m.linux(folder), 'resources')) && ahiEntries(m).length === 0, `exit ${code}`);
+});
+
+const failed = results.filter((r) => !r.ok);
+log(`${results.length - failed.length}/${results.length} checks passed`);
+if (!keep && !only) fs.rmSync(path.join(work, 'base'), { recursive: true, force: true });
+process.exit(failed.length ? 1 : 0);

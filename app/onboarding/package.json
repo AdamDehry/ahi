@@ -17,7 +17,8 @@
     "dist": "node scripts/package.cjs",
     "test:native": "node scripts/native-smoke.cjs",
     "test:packaged": "node scripts/packaged-smoke.cjs",
-    "check:installer": "node scripts/installer-compile-check.cjs"
+    "check:installer": "node scripts/installer-compile-check.cjs",
+    "e2e:installer": "node scripts/installer-wine-e2e.cjs"
   },
   "dependencies": {
     "@napi-rs/keyring": "2.1.2",

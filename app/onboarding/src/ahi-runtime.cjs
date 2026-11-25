@@ -33,7 +33,7 @@ async function copyTree(from, to, transform) {
  * Fill <managed> (the hidden OS folder) from the seed. Never overwrites a file the owner or their agents changed.
  * Returns { token } the first time the owner's sign-in is made, else { token: null }.
  */
-async function install({ managed, seed, owner, language, timezone, serverDir, port, platform = process.platform }) {
+async function install({ managed, seed, owner, language, timezone, serverDir, port, platform = process.platform, finished }) {
   const name = String(owner || '').trim() || 'Owner';
   const tz = timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York';
   // Template placeholders in the agent files. Anything the owner sets later, the agent asks for and records.
@@ -86,12 +86,24 @@ async function install({ managed, seed, owner, language, timezone, serverDir, po
   }
 
   const usersFile = path.join(managed, 'state', 'users.json');
-  if (await exists(usersFile)) return { token: null, usersFile };
-  const token = crypto.randomBytes(32).toString('hex');
-  const users = [{ token, name, telegramChatId: null, timezone: tz, agents: AGENTS, admin: true, jewishCalendar: false }];
-  await fs.writeFile(usersFile, JSON.stringify(users, null, 2) + '\n', { mode: 0o600 });
+  let token = null;
+  if (!(await exists(usersFile))) {
+    token = crypto.randomBytes(32).toString('hex');
+    const users = [{ token, name, telegramChatId: null, timezone: tz, agents: AGENTS, admin: true, jewishCalendar: false }];
+    await fs.writeFile(usersFile, JSON.stringify(users, null, 2) + '\n', { mode: 0o600 });
+  }
+  // The last step, only after everything above succeeded: the record that this setup's finish is complete
+  // (SetupService.repairFinished trusts nothing less). Written whole or not at all.
+  if (finished) {
+    const file = finishedFile(managed), temp = `${file}.${crypto.randomUUID()}.tmp`;
+    await fs.writeFile(temp, JSON.stringify({ ...finished, at: new Date().toISOString() }, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    await fs.rename(temp, file);
+  }
   return { token, usersFile };
 }
+
+/** Where install() records a complete finish: <AHI_OS>/state/setup-finished.json. */
+const finishedFile = (managed) => path.join(managed, 'state', 'setup-finished.json');
 
 /** The foreman's own paths. AHI_HOME is the owner's folder for the server; the foreman lives in AHI_OS. */
 function foremanEnv({ managed, serverDir, port }) {
@@ -259,4 +271,4 @@ async function stop(child, graceMs = 10000) {
   clearTimeout(timer);
 }
 
-module.exports = { install, start, stop, clearStaleLock, lockHolderAlive, logLine, serverEnv, foremanEnv, homeId, AGENTS, DEFAULT_PORT };
+module.exports = { install, finishedFile, start, stop, clearStaleLock, lockHolderAlive, logLine, serverEnv, foremanEnv, homeId, AGENTS, DEFAULT_PORT };

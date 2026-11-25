@@ -30,19 +30,19 @@ class SetupService {
     return this.snapshot();
   }
   /** Up to 0.2.5 the setup screens re-saving an unchanged name marked a finished setup unfinished (see patch()), and
-   * that was saved. Put it back, but only when this home's own marker is this setup's and its finish record holds
-   * exactly the answers saved now: then it is the very setup that finished, and nothing changed since. Never throws. */
+   * that was saved. Put it back only on proof: the record runtime.install() writes as its very last step (so only
+   * after a finish fully succeeded) is in this setup's own home (its setup-owner.json is this setup's), names this
+   * setup and folder, and holds exactly the answers saved now. Homes finished before that record existed are not
+   * guessed at: setup shows its last screen, and one Finish (which changes none of the owner's files) writes it. */
   async repairFinished(){
     const s=this.state;
-    if(s.completed||!s.folderReady||s.brain!==BRAIN||s.providers[BRAIN]?.status!=='verified'||!s.owner.trim()||!s.workspace.trim())return;
+    if(s.completed||!this.ahi||!s.folderReady||s.brain!==BRAIN||s.providers[BRAIN]?.status!=='verified')return;
     try{
       const managed=await this.managed(); // refuses a home whose setup-owner.json is another setup's
-      const handoff=JSON.parse(await fs.readFile(path.join(managed,'setup-handoff.json'),'utf8'));
-      const same=handoff.setupId===s.id&&handoff.root===s.root&&handoff.owner===s.owner&&handoff.workspace===s.workspace&&handoff.defaultBrain===s.brain&&JSON.stringify(handoff.pendingConnections)===JSON.stringify(s.connections);
-      // With the bundled server, a finish also made the owner's sign-in; without it, it never completed.
-      if(!same||(this.ahi&&!await exists(path.join(managed,'state','users.json'))))return;
+      const done=JSON.parse(await fs.readFile(runtime.finishedFile(managed),'utf8'));
+      if(done.setupId!==s.id||done.root!==s.root||done.answers!==answers(s))return;
       s.completed=true;await this.save();
-    }catch{/* no home, another setup's home, or no finish record: setup really is unfinished */}
+    }catch{/* no home, another setup's home, or no complete finish: setup really is unfinished */}
   }
   snapshot(){return structuredClone({...this.state,catalog:{providers,voices},platform:process.platform,ahiReady:!!this.ahi,ahiUrl:this.ahiUrl||null,inWindow:this.inWindow,...(this.freshToken?{token:this.freshToken}:{})});}
   async save(){const record=structuredClone(this.state);this.saveChain=(this.saveChain||Promise.resolve()).catch(()=>{}).then(()=>atomic(this.file,record));await this.saveChain;return this.snapshot();}
@@ -154,7 +154,7 @@ class SetupService {
     await this.verifyProvider(this.state.brain);
     const config={schemaVersion:1,setupId:this.state.id,owner:this.state.owner,workspace:this.state.workspace,root:this.state.root,defaultBrain:this.state.brain,providers:this.state.providers,providerHomes:Object.fromEntries(await Promise.all(Object.keys(this.state.providers).map(async id=>[id,await this.providerHome(id)]))),voice:this.state.voice,remote:this.state.remote,pendingConnections:this.state.connections,agentHandoff:{status:'pending-runtime',brief:'Finish optional connections with the owner; keep Personal and Work separate and use the existing AHI memory system.'}};
     await atomic(path.join(await this.managed(),'setup-handoff.json'),config);
-    if(this.ahi){const made=await runtime.install({managed:await this.managed(),seed:this.ahi.seed,owner:this.state.owner,language:this.language,serverDir:this.ahi.serverDir,port:this.ahi.port});if(made.token)this.freshToken=made.token;}
+    if(this.ahi){const made=await runtime.install({managed:await this.managed(),seed:this.ahi.seed,owner:this.state.owner,language:this.language,serverDir:this.ahi.serverDir,port:this.ahi.port,finished:{setupId:this.state.id,root:this.state.root,answers:answers(this.state)}});if(made.token)this.freshToken=made.token;}
     this.state.completed=true;return this.save();
   });}
   /**
