@@ -54,6 +54,7 @@ import {
   mediaRef,
   mediaThumbPath,
   chatPictures,
+  describeCargo,
   registerMedia,
   resolveMedia,
   saveTelegramMediaFile,
@@ -2014,38 +2015,34 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     // send order, with real paths, so it can read the files it was actually
     // sent — previously each file spawned its own turn and the caption a
     // further one, which is what the lock exists to stop.
-    // Pictures also go to the model inline, as images it sees on this turn;
-    // the list says which, so it opens only the files it was not shown.
-    const { frames: pictures, shown } = await chatPictures(cargo);
-    const cargoPreamble = cargo.length
-      ? `[The user attached ${cargo.length} file${cargo.length === 1 ? "" : "s"}, in order:\n` +
-        cargo
-          .map((m, i) => `  ${i + 1}. ${m.type} "${m.originalName}" (${m.mime}) at ${m.path}${shown.has(m.id) ? " (shown to you above)" : ""}`)
-          .join("\n") +
-        `\n${shown.size === cargo.length ? "Look at them" : "Read the ones not shown above"}, then respond.]\n\n`
-      : "";
-
     // With no cargo this is the untouched `text` the endpoint always sent —
     // not a trimmed copy of it. A cargo-less send stays byte-identical on
     // the wire and identical in the agent's input.
-    const appPrompt = cargo.length ? `${cargoPreamble}${text}`.trim() : text;
+    const promptWith = (preamble: string) => (cargo.length ? `${preamble}${text}`.trim() : text);
     // Marked in flight from acceptance, so a message queued behind another
-    // turn in this lane also survives a restart.
-    const turn = trackTurn({ bot: botName, userId: user.userId, chatId, surface: "app", inputWasVoice: false, messageId: inEvent.meta?.messageId ?? null, prompt: appPrompt, said: text, startedAt: now });
+    // turn in this lane also survives a restart (a resumed turn shows no
+    // pictures inline, so it gets the plain file list).
+    const turn = trackTurn({ bot: botName, userId: user.userId, chatId, surface: "app", inputWasVoice: false, messageId: inEvent.meta?.messageId ?? null, prompt: promptWith(describeCargo(cargo)), said: text, startedAt: now });
 
-    // Invoke Claude in the background — don't block the response
-    runDashboardTurn(user.userId, botName, (abortSignal) => invokeAgent({
-      chatId,
-      botName,
-      message: tagDashboardMessageForBot(appPrompt, botName, user),
-      sessionMap: instance.sessionMap,
-      config: gatewayConfig,
-      model: instance.config.model,
-      abortSignal,
-      onStreamEvent: (e) => broadcastEvent(scopedStreamEvent(e, user)),
-      thread: { userId: user.userId, excludeMessageId: inEvent.meta?.messageId ?? null },
-      pictures,
-    })).then((result) =>
+    // Invoke Claude in the background — don't block the response. Pictures go
+    // to the model inline, as images it sees on this turn; they are made
+    // INSIDE the queued turn, so a text sent right after a picture never
+    // overtakes it while the picture is still being converted.
+    runDashboardTurn(user.userId, botName, async (abortSignal) => {
+      const pictures = await chatPictures(cargo);
+      return invokeAgent({
+        chatId,
+        botName,
+        message: tagDashboardMessageForBot(promptWith(describeCargo(cargo, pictures)), botName, user),
+        sessionMap: instance.sessionMap,
+        config: gatewayConfig,
+        model: instance.config.model,
+        abortSignal,
+        onStreamEvent: (e) => broadcastEvent(scopedStreamEvent(e, user)),
+        thread: { userId: user.userId, excludeMessageId: inEvent.meta?.messageId ?? null },
+        pictures: pictures.frames,
+      });
+    }).then((result) =>
       // Same reply path as an app voice note: files the agent made land in
       // the chat, and an always-voice agent (Miriam) answers in a voice note
       // here too, as she does on Telegram. App-only: nothing mirrors to Telegram.

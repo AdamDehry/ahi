@@ -232,19 +232,29 @@ async function createThumbnail(userId: string, id: string, filePath: string): Pr
 
 /** The model's input edge: past 1568 px it downsizes anyway. */
 const MODEL_EDGE = 1568;
-/** Types the model reads as they are, and the largest original sent unchanged (its base64 stays under the API's
- *  5 MB image limit). Only for when sharp cannot make the smaller copy. */
-const MODEL_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
+/** The largest original sent unchanged (its base64 stays under the API's 5 MB image limit). Only for when sharp
+ *  cannot make the smaller copy. */
 const MODEL_RAW_MAX_BYTES = 3_700_000;
 
 /** Width and height are 0 when the original went unchanged (not measured). */
 export type ModelImage = Pick<ScreenFrame, "mime" | "data" | "width" | "height">;
 
+/** What a file's first bytes say it is, among the types the model reads as they are; null for anything else. The
+ *  declared type and the file name are the sender's word, not the file's. */
+export function sniffImageType(head: Uint8Array): ModelImage["mime"] | null {
+  const at = (offset: number, bytes: number[]) => bytes.every((b, i) => head[offset + i] === b);
+  if (at(0, [0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) return "image/webp"; // RIFF....WEBP
+  return null;
+}
+
 /**
- * The copy of a stored image the model is shown inline: auto-rotated, at most 1568 px on the long edge, JPEG. The
- * original stays as it was saved. When sharp cannot read it (an install without its native module, a format it
- * lacks) the original goes unchanged if the model takes its type and size; otherwise null, and the agent still has
- * the file's path to open.
+ * The copy of a stored image the model is shown inline: auto-rotated, at most 1568 px on the long edge, JPEG, with
+ * transparency on white (JPEG has none, and a black logo on a clear background would otherwise turn all black).
+ * The original stays as it was saved. When sharp cannot read it (an install without its native module, a format it
+ * lacks) the original goes unchanged if its own bytes say it is a JPEG, PNG or WebP the model takes at its size.
+ * Otherwise null: the agent is told the picture could not be read. Never throws: one bad picture never fails a turn.
  */
 export async function modelImage(filePath: string, mime: string): Promise<ModelImage | null> {
   try {
@@ -252,38 +262,67 @@ export async function modelImage(filePath: string, mime: string): Promise<ModelI
     const { data, info } = await sharp(filePath)
       .rotate()
       .resize({ width: MODEL_EDGE, height: MODEL_EDGE, fit: "inside", withoutEnlargement: true })
+      .flatten({ background: "#ffffff" })
       .jpeg({ quality: 82 })
       .toBuffer({ resolveWithObject: true });
     return { mime: "image/jpeg", data, width: info.width, height: info.height };
   } catch (err) {
-    const type = baseMime(mime) as ModelImage["mime"];
     try {
-      if (MODEL_MIMES.has(type) && statSync(filePath).size <= MODEL_RAW_MAX_BYTES) {
-        return { mime: type, data: readFileSync(filePath), width: 0, height: 0 };
+      if (statSync(filePath).size <= MODEL_RAW_MAX_BYTES) {
+        const data = readFileSync(filePath);
+        const type = sniffImageType(data);
+        if (type) return { mime: type, data, width: 0, height: 0 };
       }
     } catch {
       /* unreadable: below */
     }
-    console.warn(`[media] no model copy of ${basename(filePath)} (${type}): ${(err as Error).message}`);
+    console.warn(`[media] no model copy of ${basename(filePath)} (declared ${baseMime(mime) || "no type"}): ${(err as Error).message}`);
     return null;
   }
 }
 
-/**
- * The pictures among a chat message's attachments, as inline images for the model, in send order. A picture with
- * no model copy is left out here; the message text still names its path.
- */
-export async function chatPictures(cargo: MediaRef[]): Promise<{ frames: ScreenFrame[]; shown: Set<string> }> {
+export interface ChatPictures {
+  /** Inline images for the model, in send order. */
+  frames: ScreenFrame[];
+  /** Ids of the attachments shown inline. */
+  shown: Set<string>;
+  /** Ids of pictures that could not be read (not a real image, or too large with no smaller copy). */
+  unreadable: Set<string>;
+}
+
+/** The pictures among a chat message's attachments, as inline images for the model, in send order. */
+export async function chatPictures(cargo: MediaRef[]): Promise<ChatPictures> {
   const images = await Promise.all(cargo.map((m) => (m.type === "image" ? modelImage(m.path, m.mime) : null)));
   const frames: ScreenFrame[] = [];
   const shown = new Set<string>();
+  const unreadable = new Set<string>();
   cargo.forEach((m, i) => {
     const image = images[i];
-    if (!image) return;
+    if (m.type !== "image") return;
+    if (!image) return void unreadable.add(m.id);
     frames.push({ ...image, capturedAt: Date.now(), label: `the attached picture "${m.originalName}"` });
     shown.add(m.id);
   });
-  return { frames, shown };
+  return { frames, shown, unreadable };
+}
+
+/**
+ * The words before a message with attachments: each file in send order with its real path, which pictures the
+ * agent was shown inline, and which could not be read. Without `pictures` (a turn resumed after a restart, which
+ * shows nothing inline) it only lists the files.
+ */
+export function describeCargo(cargo: MediaRef[], pictures?: Pick<ChatPictures, "shown" | "unreadable">): string {
+  if (!cargo.length) return "";
+  const shown = pictures?.shown ?? new Set<string>();
+  const unreadable = pictures?.unreadable ?? new Set<string>();
+  const note = (id: string) =>
+    shown.has(id) ? " (shown to you above)" : unreadable.has(id) ? " (this picture could not be read: say so, and do not try to open it)" : "";
+  const rest = cargo.filter((m) => !shown.has(m.id) && !unreadable.has(m.id)).length;
+  return (
+    `[The user attached ${cargo.length} file${cargo.length === 1 ? "" : "s"}, in order:\n` +
+    cargo.map((m, i) => `  ${i + 1}. ${m.type} "${m.originalName}" (${m.mime}) at ${m.path}${note(m.id)}`).join("\n") +
+    `\n${rest ? (shown.size ? "Read the ones not shown above, then respond" : "Read them, then respond") : shown.size ? "Look at them, then respond" : "Respond"}.]\n\n`
+  );
 }
 
 function baseMime(mime: string): string {
