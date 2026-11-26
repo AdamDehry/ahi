@@ -12,11 +12,15 @@
 ; ONE rule, computed in customInit: PROTECTED = setup's marker (setup-owner.json or .ahi-setup-claim) at any depth,
 ; or any reparse point (a link or junction we cannot see through), under any registered old folder (both hives:
 ; InstallLocation, and the folder of the UninstallString's program) or under an app-data folder the old uninstaller
-; could delete. When PROTECTED, the old uninstaller never runs, in any mode, with any flags: its program is set
-; aside (renamed) once installing proceeds, so electron-builder's uninstallOldVersion cannot start it. Nothing is
-; deleted; this version installs to the fixed per-user folder (never a registered old folder). An install for
-; everyone is not migrated (stop, with a message). The old registration, shortcuts and login item change only
-; after the new files are in (customInstall); a failure or stop before that puts the old program back.
+; could delete. When PROTECTED, the old uninstaller never runs, in any mode, with any flags, and nothing is changed
+; before the new files are in: electron-builder's uninstallOldVersion looks for it in the SHELL_CONTEXT hive, and
+; for that one step SHELL_CONTEXT is everyone's hive, where (for a protected update) no AHI is registered. Until then
+; $INSTDIR stays the OLD folder, so electron-builder's own running-app check finds and closes an old AHI still
+; running from it (the tray). Right before extraction the destination becomes the fixed per-user folder (never a
+; registered old folder) and the context the current user's again. Nothing is deleted. An install for everyone is
+; not migrated (stop, with a message). Only after the new files, registration and shortcuts are in (customInstall)
+; is the old install repointed, and its uninstaller set aside so nobody runs it by hand. A stop or cancel before
+; that leaves everything as it was: there is nothing to put back.
 ;
 ; The FINAL install folder, whatever set it (/D=, the template's mode reset), is checked right before extraction.
 ; Uninstalling refuses and removes nothing when a home or a reparse point is under the folder, or under an app-data
@@ -152,7 +156,7 @@
 ; THE rule (see the top). Only reads: nothing is changed here, so leaving the installer early changes nothing.
 !macro customInit
   StrCpy $ahiProtected ""
-  StrCpy $ahiKept ""
+  StrCpy $ahiNewDir ""
   !insertmacro ahiOldIn HKCU $ahiOldCU $ahiUninstCU
   !insertmacro ahiOldIn HKLM $ahiOldLM $ahiUninstLM
   !insertmacro ahiProtectIf $ahiOldCU
@@ -179,14 +183,6 @@
   ${EndIf}
 !macroend
 
-; Put the set-aside old uninstaller back (a stop or failure before the new files are in leaves things as they were).
-!macro ahiPutBack
-  ${If} $ahiKept != ""
-    Rename "$ahiKept.set-aside-by-AHI" "$ahiKept"
-    StrCpy $ahiKept ""
-  ${EndIf}
-!macroend
-
 ; Expanded by the template after its install-mode variables exist and before its "install" section.
 !macro customHeader
   !ifdef BUILD_UNINSTALLER
@@ -199,7 +195,7 @@
     Var ahiOldLM
     Var ahiUninstCU
     Var ahiUninstLM
-    Var ahiKept
+    Var ahiNewDir
 
     ; Runs only once installing proceeds (never on Cancel), before the template's "install" section and so before
     ; its uninstallOldVersion.
@@ -227,18 +223,7 @@
             !insertmacro ahiStop "AHI found no safe folder to install into ($R7). Nothing was changed." "AHI לא מצאה תיקייה בטוחה להתקנה ($R7). שום דבר לא שונה."
           ${EndIf}
         ${EndIf}
-        ; The old uninstaller is set aside, so uninstallOldVersion cannot run it (it deletes its whole folder).
-        ${If} $ahiUninstCU != ""
-        ${AndIf} ${FileExists} "$ahiUninstCU"
-          ClearErrors
-          Rename "$ahiUninstCU" "$ahiUninstCU.set-aside-by-AHI"
-          ${If} ${Errors}
-            !insertmacro ahiStop "AHI could not set aside the earlier version's uninstaller ($ahiUninstCU). Nothing was changed. Quit AHI and run this again." "AHI לא הצליחה להניח בצד את מסיר ההתקנה של הגרסה הקודמת ($ahiUninstCU). שום דבר לא שונה. צאו מ-AHI והפעילו את זה שוב."
-          ${EndIf}
-          StrCpy $ahiKept $ahiUninstCU
-          DetailPrint `Your AHI folder is near the earlier install ($ahiProtected): its uninstaller is set aside and nothing there is removed.`
-        ${EndIf}
-        StrCpy $INSTDIR $R7
+        StrCpy $ahiNewDir $R7
         StrCpy $installMode CurrentUser
         ; What the install section reads to reset an update to everyone's folder: never for this one.
         !ifndef INSTALL_MODE_PER_ALL_USERS
@@ -246,7 +231,14 @@
             StrCpy $hasPerMachineInstallation "0"
           !endif
         !endif
-        DetailPrint `Installing to $INSTDIR.`
+        ; Until the check right before extraction: $INSTDIR stays the old folder (the running-app check closes an
+        ; old AHI running from there), and SHELL_CONTEXT is everyone's hive, where no AHI is registered here (an
+        ; install for everyone stopped above), so uninstallOldVersion finds no uninstaller to run.
+        SetShellVarContext all
+        ${If} $ahiOldCU != ""
+          StrCpy $INSTDIR $ahiOldCU
+        ${EndIf}
+        DetailPrint `Your AHI folder is near the earlier install ($ahiProtected): its uninstaller will not run; installing to $ahiNewDir.`
       ${Else}
         ; Not protected: the destination as it stands (a /D= included) never holds a home either.
         Push $INSTDIR
@@ -257,28 +249,31 @@
       ${EndIf}
     SectionEnd
 
-    ; An install that failed (extraction) puts the old uninstaller back: the old version stays as it was.
-    Function .onInstFailed
-      !insertmacro ahiPutBack
-    FunctionEnd
   !endif
 !macroend
 
 ; Right before extraction, after the old uninstaller (if any) and after any reset of the destination: the FINAL
-; $INSTDIR is checked. Defining this hook replaces electron-builder's own check of the old uninstaller's result, so
+; $INSTDIR is set (a protected update) and checked. Defining this hook replaces electron-builder's own check of the old uninstaller's result, so
 ; that check follows, word for word (test/upgrade.test.cjs compares it with the template); the error flag and $R0
 ; it reads are kept.
 !macro customUnInstallCheck
   StrCpy $R8 ""
   IfErrors 0 +2
   StrCpy $R8 "errors"
+  ; A protected update: the old uninstaller was not run (see the top). Now the destination is the new folder, in the
+  ; current user's context, with the template's paths for it: the app, and the Start menu and desktop shortcuts.
+  ${If} $ahiNewDir != ""
+    SetShellVarContext current
+    StrCpy $INSTDIR $ahiNewDir
+    StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    !insertmacro setLinkVars
+  ${EndIf}
   Push $R0
   Push $INSTDIR
   Call ahiHomeUnder
   StrCpy $R9 $R0
   Pop $R0
   ${If} $R9 == "1"
-    !insertmacro ahiPutBack
     !insertmacro ahiStop "AHI will not install into $INSTDIR: your AHI folder (or a link) is there. Nothing of yours was changed." "AHI לא תותקן לתוך $INSTDIR: תיקיית ה-AHI שלכם (או קיצור דרך אליה) נמצאת שם. שום דבר שלכם לא שונה."
   ${EndIf}
   ${If} $R8 == "errors"
@@ -333,6 +328,15 @@
     !endif
     Delete "$SMPROGRAMS\AHI Setup.lnk"
     Delete "$DESKTOP\AHI Setup.lnk"
+    ; Its uninstaller is no longer registered; set aside so nobody runs it by hand (it deletes its whole folder).
+    ${If} $ahiUninstCU != ""
+    ${AndIf} ${FileExists} "$ahiUninstCU"
+      ClearErrors
+      Rename "$ahiUninstCU" "$ahiUninstCU.set-aside-by-AHI"
+      ${If} ${Errors}
+        DetailPrint `Could not set aside $ahiUninstCU (it is no longer registered).`
+      ${EndIf}
+    ${EndIf}
     DetailPrint `The earlier AHI in $ahiOldCU is no longer used; its files were left as they were.`
   ${EndIf}
 !macroend

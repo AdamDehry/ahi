@@ -303,25 +303,32 @@ test('one rule keeps every home out of every deletion path; migration happens on
   order(oldIn, ['InstallLocation', '"${UNINSTALL_REGISTRY_KEY}" UninstallString', '"${UNINSTALL_REGISTRY_KEY_2}" UninstallString', 'Call ahiProgramPath', '${If} ${FOLDER} == ""', '${GetParent} ${PROGRAM} ${FOLDER}']);
   for (const m of [init, oldIn, macro(nsh, 'ahiProtectIf')]) assert.doesNotMatch(m, /Write|Delete|Rename|RMDir/, 'the rule changes nothing');
 
-  // Once installing proceeds: the destination is checked; a protected update never runs the old uninstaller (set
-  // aside); an install for everyone stops; the new folder is never a registered old one; nothing is deleted.
+  // Once installing proceeds, a protected update: an install for everyone stops; the new folder is chosen (never a
+  // registered old one) but $INSTDIR stays the OLD folder, so the template's running-app check closes an old AHI
+  // still running from there; SHELL_CONTEXT is everyone's hive, so uninstallOldVersion finds no uninstaller.
   const header = macro(nsh, 'customHeader');
   order(header, ['Section "-ahiKeepHomes"', '${If} $ahiProtected != ""',
     '${If} $ahiOldLM != ""', '${OrIf} $ahiUninstLM != ""', '${OrIf} $installMode == "all"', 'ahiStop',
     'StrCpy $R7 "$LOCALAPPDATA\\Programs\\${APP_FILENAME}"', '${OrIf} $R7 == $ahiOldCU', 'StrCpy $R7 "$LOCALAPPDATA\\Programs\\${APP_FILENAME} app"', '${OrIf} $R7 == $ahiOldCU', 'ahiStop',
-    'Rename "$ahiUninstCU" "$ahiUninstCU.set-aside-by-AHI"', '${If} ${Errors}', 'ahiStop', 'StrCpy $ahiKept $ahiUninstCU',
-    'StrCpy $INSTDIR $R7', 'StrCpy $installMode CurrentUser', 'StrCpy $hasPerMachineInstallation "0"', '${Else}', 'Push $INSTDIR', 'Call ahiHomeUnder', 'ahiStop', 'SectionEnd', 'Function .onInstFailed', 'ahiPutBack']);
-  assert.doesNotMatch(header, /RMDir|Delete|DeleteReg|WriteReg/, 'before the new files are in: no removal, no registry change');
-  assert.match(macro(nsh, 'ahiPutBack'), /Rename "\$ahiKept\.set-aside-by-AHI" "\$ahiKept"/);
-
-  // The FINAL destination, right before extraction: then electron-builder's own check, word for word.
+    'StrCpy $ahiNewDir $R7', 'StrCpy $installMode CurrentUser', 'StrCpy $hasPerMachineInstallation "0"', 'SetShellVarContext all', 'StrCpy $INSTDIR $ahiOldCU',
+    '${Else}', 'Push $INSTDIR', 'Call ahiHomeUnder', 'ahiStop', 'SectionEnd']);
+  // Until the new files are in, NOTHING is written, renamed or removed: a Quit anywhere (Cancel on the running-app
+  // prompt or the extraction retry, which skip .onInstFailed) leaves everything exactly as it was.
   const check = macro(nsh, 'customUnInstallCheck');
-  order(check, ['IfErrors 0 +2', 'Push $R0', 'Push $INSTDIR', 'Call ahiHomeUnder', 'Pop $R0', 'ahiPutBack', 'ahiStop', 'SetErrors', 'ClearErrors', 'IfErrors 0 +3']);
+  for (const m of [header, check]) assert.doesNotMatch(m, /Rename|RMDir|Delete|DeleteReg|WriteReg|CopyFiles|File /, 'nothing changes before extraction');
+  assert.doesNotMatch(nsh, /onInstFailed|ahiPutBack/, 'nothing to put back');
+  // Right before extraction: the new folder in the user's context, the app and shortcut paths for it, then the FINAL
+  // destination is checked, then electron-builder's own result check (error flag and $R0 kept).
+  order(check, ['IfErrors 0 +2', '${If} $ahiNewDir != ""', 'SetShellVarContext current', 'StrCpy $INSTDIR $ahiNewDir', 'StrCpy $appExe "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"', '!insertmacro setLinkVars',
+    'Push $R0', 'Push $INSTDIR', 'Call ahiHomeUnder', 'Pop $R0', 'ahiStop', 'SetErrors', 'ClearErrors', 'IfErrors 0 +3']);
 
-  // Only after extraction (customInstall): the login item, the record, the old-named shortcuts, the second key.
+  // Only after extraction (customInstall): the login item, the record, the second key, old-named shortcuts, and the
+  // no longer registered old uninstaller set aside so nobody runs it by hand.
   const install = macro(nsh, 'customInstall');
   order(install, ['${If} $ahiProtected != ""', 'EnumRegValue', 'WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" $R6 \'"$INSTDIR\\${APP_EXECUTABLE_FILENAME}" --hidden\'',
-    'OldAppFolder $ahiOldCU', 'DeleteRegKey HKCU "${UNINSTALL_REGISTRY_KEY_2}"', 'Delete "$SMPROGRAMS\\AHI Setup.lnk"', 'Delete "$DESKTOP\\AHI Setup.lnk"']);
+    'OldAppFolder $ahiOldCU', 'DeleteRegKey HKCU "${UNINSTALL_REGISTRY_KEY_2}"', 'Delete "$SMPROGRAMS\\AHI Setup.lnk"', 'Delete "$DESKTOP\\AHI Setup.lnk"',
+    'Rename "$ahiUninstCU" "$ahiUninstCU.set-aside-by-AHI"']);
+  assert.equal([...nsh.matchAll(/^\s*Rename /gm)].length, 1, 'the only rename is after extraction');
   assert.doesNotMatch(nsh, /SetShellVarContext all\s+Delete|COMMON|\$SMPROGRAMS[^\n]*all/i, 'everyone\'s shortcuts are never touched');
 
   // Uninstalling: the install folder, and the app-data folders --delete-app-data removes, before anything.
@@ -330,7 +337,7 @@ test('one rule keeps every home out of every deletion path; migration happens on
     'ahiAppDataHome "$APPDATA\\${APP_FILENAME}"', 'ahiAppDataHome "$APPDATA\\${APP_PRODUCT_FILENAME}"', 'ahiAppDataHome "$APPDATA\\${APP_PACKAGE_NAME}"', 'ahiStop', '${if} ${isUpdated}', 'RMDir /r $INSTDIR']);
   assert.match(macro(nsh, 'ahiStop'), /MessageBox MB_OK\|MB_ICONSTOP "\$\{EN\}\$\\r\$\\n\$\\r\$\\n\$\{HE\}" \/SD IDOK\s+SetErrorLevel 2\s+Quit/);
   const stops = [...nsh.matchAll(/!insertmacro ahiStop "[^"]+" "([^"]+)"/g)];
-  assert.equal(stops.length, 6);
+  assert.equal(stops.length, 5);
   for (const [, he] of stops) assert.match(he, /[֐-׿]/, 'every stop is in Hebrew too');
 });
 
@@ -349,7 +356,18 @@ test('electron-builder runs the hooks where the installer relies on them', { ski
   before(onInit, '!insertmacro initMultiUser', '!insertmacro customInit');
   before(main, '!insertmacro customHeader', 'Section "install"');
   assert.match(main, /\$\{if\} \$hasPerMachineInstallation == "1"[^\n]*\r?\n\s*\$\{andIf\} \$\{Silent\}[\s\S]*?!insertmacro setInstallModePerAllUsers[\s\S]*?!include "installSection\.nsh"/);
-  assert.doesNotMatch(read('installer.nsi') + read('installSection.nsh') + read(path.join('include', 'installer.nsh')), /Function \.onInstFailed/, '.onInstFailed is ours to define');
+  // The running-app check finds and closes processes by $INSTDIR (PowerShell: Path.StartsWith('$INSTDIR')), and runs
+  // before uninstallOldVersion, which reads the SHELL_CONTEXT hive (and the current user's only when installing for
+  // everyone). setLinkVars only assigns (safe to run again for the new folder).
+  const once = read(path.join('include', 'allowOnlyOneInstallerInstance.nsh'));
+  assert.match(once, /!macro FIND_PROCESS[\s\S]*?StartsWith\('\$INSTDIR'/);
+  assert.match(once, /!macro KILL_PROCESS[\s\S]*?StartsWith\('\$INSTDIR'/);
+  const sec = read('installSection.nsh');
+  for (const [a, b] of [['!insertmacro setLinkVars', '!insertmacro CHECK_APP_RUNNING'], ['!insertmacro CHECK_APP_RUNNING', '!insertmacro uninstallOldVersion SHELL_CONTEXT']]) before(sec, a, b);
+  assert.match(sec, /\$\{if\} \$installMode == "all"\r?\n\s*!insertmacro uninstallOldVersion HKEY_CURRENT_USER/);
+  assert.match(read(path.join('include', 'installUtil.nsh')), /!macro readReg VAR ROOT_KEY SUB_KEY NAME\s+\$\{if\} "\$\{ROOT_KEY\}" == "SHELL_CONTEXT"\s+ReadRegStr "\$\{VAR\}" SHELL_CONTEXT/);
+  const linkVars = /!macro setLinkVars([\s\S]*?)!macroend/.exec(read('common.nsh'))[1];
+  assert.doesNotMatch(linkVars, /\bVar\b/);
   // The install section: the old uninstaller, its result check (our hook: after any reset, before extraction),
   // extraction, registration, shortcuts, then customInstall.
   const section = read('installSection.nsh');

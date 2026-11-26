@@ -28,6 +28,52 @@ const wine = (prefix, args, timeout = 600000) => spawnSync(wrapper, args, { env:
 // wineserver is its own program (not one wine runs): -w waits for the prefix to go idle, -k stops it.
 const wineserver = (prefix, flag) => spawnSync(path.join(path.dirname(WINE), 'wineserver'), [flag], { env: { ...wineEnv(prefix), WINEPREFIX: prefix }, timeout: 120000 });
 
+/** A stand-in for powershell.exe that answers exactly what electron-builder's installer asks it:
+ *  "is Get-CimInstance there" and "is the policy Restricted" (yes, no: exit 0), and "is a process running whose
+ *  path starts with '<dir>'" (exit 0 if so, else 1; with Stop-Process, also close it). The paths come from wmic,
+ *  matched without regard to case, as StartsWith(..., 'CurrentCultureIgnoreCase') does. Built once with NSIS. */
+function fakePowerShell() {
+  const exe = path.join(work, 'powershell.exe');
+  if (fs.existsSync(exe)) return exe;
+  const cache = path.join(process.env.HOME, '.cache', 'electron-builder');
+  const nsis = execFileSync('find', [cache, '-path', '*/linux/makensis', '-type', 'f'], { encoding: 'utf8' }).split('\n')[0];
+  fs.writeFileSync(path.join(work, 'powershell.nsi'), [
+    'Unicode true', 'SilentInstall silent', 'RequestExecutionLevel user', `OutFile "${exe}"`,
+    '!include LogicLib.nsh', '!include FileFunc.nsh', '!include WordFunc.nsh',
+    'Section',
+    '  ${GetParameters} $0',
+    '  ClearErrors',
+    '  ${WordFind} "$0" "StartsWith(\'" "E+1}" $1',
+    '  ${If} ${Errors}',
+    '    SetErrorLevel 0',
+    '    Quit',
+    '  ${EndIf}',
+    '  ${WordFind} "$1" "\'" "+1{" $2',
+    '  nsExec::ExecToStack \'cmd /c wmic process get ExecutablePath\'',
+    '  Pop $3',
+    '  Pop $4',
+    '  StrCpy $3 1',
+    '  ClearErrors',
+    '  ${WordFind} "$4" "$2" "E+1{" $5',
+    '  ${IfNot} ${Errors}',
+    '    StrCpy $3 0',
+    '  ${EndIf}',
+    '  ${If} $3 != 0',
+    '    SetErrorLevel 1',
+    '    Quit',
+    '  ${EndIf}',
+    '  ClearErrors',
+    '  ${WordFind} "$0" "Stop-Process" "E+1{" $5',
+    '  ${IfNot} ${Errors}',
+    '    nsExec::Exec \'taskkill /f /im AHI.exe\'',
+    '    Pop $6',
+    '  ${EndIf}',
+    '  SetErrorLevel 0',
+    'SectionEnd', ''].join('\n'));
+  execFileSync(nsis, ['-V1', path.join(work, 'powershell.nsi')], { env: { ...process.env, NSISDIR: path.dirname(path.dirname(nsis)) } });
+  return exe;
+}
+
 function newPrefix(dir) {
   fs.mkdirSync(path.join(dir, 'home'), { recursive: true });
   const prefix = path.join(dir, 'prefix');
@@ -35,11 +81,13 @@ function newPrefix(dir) {
   if (r.status !== 0) throw Error(`wineboot failed: ${r.stderr}`);
   // Two differences from a real Windows that would stop electron-builder's installer before it does anything:
   // - no display here: wine's null driver lets the (hidden) installer window exist;
-  // - wine's powershell.exe is a stub that answers "yes" to everything, so the installer thinks AHI is running and
-  //   gives up. Without it the template uses its own tasklist fallback, as on a Windows without PowerShell.
+  // - wine's powershell.exe is a stub that answers "yes" to everything (the installer thinks AHI is running and gives
+  //   up), and wine's taskkill has no /FI (the template's fallback cannot close anything). It is replaced by a stand-in
+  //   that answers electron-builder's three PowerShell commands as Windows does, matching processes by the folder
+  //   they run from (wmic's ExecutablePath), which is the part under test.
   wine(prefix, ['reg', 'add', 'HKCU\\Software\\Wine\\Drivers', '/v', 'Graphics', '/d', 'null', '/f']);
   wineserver(prefix, '-w');
-  for (const sys of ['system32', 'syswow64']) fs.rmSync(path.join(prefix, 'drive_c', 'windows', sys, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), { force: true });
+  for (const sys of ['system32', 'syswow64']) fs.copyFileSync(fakePowerShell(), path.join(prefix, 'drive_c', 'windows', sys, 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
   return prefix;
 }
 
@@ -130,6 +178,14 @@ function scenario(name, fn) {
 const OLD = buildInstaller(release025Project(), '0.2.5', { reuse: true });
 const NEW = buildInstaller(onboarding, '0.2.6');
 log('installers:', path.basename(OLD), path.basename(NEW));
+
+/** Uninstall as electron-builder and Windows do: from a copy outside the install folder (an uninstaller running from
+ *  inside it would itself count as AHI still running), told the folder with _?=. */
+function uninstall(m, folder, args = []) {
+  const copy = path.join(m.linux(`${m.profile}\\AppData\\Local\\Temp`), 'old-uninstaller.exe');
+  fs.copyFileSync(path.join(m.linux(folder), 'Uninstall AHI.exe'), copy);
+  return m.run(copy, ['/S', ...args, `_?=${folder}`]);
+}
 
 function installs(m, label) { const code = m.run(NEW, ['/S']); check(`${label}: installs`, code === 0, `exit ${code}`); }
 
@@ -279,16 +335,45 @@ scenario('uninstall-refuses-a-link-inside', (m) => {
   const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
   if (m.run(NEW, ['/S']) !== 0) throw Error('this version did not install');
   const intact = linkedHome(m, folder);
-  const code = m.run(path.join(m.linux(folder), 'Uninstall AHI.exe'), ['/S', `_?=${folder}`]);
+  const code = uninstall(m, folder);
   check('uninstall, link inside: refused', code === 2, `exit ${code}`);
   check('uninstall, link inside: the home behind it is intact, nothing removed', intact().length === 0 && fs.existsSync(path.join(m.linux(folder), 'AHI.exe')));
+});
+
+/** A stand-in for an old AHI left running in the tray: a tiny program that just waits, run as AHI.exe from FOLDER
+ *  (electron-builder's running-app check goes by that name and folder; the real Electron app needs a display). */
+function runOldApp(m, folder) {
+  const exe = path.join(work, 'sleeper.exe');
+  if (!fs.existsSync(exe)) {
+    const cache = path.join(process.env.HOME, '.cache', 'electron-builder');
+    const nsis = execFileSync('find', [cache, '-path', '*/linux/makensis', '-type', 'f'], { encoding: 'utf8' }).split('\n')[0];
+    const root = path.dirname(path.dirname(nsis));
+    fs.writeFileSync(path.join(work, 'sleeper.nsi'), `Unicode true\nSilentInstall silent\nRequestExecutionLevel user\nOutFile "${exe}"\nSection\n  Sleep 600000\nSectionEnd\n`);
+    execFileSync(nsis, ['-V1', path.join(work, 'sleeper.nsi')], { env: { ...process.env, NSISDIR: root } });
+  }
+  fs.copyFileSync(exe, path.join(m.linux(folder), 'AHI.exe'));
+  const { spawn } = require('node:child_process');
+  spawn(wrapper, [`${folder}\\AHI.exe`], { env: wineEnv(m.prefix), detached: true, stdio: 'ignore' }).unref(); // a Windows path, as Windows reports it
+  execFileSync('sleep', ['4']);
+}
+const oldAppRunning = (m) => /^AHI\.exe\b/im.test(wine(m.prefix, ['tasklist']).stdout || '');
+
+scenario('legacy-old-app-running', (m) => {
+  // Owners keep AHI in the tray: the update must find and close the old AHI running from the OLD folder.
+  const folder = `${m.profile}\\Desktop\\My AI\\AHI`;
+  const intact = legacy(m, folder, '');
+  runOldApp(m, folder);
+  check('old app running: it is running before the update', oldAppRunning(m));
+  installs(m, 'old app running');
+  check('old app running: the update closed it', !oldAppRunning(m));
+  expectSetAside(m, 'old app running', folder, intact);
 });
 
 scenario('uninstall-refuses-a-home-inside', (m) => {
   const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
   if (m.run(NEW, ['/S']) !== 0) throw Error('this version did not install');
   const intact = makeHome(path.join(m.linux(folder), 'resources', 'x', 'y', 'z', 'AHI'));
-  const code = m.run(path.join(m.linux(folder), 'Uninstall AHI.exe'), ['/S', `_?=${folder}`]);
+  const code = uninstall(m, folder);
   check('uninstall, home inside: refused', code === 2, `exit ${code}`);
   check('uninstall, home inside: home intact', intact().length === 0, intact().join(', '));
   check('uninstall, home inside: nothing removed', fs.existsSync(path.join(m.linux(folder), 'AHI.exe')) && ahiEntries(m).length === 1);
@@ -298,18 +383,18 @@ scenario('uninstall-delete-app-data', (m) => {
   const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
   if (m.run(NEW, ['/S']) !== 0) throw Error('this version did not install');
   const intact = makeHome(m.linux(`${m.profile}\\AppData\\Roaming\\AHI`)); // 0.2.5 setup could pick AppData\Roaming
-  const code = m.run(path.join(m.linux(folder), 'Uninstall AHI.exe'), ['/S', '--delete-app-data', `_?=${folder}`]);
+  const code = uninstall(m, folder, ['--delete-app-data']);
   check('--delete-app-data, home in app data: refused', code === 2, `exit ${code}`);
   check('--delete-app-data: home intact', intact().length === 0, intact().join(', '));
   check('--delete-app-data: nothing removed', fs.existsSync(path.join(m.linux(folder), 'AHI.exe')));
-  const plain = m.run(path.join(m.linux(folder), 'Uninstall AHI.exe'), ['/S', `_?=${folder}`]);
+  const plain = uninstall(m, folder);
   check('plain uninstall still works, app data untouched', plain === 0 && !fs.existsSync(path.join(m.linux(folder), 'AHI.exe')) && intact().length === 0, `exit ${plain}`);
 });
 
 scenario('uninstall-normal', (m) => {
   const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
   if (m.run(NEW, ['/S']) !== 0) throw Error('this version did not install');
-  const code = m.run(path.join(m.linux(folder), 'Uninstall AHI.exe'), ['/S', `_?=${folder}`]);
+  const code = uninstall(m, folder);
   check('normal uninstall: removes the app as before', code === 0 && !fs.existsSync(path.join(m.linux(folder), 'resources')) && ahiEntries(m).length === 0, `exit ${code}`);
 });
 
