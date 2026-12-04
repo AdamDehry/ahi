@@ -1,3 +1,13 @@
+/**
+ * Voice calls get their own band of chat ids, far from everything else that is
+ * negative: Telegram groups (up to about -2^40) and app chats (-2^52 and below).
+ * A bare `< 0` read app chats as a live call forever, so their session was never
+ * cleared (855K tokens of context; an 80 MB transcript), and a
+ * band at -1 .. -2e9 still caught Telegram basic groups.
+ */
+const VOICE_BASE = 2 ** 51;
+const VOICE_SPAN = 2_000_000_000;
+
 /** Voice-mode turns must never resume the ordinary text-chat Claude session. */
 export function voiceScopedChatId(userId: string, voiceStreamId: string): number {
   const key = `${userId}:${voiceStreamId}`;
@@ -6,17 +16,10 @@ export function voiceScopedChatId(userId: string, voiceStreamId: string): number
     hash ^= key.charCodeAt(i);
     hash = Math.imul(hash, 16777619) >>> 0;
   }
-  // SessionMap only accepts numeric chat ids. Negative ids cannot collide with
-  // Telegram chat ids, and the +1 avoids the unusable -0 edge.
-  return -1 * (1 + (hash % 2_000_000_000));
+  // SessionMap only accepts numeric chat ids; the +1 avoids the band's edge.
+  return -(VOICE_BASE + 1 + (hash % VOICE_SPAN));
 }
 
-/**
- * Only the range voiceScopedChatId can produce. App chats are negative too
- * (session-map appPrincipalChatId, around -2^52), as are Telegram groups; a bare
- * `< 0` read them as a live call forever, so their session was never cleared
- * (855K tokens of context; an 80 MB transcript).
- */
 export function isVoiceScopedChatId(chatId: number): boolean {
-  return Number.isInteger(chatId) && chatId < 0 && chatId >= -2_000_000_000;
+  return Number.isInteger(chatId) && chatId <= -(VOICE_BASE + 1) && chatId >= -(VOICE_BASE + VOICE_SPAN);
 }
