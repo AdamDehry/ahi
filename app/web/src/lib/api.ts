@@ -270,8 +270,13 @@ export async function uploadVoiceNote(
   form.append("bot", bot);
   form.append("durationSec", String(durationSec));
   form.append("clientMessageId", clientMessageId);
+  // A stalled connection (the phone changed networks, a proxy dropped the
+  // request) never rejects the fetch, so without a limit the note read
+  // "Sending…" forever and every later sweep queued behind it.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), voiceUploadTimeoutMs(blob.size));
   try {
-    const res = await fetch("/ui/voice-send", { method: "POST", body: form });
+    const res = await fetch("/ui/voice-send", { method: "POST", body: form, signal: controller.signal });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
       const error = (body as { error?: string }).error || `HTTP ${res.status}`;
@@ -285,7 +290,14 @@ export async function uploadVoiceNote(
     return { ok: true, transcript: (body as { transcript?: string }).transcript };
   } catch {
     return { ok: false, kind: "network", error: t("chat.errNetwork") };
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+/** 90 s for the server's transcode and transcription, plus ~16 KB/s of uplink. */
+export function voiceUploadTimeoutMs(sizeBytes: number): number {
+  return 90_000 + Math.ceil(Math.max(0, sizeBytes) / 16_384) * 1_000;
 }
 
 /** Composer attach (Step 3d3 #3): the DEPLOYED /ui/upload with a `bot`

@@ -36,6 +36,22 @@ interface SessionEntry {
 
 type SessionStore = Record<string, SessionEntry>;
 
+const shared = new Map<string, SessionMap>();
+
+/**
+ * The one SessionMap for a directory. Every agent keeps its sessions in the same
+ * sessions.json, and each map writes its whole store: with one map per agent,
+ * the last writer put back its stale copy of everyone else's entries, so a
+ * cleared (bloated) session came back after a restart and other agents' new
+ * sessions were lost.
+ */
+export function sharedSessionMap(sessionDir: string): SessionMap {
+  const key = resolve(sessionDir);
+  let map = shared.get(key);
+  if (!map) shared.set(key, (map = new SessionMap(key)));
+  return map;
+}
+
 export class SessionMap {
   private store: SessionStore = {};
   private filePath: string;

@@ -1,7 +1,7 @@
 import { Bot, Context, GrammyError, webhookCallback } from "grammy";
 import type { Hono } from "hono";
 import type { GatewayConfig, BotConfig } from "./config.js";
-import { SessionMap } from "./session-map.js";
+import { sharedSessionMap, type SessionMap } from "./session-map.js";
 import { invokeAgent } from "./claude-invoke.js";
 import { transcribeAudio, downloadTelegramFile } from "./voice-in.js";
 import { synthesizeVoiceNotes } from "./voice-out.js";
@@ -519,7 +519,7 @@ function splitForTelegram(text: string, maxLen: number): string[] {
 export function createBot(botCfg: BotConfig, gatewayCfg: GatewayConfig): BotInstance {
   // No Telegram token = the agent lives in the app only; the placeholder never connects (index.ts skips it).
   const bot = new Bot(botCfg.token || "0:telegram-off");
-  const sessionMap = new SessionMap(gatewayCfg.sessionDir);
+  const sessionMap = sharedSessionMap(gatewayCfg.sessionDir);
   const { name, voice, model, ttsProvider, googleVoice, geminiVoice, styleInstructions, eleven, cartesia } = botCfg;
   const instance: BotInstance = { bot, config: botCfg, sessionMap };
 

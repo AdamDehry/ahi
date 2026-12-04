@@ -44,12 +44,18 @@ export interface VoiceNoteRecord {
   createdAt: number;
   attempts: number;
   /**
-   * Set ONLY when the gateway permanently refused the note (unsupported
+   * Set when the gateway permanently refused the note (unsupported
    * type, too large, no access). Auto-retry stops; the note stays on disk
    * with a Retry button, because a refused note is still the owner's audio and
    * only he gets to throw it away.
    */
   failed?: boolean;
+  /**
+   * Set with `failed` when the note failed only for the network, three times
+   * running. It shows Failed with Retry instead of "Sending…" forever, and it
+   * holds its place: the notes behind it wait, and reopening the app retries it.
+   */
+  held?: boolean;
   lastError?: string;
 }
 

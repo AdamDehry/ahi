@@ -387,7 +387,7 @@ function budgetExhaustionMessage(cost: number, botName: string): string {
   );
 }
 
-const DEFAULT_MICHAEL_CACHE_READ_RESET_TOKENS = 750_000;
+const DEFAULT_CACHE_READ_RESET_TOKENS = 750_000;
 const MICHAEL_CONTEXT_BLOAT_REASON = "michael-context-bloat";
 
 /**
@@ -437,22 +437,20 @@ export function voiceCallSystemHint(user = "the person you're with"): string {
 
 export const VOICE_CALL_SYSTEM_HINT = voiceCallSystemHint();
 
-function configuredCacheReadResetTokens(botName: string): number | null {
+function configuredCacheReadResetTokens(botName: string): number {
   const perBotKey = `BOT_MAX_CACHE_READ_TOKENS_${botName.toUpperCase()}`;
   const configured =
     parsePositiveNumber(process.env[perBotKey]) ??
     parsePositiveNumber(process.env.BOT_MAX_CACHE_READ_TOKENS);
-  if (configured !== null) return configured;
-  // Miriam too: a long-running session can grow to hundreds of thousands of
+  // Every agent: a long-running session grows to hundreds of thousands of
   // tokens of context with nothing resetting it, and every cold turn then
-  // blows the per-turn budget. Same ceiling as Michael's; recent turns still ride in via the
-  // thread tail and memory retrieval.
-  return ["michael", "miriam"].includes(botName.toLowerCase()) ? DEFAULT_MICHAEL_CACHE_READ_RESET_TOKENS : null;
+  // blows the per-turn budget (one session reached 47 MB).
+  // Recent turns still ride in via the thread tail and memory retrieval.
+  return configured ?? DEFAULT_CACHE_READ_RESET_TOKENS;
 }
 
 function shouldResetSessionForCacheRead(botName: string, cacheRead: number | undefined): boolean {
-  const ceiling = configuredCacheReadResetTokens(botName);
-  return ceiling !== null && typeof cacheRead === "number" && cacheRead > ceiling;
+  return typeof cacheRead === "number" && cacheRead > configuredCacheReadResetTokens(botName);
 }
 
 /**
@@ -985,7 +983,7 @@ async function invokeAgentTurn(
     // session because a CRM request happened to run long.
     const verdict = sessionResetAfterTurn({ botName, chatId, ephemeral, cacheRead });
     if (verdict !== "keep") {
-      const ceiling = configuredCacheReadResetTokens(botName)!;
+      const ceiling = configuredCacheReadResetTokens(botName);
       const figures = `cache_read=${cacheRead} context=${context ?? "n/a"} ceiling=${ceiling}`;
       if (verdict === "keep-voice-call") {
         // A call's session dies with the call (voice/session-scope.ts: one

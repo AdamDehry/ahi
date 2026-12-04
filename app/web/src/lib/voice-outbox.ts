@@ -51,6 +51,9 @@ export const VOICE_STORAGE_WARNING: Key = "media.voiceStorageWarning";
 
 const RETRY_START_MS = 2_000;
 const RETRY_MAX_MS = 30_000;
+/** Network misses (a stalled upload timing out included) before the note
+ *  shows Failed with Retry instead of "Sending…". */
+const MAX_SILENT_ATTEMPTS = 3;
 
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let retryDelay = RETRY_START_MS;
@@ -151,7 +154,7 @@ export async function enqueueVoiceNote(
   return { id, persisted: true };
 }
 
-type Outcome = "confirmed" | "transient" | "permanent";
+type Outcome = "confirmed" | "transient" | "permanent" | "held";
 
 async function uploadOne(record: VoiceNoteRecord): Promise<Outcome> {
   sendingId = record.id;
@@ -163,10 +166,15 @@ async function uploadOne(record: VoiceNoteRecord): Promise<Outcome> {
     return "confirmed";
   }
   if (result.kind === "rejected") {
-    await annotate(record.id, { failed: true, lastError: result.error });
+    await annotate(record.id, { failed: true, held: false, lastError: result.error });
     return "permanent";
   }
-  await annotate(record.id, { attempts: record.attempts + 1, lastError: result.error });
+  const attempts = record.attempts + 1;
+  if (attempts >= MAX_SILENT_ATTEMPTS) {
+    await annotate(record.id, { attempts, failed: true, held: true, lastError: result.error });
+    return "held";
+  }
+  await annotate(record.id, { attempts, lastError: result.error });
   return "transient";
 }
 
@@ -221,7 +229,12 @@ async function sweep(): Promise<void> {
   }
   for (const record of records) {
     if (!ownedByCurrentUser(record)) continue;
-    if (record.failed) continue; // permanent — waits for the Retry button
+    // A refused note is skipped; one held for the network keeps its place, so
+    // the notes behind it are not sent out of order.
+    if (record.failed) {
+      if (record.held) return;
+      continue; // permanent — waits for the Retry button
+    }
     // navigator.onLine is only ever trusted to say "definitely offline":
     // a captive portal reports online, so a false positive just means we
     // try and fail. The 'online' event wakes the sweep back up.
@@ -232,6 +245,7 @@ async function sweep(): Promise<void> {
       continue;
     }
     if (outcome === "permanent") continue;
+    if (outcome === "held") return; // waits for Retry or the next app open
     scheduleRetry();
     return;
   }
@@ -295,7 +309,7 @@ export async function retryVoiceNote(id: string): Promise<void> {
   try {
     const record = await getVoiceNote(id);
     if (!record) return;
-    await putVoiceNote({ ...record, failed: false, lastError: undefined, attempts: 0 });
+    await putVoiceNote(unheld(record));
   } catch {
     actions.setVoiceOutboxWarning(VOICE_STORAGE_WARNING);
     return;
@@ -303,6 +317,21 @@ export async function retryVoiceNote(id: string): Promise<void> {
   clearRetry();
   await publish();
   await drainVoiceOutbox();
+}
+
+function unheld(record: VoiceNoteRecord): VoiceNoteRecord {
+  return { ...record, failed: false, held: false, lastError: undefined, attempts: 0 };
+}
+
+/** Opening the app is a fresh try for notes held only for the network. */
+async function requeueHeld(): Promise<void> {
+  try {
+    for (const record of await allVoiceNotes()) {
+      if (record.failed && record.held) await putVoiceNote(unheld(record));
+    }
+  } catch {
+    /* the sweep's own read reports storage trouble */
+  }
 }
 
 /** Explicit discard. The ONLY path that destroys audio the server never got. */
@@ -331,7 +360,7 @@ export function initVoiceOutbox(): () => void {
   };
   window.addEventListener("online", wake);
   document.addEventListener("visibilitychange", onVisible);
-  void publish().then(() => drainVoiceOutbox());
+  void requeueHeld().then(() => publish()).then(() => drainVoiceOutbox());
   return () => {
     window.removeEventListener("online", wake);
     document.removeEventListener("visibilitychange", onVisible);
