@@ -359,13 +359,12 @@ function parsePositiveNumber(raw: string | undefined): number | null {
   const n = parseFloat(raw);
   return Number.isFinite(n) && n > 0 ? n : null;
 }
+/** `<KEY>_<BOT>` wins over `<KEY>`; null when neither is a positive number. */
+function perBotNumber(key: string, botName: string): number | null {
+  return parsePositiveNumber(process.env[`${key}_${botName.toUpperCase()}`]) ?? parsePositiveNumber(process.env[key]);
+}
 function configuredBudgetUsd(botName: string): number {
-  const perBotKey = `BOT_MAX_BUDGET_USD_${botName.toUpperCase()}`;
-  return (
-    parsePositiveNumber(process.env[perBotKey]) ??
-    parsePositiveNumber(process.env.BOT_MAX_BUDGET_USD) ??
-    DEFAULT_BUDGET_USD
-  );
+  return perBotNumber("BOT_MAX_BUDGET_USD", botName) ?? DEFAULT_BUDGET_USD;
 }
 function configuredBudgetHint(botName: string): string {
   return `BOT_MAX_BUDGET_USD_${botName.toUpperCase()}`;
@@ -388,7 +387,8 @@ function budgetExhaustionMessage(cost: number, botName: string): string {
 }
 
 const DEFAULT_CACHE_READ_RESET_TOKENS = 750_000;
-const MICHAEL_CONTEXT_BLOAT_REASON = "michael-context-bloat";
+// The degraded notifier matches this exact string, so it keeps its old name.
+const CONTEXT_BLOAT_REASON = "michael-context-bloat";
 
 /**
  * What the agent is told about being on a CALL.
@@ -438,15 +438,11 @@ export function voiceCallSystemHint(user = "the person you're with"): string {
 export const VOICE_CALL_SYSTEM_HINT = voiceCallSystemHint();
 
 function configuredCacheReadResetTokens(botName: string): number {
-  const perBotKey = `BOT_MAX_CACHE_READ_TOKENS_${botName.toUpperCase()}`;
-  const configured =
-    parsePositiveNumber(process.env[perBotKey]) ??
-    parsePositiveNumber(process.env.BOT_MAX_CACHE_READ_TOKENS);
   // Every agent: a long-running session grows to hundreds of thousands of
   // tokens of context with nothing resetting it, and every cold turn then
   // blows the per-turn budget (one session reached 47 MB).
   // Recent turns still ride in via the thread tail and memory retrieval.
-  return configured ?? DEFAULT_CACHE_READ_RESET_TOKENS;
+  return perBotNumber("BOT_MAX_CACHE_READ_TOKENS", botName) ?? DEFAULT_CACHE_READ_RESET_TOKENS;
 }
 
 function shouldResetSessionForCacheRead(botName: string, cacheRead: number | undefined): boolean {
@@ -1001,7 +997,7 @@ async function invokeAgentTurn(
         );
         sessionMap.delete(chatId, botName);
         await notifyDegraded(
-          MICHAEL_CONTEXT_BLOAT_REASON,
+          CONTEXT_BLOAT_REASON,
           `Cleared ${botName} session ${result.session_id} for chat=${chatId}; cache_read=${cacheRead}, context=${context ?? "n/a"}, ceiling=${ceiling}, cost=$${result.total_cost_usd?.toFixed(4)}`,
         );
       }

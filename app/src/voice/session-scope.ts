@@ -7,6 +7,8 @@
  */
 const VOICE_BASE = 2 ** 51;
 const VOICE_SPAN = 2_000_000_000;
+const VOICE_MAX = -(VOICE_BASE + 1);
+const VOICE_MIN = -(VOICE_BASE + VOICE_SPAN);
 
 /** Voice-mode turns must never resume the ordinary text-chat Claude session. */
 export function voiceScopedChatId(userId: string, voiceStreamId: string): number {
@@ -17,9 +19,9 @@ export function voiceScopedChatId(userId: string, voiceStreamId: string): number
     hash = Math.imul(hash, 16777619) >>> 0;
   }
   // SessionMap only accepts numeric chat ids; the +1 avoids the band's edge.
-  return -(VOICE_BASE + 1 + (hash % VOICE_SPAN));
+  return VOICE_MAX - (hash % VOICE_SPAN);
 }
 
 export function isVoiceScopedChatId(chatId: number): boolean {
-  return Number.isInteger(chatId) && chatId <= -(VOICE_BASE + 1) && chatId >= -(VOICE_BASE + VOICE_SPAN);
+  return Number.isInteger(chatId) && chatId <= VOICE_MAX && chatId >= VOICE_MIN;
 }

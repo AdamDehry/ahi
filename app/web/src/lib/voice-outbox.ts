@@ -166,7 +166,7 @@ async function uploadOne(record: VoiceNoteRecord): Promise<Outcome> {
     return "confirmed";
   }
   if (result.kind === "rejected") {
-    await annotate(record.id, { failed: true, held: false, lastError: result.error });
+    await annotate(record.id, { failed: true, lastError: result.error });
     return "permanent";
   }
   const attempts = record.attempts + 1;
@@ -323,14 +323,21 @@ function unheld(record: VoiceNoteRecord): VoiceNoteRecord {
   return { ...record, failed: false, held: false, lastError: undefined, attempts: 0 };
 }
 
-/** Opening the app is a fresh try for notes held only for the network. */
-async function requeueHeld(): Promise<void> {
+/**
+ * Opening the app is a fresh try for notes held only for the network. Returns
+ * the queue as it now stands, for the first publish; undefined if storage failed.
+ */
+async function requeueHeld(): Promise<VoiceNoteRecord[] | undefined> {
   try {
-    for (const record of await allVoiceNotes()) {
-      if (record.failed && record.held) await putVoiceNote(unheld(record));
+    const records = await allVoiceNotes();
+    for (const [i, record] of records.entries()) {
+      if (!record.failed || !record.held) continue;
+      records[i] = unheld(record);
+      await putVoiceNote(records[i]);
     }
+    return records;
   } catch {
-    /* the sweep's own read reports storage trouble */
+    return undefined; // the sweep's own read reports storage trouble
   }
 }
 
@@ -360,7 +367,7 @@ export function initVoiceOutbox(): () => void {
   };
   window.addEventListener("online", wake);
   document.addEventListener("visibilitychange", onVisible);
-  void requeueHeld().then(() => publish()).then(() => drainVoiceOutbox());
+  void requeueHeld().then(publish).then(() => drainVoiceOutbox());
   return () => {
     window.removeEventListener("online", wake);
     document.removeEventListener("visibilitychange", onVisible);
