@@ -157,10 +157,11 @@ test('an owner who finished setup on 0.2.5 installs this version over it: AHI op
     assert.ok(existsSync(path.join(home, 'AHI_OS', 'state', 'claude-settings.json')));
   } else t.diagnostic('dist/ not built: the server start was not exercised');
 
-  // Nothing he had changed: every file that existed before is byte for byte the same. The one exception is AHI
-  // Setup's own finish record, rewritten by the second Finish (no secrets, never the owner's).
+  // Nothing he had changed: every file that existed before is byte for byte the same. The exceptions are AHI
+  // Setup's own finish records, rewritten by the second Finish (no secrets, never the owner's); 0.2.5 wrote only the first.
+  const ours = ['AHI_OS/setup-handoff.json', 'AHI_OS/state/setup-finished.json'];
   const after = await snapshot(home);
-  const changed = Object.keys(before).filter((rel) => rel !== 'AHI_OS/setup-handoff.json' && after[rel] !== before[rel]);
+  const changed = Object.keys(before).filter((rel) => !ours.includes(rel) && after[rel] !== before[rel]);
   assert.deepEqual(changed, [], 'files changed by the update');
   for (const rel of Object.keys(OWN)) assert.equal(readFileSync(path.join(home, ...rel.split('/')), 'utf8'), OWN[rel]);
   assert.match(readFileSync(path.join(home, 'AHI_OS', 'agents', 'soul', 'MICHAEL.md'), 'utf8'), /\(0\.2\.5\)[\s\S]*answer me in Hebrew/);
