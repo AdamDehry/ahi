@@ -4,7 +4,7 @@ description: Small shell disciplines that prevent the worst agent accidents on a
 version: 1.0.1
 category: code-quality
 private: false
-last_verified: 2026-11-19
+last_verified: 2026-12-21
 verified_by: skills-audit
 ---
 

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.2.7
+
+There was no public 0.2.6: its fixes are all here, and this installs over it if you were given a copy.
+
+**Pictures work on Windows.** A picture you send now shows in the chat and reaches the agent; before, Windows
+showed an empty bubble and the agent never saw it. You can paste a screenshot straight into the message box, and
+pasting a second one no longer replaces the first. If a picture is damaged, the agent tells you it couldn't
+read it.
+
+**Voice notes work on Windows.** Pressing play on an agent's voice note plays it. When one can't play, the chat says so
+and you can press play again.
+
+**Voice notes you send no longer hang on "Sending…".** If the connection stalls, AHI tries again. After three misses the
+note shows Failed with a Retry button and keeps its place, and it is tried again when you next open the app.
+
+**Long chats clear themselves.** In the desktop app, a conversation's working memory kept growing and was never cleared,
+so after a while replies got slow or stopped. Every agent now starts fresh once a conversation gets too big. Your
+messages stay in the chat, and agents still find earlier conversations through memory search.
+
+**Agents answer in the language you see.** When the app opens in Hebrew because your computer is in Hebrew, the
+agents now answer in Hebrew too, without a visit to Settings first.
+
+**Safer updates on Windows.**
+- After an update AHI opens as before. Looking around Setup without changing anything no longer sends you back
+  through it.
+- The installer never deletes your AHI folder, even when the app was once installed in the same place. The app's own
+  folder is now fixed, so the two can't mix. If an old copy was installed for everyone on the computer and your AHI
+  folder sits inside it or inside the app's own data folder, the installer stops, explains, and changes nothing.
+- An old AHI still running in the tray is closed for you.
+
+**Files.** Uploading a file with a name you already have keeps both.
+
+**After updating.** Settings you added by hand to the `.env` file inside the app's install folder are replaced by the update:
+keep a copy and add them again. A voice call in progress during the update starts a new conversation.
+
+**Skills.** New: windows-safe-paths, instant-screens-next-supabase, read-only-real-data-preview,
+transactional-email-threading, logo-grid-plates, redesign-theme-bridge and docker-app-without-root. Improved:
+avi-studio (ad campaigns), avi-video-pipeline, headless-browser-on-vps and oom-safe-test-runs.
+
 ## 0.2.5
 
 **AHI speaks Hebrew.** A new **Settings → Language** switches the whole of AHI between English and עברית at

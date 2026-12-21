@@ -1,10 +1,10 @@
 ---
 name: avi-video-pipeline
 description: Avi's production engine for AI video — character-consistent cinematic shots for short films, ads, series and social, including shots where a character TALKS. Higgsfield first (MCP in chat, `higgsfield` CLI in scripts) — reference sheets and named Elements lock identity, Seedance 2.5 / Cinema Studio 4.0 / Kling 4 do motion, native audio carries dialogue, a sound pass adds ducked music. Run it inside avi-studio's live loop, so the owner approves each step. Not for a one-off image with no project behind it (use higgsfield-generate). Not for analysing an existing video (use youtube-lessons).
-version: 3.0.0
+version: 3.0.1
 category: video
 private: false
-last_verified: 2026-11-24
+last_verified: 2026-11-26
 verified_by: skills-audit
 requires:
   - Higgsfield account (MCP connector in chat, or the `higgsfield` CLI logged in)
@@ -103,6 +103,7 @@ python3 $S/talking_shot.py make ... --voice-ref characters/<name>/voice-lock.wav
 - **ffmpeg traps it designs out.** `sidechaincompress` truncates, so it uses `apad`. `alimiter` auto-levels, so it sets `level=disabled`. It never concats per-take AAC, so it uses PCM concat with one encode. The concat demuxer offsets by container length, not picture, so it concats video-only intermediates.
 - **Sync proof.** `scripts/av_sync.py take.mp4 --method landmarks` (MediaPipe venv) works on realistic medium close-ups. For stylised faces, use word timestamps plus an 8 fps mouth strip: lips close on m/b/p and round on o/oo.
 
+
 ## Gotchas
 
 **Prop and character anchoring:**
@@ -114,6 +115,7 @@ python3 $S/talking_shot.py make ... --voice-ref characters/<name>/voice-lock.wav
 **Models and limits:**
 - **Safety filter.** Image-to-video modes check strictly for photoreal AI faces. Reference/omni modes are lenient.
 - **Prompt length and prices change.** Read the model's limit in `models_explore` and price with `generate cost`. Don't trust old tables.
+- **`generate cost` can be badly wrong (2026-11-26).** It quoted the video upscale (`bytedance_video_upscale`) at 1/10 credits; the charge was 13.05/130.53 for a 65 s cut. If the quote doesn't change with duration, it's suspect. Run ONE job of anything new, read the balance back, and only then run the rest. Never launch two untried jobs together.
 
 **Rights:**
 - **Copyright.** Use original characters only, or ones the owner holds rights to. Use consented voices only.

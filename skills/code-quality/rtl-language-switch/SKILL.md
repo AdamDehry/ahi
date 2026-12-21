@@ -4,8 +4,8 @@ description: Make a React web app and its Electron shell switchable to another l
 version: 1.0.0
 category: code-quality
 private: false
-last_verified: 2026-11-24
-verified_by: zali
+last_verified: 2026-12-21
+verified_by: skills-audit
 ---
 # rtl-language-switch
 

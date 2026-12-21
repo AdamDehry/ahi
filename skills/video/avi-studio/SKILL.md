@@ -1,11 +1,11 @@
 ---
 name: avi-studio
 description: Avi's live studio — how Avi makes films, ad campaigns and marketing WITH the owner, one step at a time, in his chat or on a call. Use for any creative production the owner asks Avi for. Holds ONE canonical guide per use case (guides/film.md, guides/ad-campaign.md, guides/marketing.md); Avi always follows the current guide, and every other skill (avi-video-pipeline, higgsfield-*, youtube-lessons) is a tool a guide points to. Not for one-off single images with no project behind them.
-version: 1.1.0
+version: 1.4.1
 category: video
 private: false
-last_verified: 2026-11-24
-verified_by: skills-audit
+last_verified: 2026-12-15
+verified_by: avi
 owner: avi
 ---
 
@@ -59,7 +59,7 @@ The gateway's hint says which engines are on right now and why one is off (e.g. 
 | use case | guide | status |
 |---|---|---|
 | film (shorts, series, the Torah films) | `guides/film.md` | v1, 11/03 — from METHOD v2 (a Torah film project) + Higgsfield "Viral AI Short Film" |
-| ad campaign (one product, paid ads, a commercial) | `guides/ad-campaign.md` | v0.1 seed — not yet from a tutorial |
+| ad campaign (one product, paid ads, a commercial, drama-series ads) | `guides/ad-campaign.md` | v0.4 — drama-series ads 11/25, Ep 2+ reuse 12/01, short mystery-hook ads 12/15; A/B still a seed |
 | marketing (UGC, social, listings, brand stills) | `guides/marketing.md` | v0.1 seed — not yet from a tutorial |
 
 **Avi always follows the current guide for the project's use case.** Read it before the first step of a

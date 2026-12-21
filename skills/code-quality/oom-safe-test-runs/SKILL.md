@@ -1,11 +1,11 @@
 ---
 name: oom-safe-test-runs
 description: Run tests and builds on a small Linux box without the kernel OOM killer taking down the session, other builds or the live service. Wraps each heavy command in a memory-capped systemd scope, gates on free memory, serialises heavy suites and avoids the dependency and NODE_ENV traps that make suites fail for reasons unrelated to the code. Use before any npm test, build, e2e or render run on a shared server. Not needed on a laptop with ample RAM.
-version: 1.1.0
+version: 1.4.1
 category: code-quality
 private: false
-last_verified: 2026-11-24
-verified_by: skills-audit
+last_verified: 2026-12-21
+verified_by: zali
 ---
 
 # oom-safe-test-runs
@@ -55,6 +55,36 @@ An overrun kills the command, not the session.
   no `# pass` line was killed, not failed: check `journalctl --user | grep oom-kill`.
 - `MemorySwapMax=0` matters: with swap the job thrashes instead of dying cleanly.
 - Watch the build's own child processes too (headless browsers, workers) — they share the scope's cap.
+- **`next build` (Next 15) on ~2.3 GB free:** the compile process and its "Checking validity of
+  types" worker each take the `NODE_OPTIONS` heap. A 2 GB heap gets OOM-killed by a 2.7 GB scope cap, and a 1.28 GB heap
+  runs the type worker out of heap. `NODE_OPTIONS=--max-old-space-size=1600` inside `MemoryMax=2700M` passes.
+  A second attempt reuses the webpack cache, so the compile takes ~45 s instead of ~2 min.
+- **A "verify" script can hide a full build. Read it before you chain it.** One app's bundle check
+  runs its own `next build`. Chained uncapped after a capped build, it was running when the OOM killer took the
+  session (2026-12-07). Give it the same gate, heap and cap as `next build`, or leave it to CI, which runs it on every PR.
+- **Main baseline without deleting anything** (for sessions that may not `rm -rf` a tree): `git archive <base> | tar -x -C
+  /tmp/<new-dir>`, then make `node_modules/` a real directory of symlinks to the worktree's entries, except the
+  packages that changed, which you `npm pack <pkg>@<old>` and untar. Check that `cmp` of the lockfile matches base. Packages
+  reached through a symlink still resolve their own deps from the worktree, so say so if a test could load one.
+
+- **`next build`: the type check is the step that dies, not the compile.** On a busy box (swap full, other
+  builds) `NODE_OPTIONS=--max-old-space-size=1600` inside `MemoryMax=2700M` was killed at "Checking validity of types" in
+  two of the three runs that got that far; the same heap inside `MemoryMax=3100M`, started only with
+  3.2 GB available, passed. A killed run still leaves the compile cache, so the next one compiles in about a minute.
+  Always append `echo "build exit $?"` to the log: a kill leaves no message of its own, only exit 137.
+- **`next dev` does not survive a many-screen browser run under a cap** (2400M: killed after about ten routes had
+  compiled). For a signed-in run that walks the app, build once and `next start` (a few hundred MB, answers at once).
+- **Before a build that may be killed, wait for memory in a loop** (`MemAvailable` every 20 s until it clears your
+  cap plus a margin) rather than starting on a reading taken minutes earlier; on this box it swung between 0.5
+  and 3.4 GB inside ten minutes.
+- **Rebuilding while a preview must stay up: move the preview, not the build.** A build in a copy of the tree
+  starts with no webpack cache; the same `next build` that fits `MemoryMax=2900M` warm was killed cold in the
+  copy (`journalctl --user | grep oom-kill` named the scope), and each copy grows its own cache (`.next/cache` is
+  about 97% of `.next`, 0.75 GB on a mid-size app). Instead: `git archive <the preview's commit>` into a scratch folder
+  without evidence, docs and tests, `tar -C .next --exclude=./cache -cf - . | tar -C <copy>/.next -xf -` (25 MB),
+  symlink `node_modules`, and restart `next start` from the copy (a few seconds). Then build in the main folder as
+  often as needed. Point the copy's unit at absolute paths for its env files, and let your stop script accept a
+  listener whose folder is inside the build, not only the build's root.
 
 ## Rulings this depends on
 

@@ -4,8 +4,8 @@ description: Typeset a print-quality PDF (worksheet, quote, certificate, invoice
 version: 1.1.0
 category: design
 private: false
-last_verified: 2026-11-19
-verified_by: zali
+last_verified: 2026-12-21
+verified_by: skills-audit
 ---
 
 # zero-dep-pdf-sheet

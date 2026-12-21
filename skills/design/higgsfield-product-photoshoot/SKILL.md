@@ -20,7 +20,7 @@ description: |
 version: 0.3.0
 category: design
 private: false
-last_verified: 2026-11-24
+last_verified: 2026-12-21
 verified_by: skills-audit
 upstream: ~/.agents/skills/higgsfield-product-photoshoot
 argument-hint: "[--mode <mode>] [--count N] [prompt]"

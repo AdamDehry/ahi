@@ -2,7 +2,9 @@
 // scenario in a fresh Windows prefix, for every layout a 0.2.5 owner could have. A home is a folder with setup's
 // markers (.ahi-setup-claim, AHI_OS\setup-owner.json) and the owner's files; every file of it must survive.
 // Needs a wine build: AHI_WINE_BIN=<dir>/bin/wine (WoW64 builds run the 32-bit installer without root).
-// Usage: AHI_WINE_BIN=... node scripts/installer-wine-e2e.cjs [--keep] [--only name,name]
+// Usage: AHI_WINE_BIN=... node scripts/installer-wine-e2e.cjs [--keep] [--only name,name] [--reuse]
+// --reuse takes the installers and base prefix an earlier --only run left, so scenarios can be split across processes.
+// AHI_EARLIER_INSTALLER=<exe> also proves the update over that installer (a build handed out between releases).
 // Work folder: .tmp/wine-e2e (installers, prefixes; deleted per scenario unless --keep). Wine's HOME is a temp
 // folder there and winemenubuilder is off, so nothing reaches this machine's own desktop or menus.
 const fs = require('node:fs');
@@ -13,6 +15,7 @@ const { spawnSync, execFileSync } = require('node:child_process');
 const WINE = process.env.AHI_WINE_BIN;
 if (!WINE || !fs.existsSync(WINE)) { console.error('Set AHI_WINE_BIN to a wine binary.'); process.exit(2); }
 const keep = process.argv.includes('--keep');
+const reuse = process.argv.includes('--reuse');
 const only = (() => { const i = process.argv.indexOf('--only'); return i > 0 ? process.argv[i + 1].split(',') : null; })();
 const onboarding = path.resolve(__dirname, '..');
 const repo = path.resolve(onboarding, '../..');
@@ -24,7 +27,8 @@ const log = (...a) => console.log('[wine-e2e]', ...a);
 const wrapper = path.join(work, 'wine.sh');
 fs.writeFileSync(wrapper, `#!/bin/sh\nexport WINEPREFIX="$AHI_E2E_PREFIX" HOME="$AHI_E2E_HOME" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" DISPLAY=\nexec "${WINE}" "$@"\n`, { mode: 0o755 });
 const wineEnv = (prefix) => ({ ...process.env, AHI_E2E_PREFIX: prefix, AHI_E2E_HOME: path.join(path.dirname(prefix), 'home') });
-const wine = (prefix, args, timeout = 600000) => spawnSync(wrapper, args, { env: wineEnv(prefix), encoding: 'utf8', timeout });
+// A protected update walks every file of the old folder more than once: minutes on a busy machine.
+const wine = (prefix, args, timeout = 2700000) => spawnSync(wrapper, args, { env: wineEnv(prefix), encoding: 'utf8', timeout });
 // wineserver is its own program (not one wine runs): -w waits for the prefix to go idle, -k stops it.
 const wineserver = (prefix, flag) => spawnSync(path.join(path.dirname(WINE), 'wineserver'), [flag], { env: { ...wineEnv(prefix), WINEPREFIX: prefix }, timeout: 120000 });
 
@@ -92,10 +96,10 @@ function newPrefix(dir) {
 }
 
 // --- the two installers -------------------------------------------------------------------------------------------
-function buildInstaller(project, version, { reuse = false } = {}) {
+function buildInstaller(project, version, { released = false } = {}) {
   const out = path.join(work, `installer-${version}`);
   const exe = path.join(out, `AHI-Setup-${version}-win-x64.exe`);
-  if (reuse && fs.existsSync(exe)) return exe; // only the released 0.2.5: this branch's is always built fresh
+  if ((released || reuse) && fs.existsSync(exe)) return exe; // this branch's is built fresh unless --reuse
   fs.rmSync(out, { recursive: true, force: true });
   const prefix = path.join(work, 'build', 'prefix');
   if (!fs.existsSync(prefix)) newPrefix(path.join(work, 'build'));
@@ -160,13 +164,14 @@ function makeHome(dir) {
 const results = [];
 function check(name, ok, detail = '') { results.push({ name, ok }); log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`); }
 
+const BASE = path.join(work, 'base', 'prefix');
 let base = null;
 function scenario(name, fn) {
   if (only && !only.includes(name)) return;
   const dir = path.join(work, `s-${name}`);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
-  base ??= newPrefix(path.join(work, 'base'));
+  base ??= reuse && fs.existsSync(BASE) ? BASE : newPrefix(path.dirname(BASE));
   execFileSync('cp', ['-a', base, path.join(dir, 'prefix')]);
   fs.mkdirSync(path.join(dir, 'home'), { recursive: true });
   log(`--- ${name}`);
@@ -175,8 +180,10 @@ function scenario(name, fn) {
   if (!keep) fs.rmSync(dir, { recursive: true, force: true });
 }
 
-const OLD = buildInstaller(release025Project(), '0.2.5', { reuse: true });
-const NEW = buildInstaller(onboarding, '0.2.6');
+const OLD = buildInstaller(release025Project(), '0.2.5', { released: true });
+const VERSION = require('../package.json').version;
+const NEW = buildInstaller(onboarding, VERSION);
+const EARLIER = process.env.AHI_EARLIER_INSTALLER;
 log('installers:', path.basename(OLD), path.basename(NEW));
 
 /** Uninstall as electron-builder and Windows do: from a copy outside the install folder (an uninstaller running from
@@ -230,6 +237,23 @@ scenario('normal-update', (m) => {
   check('normal: the new version is in the same folder', fs.existsSync(path.join(m.linux(folder), 'AHI.exe')));
   check('normal: one registration', ahiEntries(m).length === 1);
 });
+
+/** This version over EARLIER, installed with ARGS into FOLDER: same folder, one registration, no old file, home intact. */
+function overEarlier(m, name, hive, folder, args) {
+  if (m.run(EARLIER, ['/S', ...args]) !== 0) throw Error('the earlier version did not install');
+  const entries = () => Object.entries(m.reg(`${hive}\\${UNINSTALL.slice(5)}`)).filter(([, v]) => /^AHI\b/.test(v.DisplayName || ''));
+  const from = entries()[0]?.[1].DisplayVersion;
+  fs.writeFileSync(path.join(m.linux(folder), 'resources', 'only-in-the-earlier.txt'), 'old');
+  const intact = makeHome(m.linux(`${m.profile}\\Desktop\\My AI\\AHI`));
+  installs(m, name);
+  check(`${name}: the home is untouched`, intact().length === 0, intact().join(', '));
+  check(`${name}: this version replaced it in the same folder`, fs.existsSync(path.join(m.linux(folder), 'AHI.exe')) && !fs.existsSync(path.join(m.linux(folder), 'resources', 'only-in-the-earlier.txt')), folder);
+  check(`${name}: one registration, now ${VERSION}`, entries().length === 1 && entries()[0][1].DisplayVersion === VERSION && from !== VERSION, `was ${from}`);
+}
+if (EARLIER) {
+  scenario('earlier-build-update', (m) => overEarlier(m, 'earlier build', 'HKCU', `${m.profile}\\AppData\\Local\\Programs\\AHI`, []));
+  scenario('earlier-build-update-for-everyone', (m) => overEarlier(m, 'earlier build, for everyone', 'HKLM', 'C:\\Program Files\\AHI Setup', ['/allusers', '/D=C:\\Program Files\\AHI Setup']));
+}
 
 scenario('legacy-home-is-the-install-folder', (m) => {
   const folder = `${m.profile}\\Desktop\\My AI\\AHI`;

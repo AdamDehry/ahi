@@ -4,7 +4,7 @@ description: Corporate structuring, tax optimization, asset protection, and debt
 version: 1.1.0
 category: research
 private: false
-last_verified: 2026-11-24
+last_verified: 2026-12-21
 verified_by: skills-audit
 ---
 

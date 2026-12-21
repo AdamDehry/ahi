@@ -1,77 +1,89 @@
 {
-  "release": "0.2.5",
+  "release": "0.2.7",
   "skills": [
     {
       "name": "avi-studio",
       "category": "video",
-      "version": "1.1.0",
-      "last_verified": "2026-11-24"
+      "version": "1.4.1",
+      "last_verified": "2026-12-15"
     },
     {
       "name": "avi-video-pipeline",
       "category": "video",
-      "version": "3.0.0",
-      "last_verified": "2026-11-24"
+      "version": "3.0.1",
+      "last_verified": "2026-11-26"
     },
     {
       "name": "higgsfield-content-factory",
       "category": "video",
       "version": "1.0.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "higgsfield-generate",
       "category": "video",
       "version": "0.3.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "documents",
       "category": "design",
       "version": "1.2.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "headless-browser-on-vps",
       "category": "design",
-      "version": "1.5.0",
-      "last_verified": "2026-11-24"
+      "version": "1.7.0",
+      "last_verified": "2026-12-09"
     },
     {
       "name": "higgsfield-marketplace-cards",
       "category": "design",
       "version": "0.3.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "higgsfield-product-photoshoot",
       "category": "design",
       "version": "0.3.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
+    },
+    {
+      "name": "logo-grid-plates",
+      "category": "design",
+      "version": "1.0.1",
+      "last_verified": "2026-12-08"
+    },
+    {
+      "name": "redesign-theme-bridge",
+      "category": "design",
+      "version": "1.1.0",
+      "last_verified": "2026-12-16"
     },
     {
       "name": "vision",
       "category": "design",
       "version": "1.2.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "wordmark-social-icon",
       "category": "design",
       "version": "1.0.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "zero-dep-pdf-sheet",
       "category": "design",
       "version": "1.1.0",
-      "last_verified": "2026-11-19"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "audit-codebase",
       "category": "code-quality",
       "version": "1.1.1",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "codex-consult",
@@ -80,37 +92,67 @@
       "last_verified": "2026-11-06"
     },
     {
+      "name": "instant-screens-next-supabase",
+      "category": "code-quality",
+      "version": "1.0.0",
+      "last_verified": "2026-12-16"
+    },
+    {
       "name": "oom-safe-test-runs",
       "category": "code-quality",
-      "version": "1.1.0",
-      "last_verified": "2026-11-24"
+      "version": "1.4.1",
+      "last_verified": "2026-12-21"
+    },
+    {
+      "name": "read-only-real-data-preview",
+      "category": "code-quality",
+      "version": "1.2.0",
+      "last_verified": "2026-12-16"
     },
     {
       "name": "rtl-language-switch",
       "category": "code-quality",
       "version": "1.0.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "safe-shell-hygiene",
       "category": "code-quality",
       "version": "1.0.1",
-      "last_verified": "2026-11-19"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "simplify-pass",
       "category": "code-quality",
       "version": "1.0.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
+    },
+    {
+      "name": "transactional-email-threading",
+      "category": "code-quality",
+      "version": "1.3.1",
+      "last_verified": "2026-12-18"
+    },
+    {
+      "name": "windows-safe-paths",
+      "category": "code-quality",
+      "version": "1.0.0",
+      "last_verified": "2026-11-25"
     },
     {
       "name": "browser-control",
       "category": "ops-infra",
       "version": "1.0.1",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "cron-job-pattern",
+      "category": "ops-infra",
+      "version": "1.0.0",
+      "last_verified": "2026-12-21"
+    },
+    {
+      "name": "docker-app-without-root",
       "category": "ops-infra",
       "version": "1.0.0",
       "last_verified": "2026-11-24"
@@ -119,43 +161,43 @@
       "name": "find-skills",
       "category": "ops-infra",
       "version": "1.0.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "organize-the-ahi-way",
       "category": "ops-infra",
       "version": "1.0.0",
-      "last_verified": "2026-11-05"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "record-a-ruling",
       "category": "ops-infra",
       "version": "1.2.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "jev-classifier-calls",
       "category": "research",
       "version": "1.1.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "kohler-tax-strategy",
       "category": "research",
       "version": "1.1.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "vin-verify-vpic",
       "category": "research",
       "version": "1.1.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "youtube-lessons",
       "category": "research",
       "version": "1.1.0",
-      "last_verified": "2026-11-24"
+      "last_verified": "2026-12-21"
     },
     {
       "name": "memory-fetch",

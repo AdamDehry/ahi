@@ -4,8 +4,8 @@ description: Turn a website's CSS text wordmark into a square social profile ico
 version: 1.0.0
 category: design
 private: false
-last_verified: 2026-11-24
-verified_by: avi
+last_verified: 2026-12-21
+verified_by: skills-audit
 ---
 
 # wordmark-social-icon

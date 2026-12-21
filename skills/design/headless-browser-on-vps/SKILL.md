@@ -1,11 +1,11 @@
 ---
 name: headless-browser-on-vps
 description: Get a headless Chromium (Playwright) and poppler working on a Linux server where you have no sudo, then screenshot pages, render components, or read PDFs and slide decks as images. Use for UI screenshots, visual checks of a built page, or reading a PDF/design deck the agent can't parse as text. Not for driving a logged-in browser session (use browser-control).
-version: 1.5.0
+version: 1.7.0
 category: design
 private: false
-last_verified: 2026-11-24
-verified_by: zali (build ahi-windows-local-start)
+last_verified: 2026-12-09
+verified_by: zali
 ---
 
 # headless-browser-on-vps
@@ -103,8 +103,39 @@ Unpack the missing system libraries into your home, point `LD_LIBRARY_PATH` at t
      a killed run through grep/head can show nothing at all.
    - A stand-in server is a few lines of Node: it can reproduce the real login cookie's exact attributes (here a Secure,
      HttpOnly, SameSite=None cookie on http://localhost, which Chromium keeps) so the sign-in path is tested for real.
+11. A full-page screenshot with NO Playwright module anywhere (plain static or server-rendered site):
+    `LD_LIBRARY_PATH=$(cat ~/.local/chrome-deps/libpath.txt) node --experimental-websocket scripts/fullshot.mjs <url> <out.png> [width]`
+    (Node 20 needs the flag; 22+ has WebSocket built in). It starts the cached headless shell with a DevTools port,
+    loads the page, waits 3.5 s for scripts and fonts, and captures the whole content height. Wrap it in a capped
+    scope (oom-safe-test-runs). Crop long pages with PIL before reading them. To prove a script-built element exists
+    on several pages, `chrome-headless-shell --virtual-time-budget=4000 --dump-dom <url> | grep` is enough.
+
+12. A Next.js (app router) page whose client calls SERVER ACTIONS that need a database or login, proven with real
+    mouse AND touch (puppeteer-core from the project):
+    - Run `next dev` with the app's dev-only harness flag and dummy public env (no `.env` file, so no live keys load).
+    - Answer the actions in the browser, not on the server: `setRequestInterception(true)`; a POST with a `next-action`
+      header gets `respond({ status: 200, contentType: "text/x-component", body: '0:{"a":<json result>,"f":"","b":"x"}\n' })`.
+      `"a":"$undefined"` is a void return. Tell actions apart by body (`fetchPostData()`; JSON args) or multipart content type.
+    - DevTools does not carry a File inside a multipart body. To check what was saved, wrap `window.fetch` in
+      `evaluateOnNewDocument` and read the FormData there. React re-encodes an action's FormData argument under prefixed
+      keys (`1_document_id`), so scan `entries()` for the File and match keys with `endsWith`.
+    - Touch: `newPage` + `setViewport({ isMobile: true, hasTouch: true })`, `handle.tap()`, and drags via
+      `page.touchscreen.touchStart/touchMove/touchEnd`. Mouse drags: `mouse.down` → `mouse.move(x, y, { steps: 8 })` → `mouse.up`.
+    - Check "still open" after EVERY step and screenshot each step. The bug class this catches is a modal mounted by a
+      menu that closes on outside `pointerdown`: the modal dies on the first touch.
+    - Handles a library draws on a canvas (konva crop corners) are not in the DOM. Find them by scanning the canvases'
+      `getImageData` for the handle colour, then drag from there. Assert the result (saved image smaller than the original), not just the drag.
 
 ## Gotchas
+
+- `next dev` shows an "Issues" badge bottom-left. At phone width it covers bottom tool bars and swallows taps (a tap opens
+  the dev overlay instead). Hide it in the proof: `page.addStyleTag({ content: "nextjs-portal { display: none !important; }" })`.
+- `next dev` recompiles when files move inside the project, even evidence folders. A request in that window can fail
+  (an image load error). Write evidence under /tmp during runs, then copy it in.
+- Filerobot image editor (and similar) on a narrow screen keeps its tabs in a drawer: tap `.FIE_tabs_toggle_btn` before a `.FIE_tab`.
+
+- `chrome-headless-shell --screenshot` captures the WINDOW, not the page: a tall `--window-size` shows a blank band and
+  then cuts the footer off. Use step 11 (CDP `captureBeyondViewport`) for whole pages.
 
 - No emoji font on most servers: emoji render as tofu boxes. Don't call that a bug in the page.
 - `100dvh` and other real-viewport behavior can't be proven headless; say so instead of claiming it.

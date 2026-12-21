@@ -4,8 +4,8 @@ description: The AHI method for organizing knowledge, files and work so any agen
 version: 1.0.0
 category: ops-infra
 private: false
-last_verified: 2026-11-05
-verified_by: michael
+last_verified: 2026-12-21
+verified_by: skills-audit
 ---
 
 # organize-the-ahi-way
