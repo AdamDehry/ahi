@@ -39,6 +39,7 @@ import {
   deleteVoiceNote,
   getVoiceNote,
   putVoiceNote,
+  updateVoiceNote,
   type VoiceNoteRecord,
 } from "./voice-outbox-db";
 
@@ -196,9 +197,7 @@ async function forget(id: string): Promise<void> {
  */
 async function annotate(id: string, patch: Partial<VoiceNoteRecord>): Promise<void> {
   try {
-    const current = await getVoiceNote(id);
-    if (!current) return;
-    await putVoiceNote({ ...current, ...patch });
+    if (!(await updateVoiceNote(id, (note) => ({ ...note, ...patch })))) return;
   } catch {
     /* bookkeeping only — the audio is already safe, and losing an attempt
        count costs nothing. */
@@ -307,9 +306,7 @@ export async function confirmVoiceReceipt(clientMessageId: string): Promise<void
 /** The Retry button: clear the refusal and try again now. */
 export async function retryVoiceNote(id: string): Promise<void> {
   try {
-    const record = await getVoiceNote(id);
-    if (!record) return;
-    await putVoiceNote(unheld(record));
+    if (!(await updateVoiceNote(id, unheld))) return;
   } catch {
     actions.setVoiceOutboxWarning(VOICE_STORAGE_WARNING);
     return;
@@ -319,6 +316,7 @@ export async function retryVoiceNote(id: string): Promise<void> {
   await drainVoiceOutbox();
 }
 
+const isHeld = (record: VoiceNoteRecord) => record.failed && record.held;
 function unheld(record: VoiceNoteRecord): VoiceNoteRecord {
   return { ...record, failed: false, held: false, lastError: undefined, attempts: 0 };
 }
@@ -329,13 +327,12 @@ function unheld(record: VoiceNoteRecord): VoiceNoteRecord {
  */
 async function requeueHeld(): Promise<VoiceNoteRecord[] | undefined> {
   try {
-    const records = await allVoiceNotes();
-    for (const [i, record] of records.entries()) {
-      if (!record.failed || !record.held) continue;
-      records[i] = unheld(record);
-      await putVoiceNote(records[i]);
+    const queue: VoiceNoteRecord[] = [];
+    for (const record of await allVoiceNotes()) {
+      const note = isHeld(record) ? await updateVoiceNote(record.id, (now) => (isHeld(now) ? unheld(now) : now)) : record;
+      if (note) queue.push(note); // else discarded meanwhile, in another tab
     }
-    return records;
+    return queue;
   } catch {
     return undefined; // the sweep's own read reports storage trouble
   }

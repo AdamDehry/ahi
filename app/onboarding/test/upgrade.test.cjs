@@ -1,4 +1,4 @@
-// The upgrade path, the 0.2.6 gate: an owner who finished setup on 0.2.5 (home in "Desktop\My AI\AHI", his own
+// The upgrade path, the 0.2.7 gate: an owner who finished setup on 0.2.5 (home in "Desktop\My AI\AHI", his own
 // secrets\*.ps1, MCP servers in the Claude provider home's .claude.json and an allow list in its settings.json)
 // installs this version over it. The installer keeps the app's own data folder ("AHI Setup", where setup.json lives:
 // electron-builder's uninstaller never deletes app data on an update) and the home is outside the app, so this is
@@ -120,8 +120,8 @@ test('an owner who finished setup on 0.2.5 installs this version over it: AHI op
     assert.ok(existsSync(path.join(home, 'AHI_OS', 'state', 'setup-finished.json')), 'the finish is recorded now');
   }
 
-  // 0.2.6 installed over it: the same app data folder, a newer bundled seed.
-  const app = new SetupService({ dataDir, chooseFolder: async () => assert.fail('setup must not ask for a folder again'), openExternal: async () => {}, runner, ahi: { serverDir, seed: await seed(dir, '0.2.6'), port } });
+  // 0.2.7 installed over it: the same app data folder, a newer bundled seed.
+  const app = new SetupService({ dataDir, chooseFolder: async () => assert.fail('setup must not ask for a folder again'), openExternal: async () => {}, runner, ahi: { serverDir, seed: await seed(dir, '0.2.7'), port } });
   await app.init();
   assert.equal(firstWindow({ completed: app.state.completed, hiddenStart: false }), 'start', 'the start screen, which opens his chat');
   assert.equal(firstWindow({ completed: app.state.completed, hiddenStart: true }), 'hidden', 'at login: AHI starts hidden, no setup');
@@ -137,7 +137,7 @@ test('an owner who finished setup on 0.2.5 installs this version over it: AHI op
   await app.complete();
   assert.equal(app.state.completed, true);
 
-  // The real 0.2.6 server starts on his home, and his key signs him into his chat.
+  // The real 0.2.7 server starts on his home, and his key signs him into his chat.
   if (existsSync(path.join(serverDir, 'dist', 'index.js'))) {
     try {
       const url = new URL(await app.ensureAhi());
@@ -149,7 +149,7 @@ test('an owner who finished setup on 0.2.5 installs this version over it: AHI op
       assert.equal(session.user.name, 'Dana');
       assert.equal(session.user.language, 'he');
       assert.equal((await fetch(url, { headers: { cookie } })).status, 200, 'the app itself loads');
-      t.diagnostic(`the 0.2.6 server started on the 0.2.5 home and signed ${session.user.name} in (${url.host})`);
+      t.diagnostic(`the 0.2.7 server started on the 0.2.5 home and signed ${session.user.name} in (${url.host})`);
     } finally {
       await app.stopAhi();
     }
@@ -192,7 +192,7 @@ test('a setup saved unfinished is repaired only on the record a complete finish 
   try {
     await fs.mkdir(path.join(dir, 'home'));
     const dataDir = path.join(dir, 'state');
-    const ahi = { serverDir, seed: await seed(dir, '0.2.6'), port: 1 };
+    const ahi = { serverDir, seed: await seed(dir, '0.2.7'), port: 1 };
     const s = new SetupService({ dataDir, chooseFolder: async () => path.join(dir, 'home'), runner, ahi });
     await s.init();
     await s.patch({ owner: 'Alex', workspace: 'My AHI', selected: ['claude'], connections: ['gmail'] });
@@ -230,7 +230,7 @@ test('the record of a complete finish is written last, only when install succeed
     const { install, finishedFile } = require('../src/ahi-runtime.cjs');
     await assert.rejects(install({ managed, seed: path.join(dir, 'no-such-seed'), owner: 'Alex', finished: { setupId: 'x' } }));
     assert.equal(existsSync(finishedFile(managed)), false, 'a failed install leaves no record');
-    await install({ managed, seed: await seed(dir, '0.2.6'), owner: 'Alex', finished: { setupId: 'x', answers: '[]' } });
+    await install({ managed, seed: await seed(dir, '0.2.7'), owner: 'Alex', finished: { setupId: 'x', answers: '[]' } });
     assert.equal(JSON.parse(readFileSync(finishedFile(managed), 'utf8')).setupId, 'x');
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
@@ -264,14 +264,14 @@ test('setup never puts the owner\'s home inside the app\'s own folder, which an 
 
 // The Windows installer (build/installer.nsh). electron-builder removes an install with RMDir /r on the whole install
 // folder (the old version's uninstaller on every update, and uninstalling). Up to 0.2.5 that folder could be chosen
-// and a home could sit inside it, at any depth. From 0.2.6 it cannot be chosen; for older installs, a folder holding a
+// and a home could sit inside it, at any depth. From 0.2.7 it cannot be chosen; for older installs, a folder holding a
 // home anywhere below loses only the app's own files, by name, checked at the moment of removal.
 const nsh = readFileSync(path.join(__dirname, '..', 'build', 'installer.nsh'), 'utf8');
 const macro = (text, name) => (new RegExp(`!macro ${name}(?: [A-Z_]+)*\\r?\\n([\\s\\S]*?)\\n!macroend`).exec(text) || [])[1] || '';
 const template = path.join(__dirname, '..', 'node_modules', 'app-builder-lib', 'templates', 'nsis');
 const words = (t) => t.split('\n').map((l) => l.trim()).filter(Boolean);
 
-test('from 0.2.6 the install folder cannot be chosen, so no new home can land inside it', () => {
+test('from 0.2.7 the install folder cannot be chosen, so no new home can land inside it', () => {
   const nsis = JSON.parse(readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).build.nsis;
   assert.equal(nsis.allowToChangeInstallationDirectory, false);
   assert.notEqual(nsis.perMachine, true, 'per-user by default');
@@ -284,10 +284,10 @@ test('one rule keeps every home out of every deletion path; migration happens on
   const order = (text, needles) => needles.reduce((at, n) => { const i = text.indexOf(n, at); assert.ok(i >= at, n); return i + n.length; }, 0);
 
   // The search: either marker anywhere below; the folder itself or anything below a reparse point (we cannot see
-  // through it) = a home; an unreadable entry = a home; a folder that does not exist = nothing; no depth limit.
+  // through it) = a home; a folder or entry that cannot be read = a home; one that does not exist = nothing; no depth limit.
   const find = macro(nsh, 'ahiHomeUnderFunction');
-  order(find, ['GetFileAttributesW(w "$R2")', 'IntOp $R6 $R5 & 0x400', '${If} $R5 = -1', '${ElseIf} $R6 <> 0', 'StrCpy $R0 "1"',
-    '${FileExists} "$R2\\setup-owner.json"', '${FileExists} "$R2\\.ahi-setup-claim"', 'FindFirst', '${If} ${Errors}', 'StrCpy $R0 "1"',
+  order(find, ['GetFileAttributesW(w "$R2") i .R5 ?e', 'Pop $R6', '${If} $R5 = -1', '${If} $R6 <> 2', '${AndIf} $R6 <> 3', 'StrCpy $R0 "1"',
+    'IntOp $R6 $R5 & 0x400', '${If} $R6 <> 0', '${FileExists} "$R2\\setup-owner.json"', '${FileExists} "$R2\\.ahi-setup-claim"', 'StrCpy $R0 "1"', 'FindFirst', '${If} ${Errors}', 'StrCpy $R0 "1"',
     'IntOp $R6 $R5 & 0x410', '${If} $R5 = -1', 'StrCpy $R0 "1"', '${ElseIf} $R6 >= 0x400', 'StrCpy $R0 "1"', '${ElseIf} $R6 = 0x10', 'Call ${PREFIX}ahiHomeUnder']);
   // LogicLib's == and != compare TEXT: a number compared that way ("16" == "0x10") silently never matches.
   assert.doesNotMatch(nsh, /\$R[56] (==|!=) (-?\d|0x)/, 'numbers compared as numbers');

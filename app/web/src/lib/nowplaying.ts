@@ -90,12 +90,15 @@ export function playVoice(id: string, url: string, speed: number): void {
   audio!.playbackRate = speed;
   claimPlayback(audio!); // one player at a time, notes + TTS alike
   emit();
-  void audio!.play()
+  const el = audio!;
+  void el.play()
     .then(() => {
+      if (audio !== el) return;
       playing = true;
       emit();
     })
     .catch((err: unknown) => {
+      if (audio !== el) return; // another note took over: its state is not ours to change
       // Paused before it started (another note, a quick second tap) is not a failure.
       if ((err as { name?: string } | null)?.name === "AbortError") {
         playing = false;

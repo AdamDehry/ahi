@@ -6,7 +6,7 @@
 ;
 ; electron-builder removes an install with RMDir /r on its whole folder: the OLD version's uninstaller on every
 ; update (with --delete-app-data also its app-data folders), and uninstalling. Up to 0.2.5 the install folder could
-; be chosen and setup could put a home inside it, at any depth, or in AppData\Roaming\AHI. From 0.2.6 the folder
+; be chosen and setup could put a home inside it, at any depth, or in AppData\Roaming\AHI. From 0.2.7 the folder
 ; cannot be chosen (package.json nsis.allowToChangeInstallationDirectory: false), but /D= still sets it.
 ;
 ; ONE rule, computed in customInit: PROTECTED = setup's marker (setup-owner.json or .ahi-setup-claim) at any depth,
@@ -40,42 +40,48 @@
     Push $R5
     Push $R6
     StrCpy $R0 ""
-    System::Call 'kernel32::GetFileAttributesW(w "$R2") i .R5'
-    IntOp $R6 $R5 & 0x400
+    System::Call 'kernel32::GetFileAttributesW(w "$R2") i .R5 ?e'
+    Pop $R6
     ${If} $R5 = -1
-      ; Nothing there (a folder not made yet): no home.
-    ${ElseIf} $R6 <> 0
-      StrCpy $R0 "1"
-    ${ElseIf} ${FileExists} "$R2\setup-owner.json"
-    ${OrIf} ${FileExists} "$R2\.ahi-setup-claim"
-      StrCpy $R0 "1"
-    ${Else}
-      ClearErrors
-      FindFirst $R3 $R4 "$R2\*"
-      ${If} ${Errors}
+      ; Not there (2, 3: a folder not made yet, a drive that is gone): no home. Any other error (denied): a home.
+      ${If} $R6 <> 2
+      ${AndIf} $R6 <> 3
         StrCpy $R0 "1"
       ${EndIf}
-      ${DoWhile} $R4 != ""
-        ${If} $R4 != "."
-        ${AndIf} $R4 != ".."
-          System::Call 'kernel32::GetFileAttributesW(w "$R2\$R4") i .R5'
-          ; FILE_ATTRIBUTE_DIRECTORY 0x10, FILE_ATTRIBUTE_REPARSE_POINT 0x400
-          IntOp $R6 $R5 & 0x410
-          ${If} $R5 = -1
-            StrCpy $R0 "1"
-          ${ElseIf} $R6 >= 0x400
-            StrCpy $R0 "1"
-          ${ElseIf} $R6 = 0x10
-            Push "$R2\$R4"
-            Call ${PREFIX}ahiHomeUnder
-          ${EndIf}
-          ${If} $R0 == "1"
-            ${ExitDo}
-          ${EndIf}
+    ${Else}
+      IntOp $R6 $R5 & 0x400
+      ${If} $R6 <> 0
+      ${OrIf} ${FileExists} "$R2\setup-owner.json"
+      ${OrIf} ${FileExists} "$R2\.ahi-setup-claim"
+        StrCpy $R0 "1"
+      ${Else}
+        ClearErrors
+        FindFirst $R3 $R4 "$R2\*"
+        ${If} ${Errors}
+          StrCpy $R0 "1"
         ${EndIf}
-        FindNext $R3 $R4
-      ${Loop}
-      FindClose $R3
+        ${DoWhile} $R4 != ""
+          ${If} $R4 != "."
+          ${AndIf} $R4 != ".."
+            System::Call 'kernel32::GetFileAttributesW(w "$R2\$R4") i .R5'
+            ; FILE_ATTRIBUTE_DIRECTORY 0x10, FILE_ATTRIBUTE_REPARSE_POINT 0x400
+            IntOp $R6 $R5 & 0x410
+            ${If} $R5 = -1
+              StrCpy $R0 "1"
+            ${ElseIf} $R6 >= 0x400
+              StrCpy $R0 "1"
+            ${ElseIf} $R6 = 0x10
+              Push "$R2\$R4"
+              Call ${PREFIX}ahiHomeUnder
+            ${EndIf}
+            ${If} $R0 == "1"
+              ${ExitDo}
+            ${EndIf}
+          ${EndIf}
+          FindNext $R3 $R4
+        ${Loop}
+        FindClose $R3
+      ${EndIf}
     ${EndIf}
     Pop $R6
     Pop $R5

@@ -132,6 +132,18 @@ describe("voice note playback", () => {
     assert.equal(nowplaying.voiceFailed("v-3"), false);
     assert.equal(nowplaying.voicePlaying("v-3"), false);
   });
+
+  it("a note that never got to start does not mark the one playing after it as stopped", async () => {
+    let refuse!: (e: Error) => void;
+    nextPlay = () => new Promise((_, reject) => (refuse = reject));
+    nowplaying.playVoice("a", "/a", 1);
+    nextPlay = () => Promise.resolve();
+    nowplaying.playVoice("b", "/b", 1);
+    await flush();
+    refuse(named("AbortError"));
+    await flush();
+    assert.equal(nowplaying.voicePlaying("b"), true);
+  });
 });
 
 describe("the composer", () => {

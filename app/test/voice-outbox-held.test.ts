@@ -107,3 +107,19 @@ test("reopening the app retries a note held for the network", async () => {
   stop();
   assert.equal(onDisk(), 0, "app open must send it without a tap");
 });
+
+test("a held note discarded while the app opens is not brought back and sent", async () => {
+  reset(["throw"]);
+  await outbox.enqueueVoiceNote("michael", note(3), 3);
+  await missThreeTimes();
+  const { id } = queued()[0];
+  sent = [];
+  script = [{ status: 200 }];
+  outbox.resetVoiceOutboxEngine();
+  const stop = outbox.initVoiceOutbox();
+  await db.deleteVoiceNote(id); // another tab's Discard, after the queue was read
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5));
+  stop();
+  assert.deepEqual(sent, []);
+  assert.equal(onDisk(), 0);
+});

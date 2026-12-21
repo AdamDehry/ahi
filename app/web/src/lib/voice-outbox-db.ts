@@ -193,6 +193,28 @@ export async function deleteVoiceNote(id: string): Promise<void> {
   });
 }
 
+/**
+ * Change a note only if it is still there, in ONE transaction: a note confirmed or discarded meanwhile (in another
+ * tab too) can never be written back. Resolves to the note as saved, or undefined when it is gone.
+ */
+export async function updateVoiceNote(id: string, change: (note: VoiceNoteRecord) => VoiceNoteRecord): Promise<VoiceNoteRecord | undefined> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    let saved: VoiceNoteRecord | undefined;
+    const tx = db.transaction(STORE, "readwrite"); // a throw here rejects
+    tx.oncomplete = () => resolve(saved);
+    tx.onabort = () => reject(tx.error ?? new Error("voice outbox update aborted"));
+    tx.onerror = () => reject(tx.error ?? new Error("voice outbox update failed"));
+    const store = tx.objectStore(STORE);
+    const read = store.get(id) as IDBRequest<VoiceNoteRecord | undefined>;
+    read.onsuccess = () => {
+      if (!read.result) return;
+      saved = change(read.result);
+      store.put(saved);
+    };
+  });
+}
+
 /** Test seam only: drop the cached handle so a fresh database can be opened. */
 export function resetVoiceOutboxDb(): void {
   dbPromise = null;
