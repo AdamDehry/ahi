@@ -16,7 +16,8 @@ function packages(dir,from){
   if(same&&fs.existsSync(path.join(from,'node_modules','typescript')))fs.symlinkSync(path.join(from,'node_modules'),path.join(dir,'node_modules'),'junction');
   else npm(['ci','--no-audit','--no-fund','--include=dev'],dir);
 }
-const work=fs.mkdtempSync(path.join(os.tmpdir(),'ahi-previous-'));
+// The long form of the folder's name: Windows may give a short one (RUNNER~1), and vite refuses to build under it.
+const work=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ahi-previous-')));
 try{
   try{git('rev-parse','--verify','-q',`${tag}^{commit}`);}catch{git('fetch','--depth=1','origin',`refs/tags/${tag}:refs/tags/${tag}`);} // a shallow CI checkout
   execFileSync('tar',['-x','-C',work],{input:git('archive',tag,'app')});
