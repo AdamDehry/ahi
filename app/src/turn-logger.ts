@@ -171,7 +171,7 @@ function writeAlert(reason: string): void {
   if (alertWritten) return;
   alertWritten = true;
   const ts = new Date().toISOString();
-  const line = `\n[ALERT] ${ts} — H-040 B1 auto-disabled speculation: ${reason}\n`;
+  const line = `\n[ALERT] ${ts} — speculation switched itself off: ${reason}\n`;
   try {
     const prior = existsSync(ACTIVITY_FEED) ? readFileSync(ACTIVITY_FEED, "utf-8") : "";
     atomicWriteFile(ACTIVITY_FEED, `${line}${prior}`);

@@ -1,5 +1,5 @@
 /**
- * Home (slice 4, FINAL): ask anything of the chosen agent, three starters,
+ * Home: ask anything of the chosen agent, three starters,
  * Continue with your lead agent, then "A little attention. A lot in motion."
  * — the one thing waiting on you (a real Review item or build question) and
  * what is moving (real build cards).
@@ -15,11 +15,14 @@ import { primeVoiceAudio } from "../lib/voicemode";
 import { primeElevenEar } from "../lib/elevenear";
 import { BOT_LABELS, BOT_SUBTITLES } from "../lib/types";
 import { BUILDS_URL, type BuildsView, type Card } from "../lib/builds";
-import { fetchReview, type ReviewItem } from "../lib/review";
+import { fetchReview, REVIEW_HELD, type ReviewItem } from "../lib/review";
+import { readHeld } from "../lib/held";
+import { getFresh } from "../lib/api";
 import { Icon } from "./icons";
 import { AgentAvatar } from "./AgentRail";
 import { goPage } from "./Shell";
 import { railOrder } from "./agents";
+import { isSetUp, useSetup } from "../lib/setup";
 import { useT, type Key } from "../i18n";
 
 /** The time of day, as the pair of keys for the greeting alone and with a first name. (The en-US hour is parsed back, never shown.) */
@@ -50,11 +53,11 @@ function useWorkData(admin: boolean) {
   const { buildsRev, reviewRev } = useAppState();
   useEffect(() => {
     if (!admin) return;
-    let live = true;
-    fetch(BUILDS_URL, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((v) => live && setBuilds(v)).catch(() => live && setBuilds(null));
-    void fetchReview(false).then((v) => live && setReview(v ? v.waiting : null));
+    const stopBuilds = readHeld<BuildsView>(BUILDS_URL, () => getFresh<BuildsView>(BUILDS_URL), setBuilds);
+    const stopReview = readHeld(REVIEW_HELD, () => fetchReview(false), (v) => setReview(v.waiting));
     return () => {
-      live = false;
+      stopBuilds();
+      stopReview();
     };
   }, [admin, buildsRev, reviewRev]);
   return { builds, review };
@@ -62,6 +65,7 @@ function useWorkData(admin: boolean) {
 
 export default function Home() {
   const t = useT();
+  useSetup(); // the badges at the foot
   const s = useAppState();
   const admin = !!s.user?.admin;
   const bots = railOrder(availableBots(s.user));
@@ -281,7 +285,7 @@ export default function Home() {
                     <li key={c.id}>
                       <button type="button" onClick={() => actions.openBuilds(c.id)}>
                         <AgentAvatar bot={c.from && c.from !== "foreman" ? c.from : "michael"} size="sm" />
-                        <span>
+                        <span className="rd-moving-text">
                           <bdi dir="auto">{c.title}</bdi>
                           <small dir="auto">
                             {BOT_LABELS[c.from ?? ""] ?? t("shell.nav.team")} · {c.now?.text ?? (c.kicker === "built" ? t("home.builtReady") : c.kicker)}
@@ -292,7 +296,7 @@ export default function Home() {
                             <Icon name="check" />
                           </span>
                         ) : c.now ? (
-                          <span className="rd-moving-state working" title={t("home.working")} aria-label={t("home.working")} />
+                          <span className="rd-moving-state working" role="img" title={t("home.working")} aria-label={t("home.working")} />
                         ) : (
                           <Icon name="chevron-right" />
                         )}
@@ -321,8 +325,8 @@ export default function Home() {
           {/* FINAL workspace-footer: what this workspace is connected to, and a quiet privacy line. */}
           <button type="button" className="rd-home-connected" onClick={() => goPage("connections")} aria-label={t("home.connectedLabel")}>
             <span className="rd-home-connected-icons" aria-hidden="true">
-              <i><Icon name="gmail" /></i>
-              <i><Icon name="search" /></i>
+              {isSetUp("mail") && <i><Icon name="gmail" /></i>}
+              {isSetUp("search") && <i><Icon name="search" /></i>}
               <i><Icon name="folder" /></i>
             </span>
             <span>

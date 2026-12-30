@@ -130,6 +130,8 @@ function watchMicTracks(session: VoiceModeSession): void {
   const stream = session.stream;
   for (const track of stream.getAudioTracks?.() ?? []) {
     if (typeof track.addEventListener !== "function") continue;
+    // What the browser really gave: "all", or only its own sound.
+    tell("mic-echo", { got: String(track.getSettings?.().echoCancellation ?? "unknown") });
     track.addEventListener("mute", () => tell("mic-track", { state: "muted" }));
     track.addEventListener("unmute", () => tell("mic-track", { state: "unmuted" }));
     track.addEventListener("ended", () => {
@@ -299,7 +301,7 @@ export function isVoiceModeActive(): boolean {
 }
 
 /**
- * The socket came back while a call is live (always-on, slice 1): claim the
+ * The socket came back while a call is live: claim the
  * same call by id. The gateway parks a call for a grace window after its
  * socket closes and hands it to the socket that names it; `resume: true`
  * tells it a refusal must be a refusal, not a new call.
@@ -312,6 +314,10 @@ export function resumeVoiceMode(): boolean {
   sendVoiceControl({ type: "voice-start", bot: active.bot, voiceStreamId: active.voiceStreamId, resume: true, ...(played ? { played } : {}) });
   return true;
 }
+
+/** The next start picks up this call, live on another of his devices, instead of beginning a new one. */
+let taking: string | null = null;
+export const takeCallNext = (id: string): void => void (taking = id);
 
 export function activeVoiceStreamId(): string | null {
   return active?.voiceStreamId ?? null;
@@ -332,6 +338,36 @@ export const CALL_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
   autoGainControl: true,
   channelCount: 1,
 };
+
+/**
+ * "all" asks the browser to take out everything this computer plays, not only
+ * what the browser plays itself (Chrome and Edge from 141, where the system
+ * lets them; an unknown or impossible value falls back to `true` and never
+ * fails the call). It is his choice per device and off until he asks: on a Mac
+ * it may need its own permission, and it delays the microphone a little.
+ */
+export const IGNORE_ALL_KEY = "ahi-ignore-all";
+type EchoAware = { echoCancellation?: ReadonlyArray<boolean | string> };
+
+export function callAudio(): MediaTrackConstraints {
+  let all = false;
+  try {
+    all = globalThis.localStorage?.getItem(IGNORE_ALL_KEY) === "1";
+  } catch {
+    /* storage closed: the plain request */
+  }
+  return all ? { ...CALL_AUDIO_CONSTRAINTS, echoCancellation: "all" as unknown as boolean } : CALL_AUDIO_CONSTRAINTS;
+}
+
+/** Whether a microphone here can do that. Null: the browser will not say before a first call. */
+export async function canIgnoreAll(): Promise<boolean | null> {
+  const list = await globalThis.navigator?.mediaDevices?.enumerateDevices?.().catch(() => []);
+  const kinds = (list ?? [])
+    .filter((d) => d.kind === "audioinput")
+    .map((d) => ((d as InputDeviceInfo).getCapabilities?.() as EchoAware | undefined)?.echoCancellation);
+  if (kinds.some((k) => k?.includes("all"))) return true;
+  return kinds.some((k) => k?.length) || !("InputDeviceInfo" in globalThis) ? false : null;
+}
 
 const SESSION_OWNER = "voice-call";
 
@@ -393,7 +429,7 @@ type OpenMic =
 /** getUserMedia with the call's constraints, then once more with `audio: true`. */
 export async function openCallMic(gum: (c: MediaStreamConstraints) => Promise<MediaStream>): Promise<OpenMic> {
   try {
-    return { ok: true, stream: await gum({ audio: CALL_AUDIO_CONSTRAINTS }), retried: false };
+    return { ok: true, stream: await gum({ audio: callAudio() }), retried: false };
   } catch (first) {
     const permission = await micPermission();
     if (classifyMicError(first, permission) === "denied") return { ok: false, denied: true, retried: false, err: first, permission };
@@ -482,7 +518,9 @@ export async function startVoiceMode(bot: string): Promise<VoicePhase> {
   }
   const stream = opened.stream;
 
-  const voiceStreamId = `voice-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const take = taking;
+  taking = null;
+  const voiceStreamId = take ?? `voice-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   try {
     const ctx = takePrimedCtx();
     // Created after an await, a context starts suspended on iOS and the
@@ -508,7 +546,7 @@ export async function startVoiceMode(bot: string): Promise<VoicePhase> {
 
     // Announce BEFORE audio can arrive so the gateway has a session to feed;
     // frames that beat the upstream STT socket are queued server-side.
-    sendVoiceControl({ type: "voice-start", bot, voiceStreamId });
+    sendVoiceControl({ type: "voice-start", bot, voiceStreamId, ...(take ? { resume: true, take: true } : {}) });
 
     active = { bot, voiceStreamId, stream, ctx, node, source };
     micReopens = 0;

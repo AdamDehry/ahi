@@ -1,5 +1,5 @@
 /**
- * Your team (slice 9, FINAL compact directory) and the Settings section nav.
+ * Your team and the Settings section nav.
  * Cards are the agents this user may message, with role and a one-line purpose
  * (FINAL: no model line here — Settings → Agents shows model and voice). Message opens that
  * agent; Ask Michael to coordinate and Add a specialist only prepare a draft
@@ -11,7 +11,8 @@ import { Icon } from "./icons";
 import { AgentAvatar } from "./AgentRail";
 import { PageHeader } from "./pages";
 import { railOrder } from "./agents";
-import { SETTINGS_SECTIONS, setSettingsSection, useSettingsSection } from "./SettingsPage";
+import { useSetup } from "../lib/setup";
+import { SETTINGS_SECTIONS, sectionShown, setSettingsSection, useSettingsSection } from "./SettingsPage";
 import { useT, type Key } from "../i18n";
 
 /** Catalog keys, translated where they are shown (Team cards, global search). */
@@ -80,9 +81,10 @@ export function SettingsNav() {
   const t = useT();
   const { user } = useAppState();
   const active = useSettingsSection();
+  useSetup();
   return (
     <nav className="rd-settings-nav" aria-label={t("shell.team.settingsSections")}>
-      {SETTINGS_SECTIONS.filter((x) => !x.owner || user?.admin).map((x) => (
+      {SETTINGS_SECTIONS.filter((x) => sectionShown(x.id, !!user?.admin)).map((x) => (
         <button key={x.id} type="button" className={active === x.id ? "on" : ""} aria-current={active === x.id ? "page" : undefined} onClick={() => setSettingsSection(x.id)}>
           <Icon name={x.icon} /> {t(x.label)}
         </button>

@@ -1,7 +1,7 @@
 import { FRONT_VOICE_MODEL_DEFAULT, WarmFrontVoice } from "./front-voice.js";
 
 /* ============================================================
-   ack-gate.ts — silent acknowledgements on a call (10/13 1:18 PM).
+   ack-gate.ts — silent acknowledgements on a call.
 
    When the owner's turn only acknowledges what Michael just said — "okay",
    "got it", "cool", "amazing", "thanks" — with no question and no new
@@ -135,7 +135,7 @@ export interface EchoEvidence {
 
 /**
  * Michael's own reply coming back through the owner's mic and committed as if
- * The owner said it. All of these must hold, so a real turn is never dropped:
+ * the owner had said it. All of these must hold, so a real turn is never dropped:
  *   - timing: the utterance STARTED while that reply was playing (an echo
  *     cannot begin after the speaker went quiet);
  *   - nothing protects it (`echoProtection`: no question, no directive, not
@@ -246,7 +246,7 @@ export async function decideAck(opts: {
     const ack = parseAckAnswer(answer);
     return { silent: ack, reason: ack ? "model:ack" : `model:${answer.trim().slice(0, 20) || "empty"}`, ms: now() - t0 };
   } catch (err) {
-    // Part seven (18:33Z): a lone "Awesome." over a reply fell through here
+    // A lone "Awesome." over a reply fell through here
     // when the model timed out, became a turn, and was answered. A pure
     // acknowledgement that cannot be an answer to anything ("awesome",
     // "thanks", "got it" — nothing from ASSENT) is silent on the lexical

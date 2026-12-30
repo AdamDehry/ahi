@@ -33,6 +33,16 @@ html.ios input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):no
 html.ios textarea,
 html.ios select { font-size: var(--fs-field-ios) !important; }
 
+/* iPhone keyboard up (html.kb and --kb, lib/ios.ts): every full-screen layer
+   that can hold a text field, and the call pill, ends at the keyboard. The
+   home-indicator space is under the keyboard then, so an open chat does not
+   reserve it. */
+html.kb :is(.rd-app, .rd-search-layer, .mail-compose-overlay, .connection-dialog-overlay, .sc-scrim) { bottom: var(--kb); }
+html.kb :is(.voice, .modal-layer) { bottom: calc(var(--kb) + var(--rd-dock-space)) !important; }
+html.kb .rd-app.phone .rd-search-panel { max-height: calc(100vh - 150px - var(--kb)); }
+html.kb .call-pill { translate: 0 calc(-1 * var(--kb)); }
+html.kb:has(.rd-app.phone.chat-open) { --rd-dock-space: 0px; }
+
 ::selection { background: var(--brass-bright); color: var(--on-accent); }
 
 /* Scrollbars (3c2#4, hardened in 3d2#4) — no track anywhere, just the
@@ -91,7 +101,6 @@ html.ios select { font-size: var(--fs-field-ios) !important; }
   display: flex; flex-direction: column;
   background: var(--bg-wash);
 }
-.app-shell-loading { background: var(--bg); }
 .app-body { flex: 1; display: flex; min-height: 0; position: relative; }
 /* Settings overlays the mounted view (fix 3c#2) — below the menu layer,
    above everything else; the view underneath keeps its scroll state. */
@@ -349,7 +358,7 @@ html.ios select { font-size: var(--fs-field-ios) !important; }
 }
 [data-theme="dark"] .msg-text pre { background: var(--surface-alt); }
 /* Fenced-block copy button (Step 5 #1): hover-reveal on desktop, always
-   faintly present on touch (the owner lives on the phone). The wrapper is
+   faintly present on touch (most of its use is there). The wrapper is
    emitted by the marked renderer override in lib/markdown.ts. */
 .code-block { position: relative; }
 .code-block pre { padding-inline-end: var(--sp-8); /* keep the button off line 1 */ }
@@ -1229,6 +1238,7 @@ html.ios select { font-size: var(--fs-field-ios) !important; }
 }
 .settings-bot-name { flex: 1; font-size: var(--fs-ui); font-weight: 500; color: var(--text); }
 .settings-row select {
+  min-width: 0;
   background: var(--surface);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius-field);
@@ -1268,7 +1278,7 @@ html.ios select { font-size: var(--fs-field-ios) !important; }
 .rec-dot.paused { animation: none; background: var(--text-ghost); }
 .rec-dot.transcribing { animation: rec-pulse var(--dur-typing) var(--ease) infinite; background: var(--text-faint); }
 @keyframes rec-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
-.rec-label { flex: none; font-size: var(--fs-sm); color: var(--text-mute); }
+.rec-label { flex: 0 1 auto; min-width: 0; font-size: var(--fs-sm); color: var(--text-mute); }
 .rec-timer { flex: none; color: var(--text-body); }
 .rec-cancel { color: var(--negative); flex: none; }
 .rec-right { margin-inline-start: auto; display: flex; align-items: center; gap: var(--sp-2); flex: none; }
@@ -1970,8 +1980,7 @@ html.ios select { font-size: var(--fs-field-ios) !important; }
 }
 
 /* ═══ Panel family — Builds (#3), reused by WhatsApp (#5) ════════════════
-   Ported from Avi's design pass (builds-panel-design/mockups/panels.css,
-   2026-10-07). Values are app tokens; the new ones are the panel block at the
+   Ported from Avi's design pass. Values are app tokens; the new ones are the panel block at the
    end of tokens.css. The base pieces the mockup restated (mono-label,
    segmented, topbar, action bar) are the app's own classes. */
 /* ── 1 · TALLY — the at-a-glance strip ────────────────────────────────────

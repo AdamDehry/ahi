@@ -1,7 +1,7 @@
 /**
  * The call's control row — FINAL voice.js one for one: Mute, Share screen, End, Standby,
  * each a round icon with its word beneath. REC (record for Michael to watch) sits beside Share while
- * sharing — the record feature stays (the owner: "the share screen should still have the record feature").
+ * sharing — the record feature stays there.
  * Accessible names are unchanged (Mute microphone / Share screen / End call / Record for Michael to watch).
  */
 import { useT } from "../../i18n";

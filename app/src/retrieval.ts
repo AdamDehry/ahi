@@ -9,6 +9,7 @@ import { loadPassageStore, type PassageStore, type PassageHit } from "./retrieva
 import { loadPassageLexicon, lexTokens } from "./retrieval-passages-lex.js";
 import { loadClusterMap } from "./retrieval-clusters.js";
 import { FACT_RETRIEVAL_ENABLED, factStats, factsForQuery, formatFacts } from "./retrieval-facts.js";
+import { asQuoted, quoteInert } from "./quoted.js";
 // Re-exported for external callers that want a retrieval-safe view of the
 // message store. The scoring pipeline below operates on the sessions index,
 // not the raw message store — but we re-export this helper so any future
@@ -58,10 +59,10 @@ export interface IndexEntry {
   shaar?: string | null;
   /** Shoresh — the 3-letter root, i.e. the precise address inside the gate. */
   shoresh?: string | null;
-  // Pre-computed session summary (populated by H-025 backfill + on-session-log
+  // Pre-computed session summary (populated by the backfill + on-session-log
   // path going forward). When present, retrieval uses this directly instead
   // of spawning a per-turn Haiku summarize call — saving ~2-8s per retrieved
-  // session on the pre-first-byte path. See H-026.5 Task 2.
+  // session on the pre-first-byte path.
   summary?: string;
   // When true, the session JSONL was contaminated by something other than a
   // real user turn (e.g. /ui/send test injection) and its contents must
@@ -328,7 +329,7 @@ const SIGNAL_WEIGHTS = {
   semantic: 1.5,  // what the user means, in their own words, months later
   gates: 0.4,     // Sha'ar/Shoresh — the addressing layer, as a strong tiebreak
   recency: 0.2,   // a prior, not a gate: newer wins ties, older stays reachable
-  // H-044. Deliberately ZERO — the passage layer does not vote in this fusion.
+  // Deliberately ZERO — the passage layer does not vote in this fusion.
   //
   // It was tried as a fifth co-equal signal and it degraded episode
   // identification monotonically: 28/40 → 27 → 26 → 19 as its weight went
@@ -364,7 +365,7 @@ const SIGNAL_WEIGHTS = {
  */
 const PASSAGE_RESERVED_SLOTS = Number(process.env.PASSAGE_RESERVED_SLOTS ?? 1);
 
-// H-046 — collapse duplicate clusters to one slot. ON by default.
+// collapse duplicate clusters to one slot. ON by default.
 //
 // Both gates were unmoved by it: detail recall 15/26 and the episode guard
 // 28/40, identical with it on and off. It ships anyway because it changes the
@@ -376,11 +377,11 @@ const PASSAGE_RESERVED_SLOTS = Number(process.env.PASSAGE_RESERVED_SLOTS ?? 1);
 // AHI_CLUSTER_COLLAPSE=0 forces it off without a redeploy.
 const CLUSTER_COLLAPSE_ENABLED = (process.env.AHI_CLUSTER_COLLAPSE ?? "1") !== "0";
 
-// H-047 — demote a machine-generated session when a real record of the same
+// demote a machine-generated session when a real record of the same
 // material is also a candidate. See the note at realSiblingAvailable.
 const DEMOTE_MACHINERY = (process.env.AHI_DEMOTE_MACHINERY ?? "0") !== "0";
 
-// H-047 — drop machine-generated sessions from the candidate set entirely.
+// drop machine-generated sessions from the candidate set entirely.
 // A summarizer or cataloguing call carries an episode_name and summary
 // describing the conversation it was FED, so returning one injects a real
 // memory under the wrong title and date, and costs a real conversation its
@@ -389,7 +390,7 @@ const DEMOTE_MACHINERY = (process.env.AHI_DEMOTE_MACHINERY ?? "0") !== "0";
 // that can walk the regression guard backwards.
 const EXCLUDE_MACHINERY = (process.env.AHI_EXCLUDE_MACHINERY ?? "0") !== "0";
 
-// ── H-044: the passage layer ─────────────────────────────────────────────────
+// ── The passage layer ─────────────────────────────────────────────────
 //
 // ON by default, on this evidence:
 //
@@ -418,7 +419,7 @@ const PASSAGE_RETRIEVAL_ENABLED = (process.env.AHI_PASSAGE_RETRIEVAL ?? "1") !==
 // ordering nothing and buys silence on greetings.
 const MIN_PASSAGE_COSINE = Number(process.env.MIN_PASSAGE_COSINE ?? 0.50);
 
-// H-045 — the BM25 passage layer's floor, calibrated the same way against the
+// the BM25 passage layer's floor, calibrated the same way against the
 // same junk prompts. See calibrate-passage-lex.mjs. This layer is high
 // precision when it fires: clearing it means a rare, low-document-frequency
 // token from the question appears verbatim in that passage.
@@ -558,6 +559,23 @@ export interface RetrievedSession {
 }
 
 /**
+ * THE rule for whether an agent, asking for a person, may be shown an index
+ * entry. Every path that recalls from the index asks this, and nothing else,
+ * before it scores anything: the session ranking below and the address layer
+ * (`episodesForGates` in shaar-shoresh.ts). One function, so the two cannot
+ * drift apart: who owns a personal entry, the agent's categories, set-aside chats.
+ */
+export function mayRecall(entry: IndexEntry, agent: string, principal: string | null | undefined): boolean {
+  const who = normalizePrincipal(principal ?? null);
+  return (
+    principalMayRead(entry, who) &&
+    Boolean(entry.category) &&
+    agentAllowedCategories(agent).includes(entry.category as string) &&
+    !entry.tainted
+  );
+}
+
+/**
  * Rank the archive against one message. Exported separately from
  * `getRelevantContext` so the eval harness and the CLI probe can inspect the
  * ranking without going through string formatting.
@@ -586,15 +604,12 @@ export async function rankSessions(
     // the other principal never reaches ranking, formatting, summarization or
     // the background-summarize queue. Counted so containment is observable in
     // the logs rather than silent.
-    if (!principalMayRead(e, activePrincipal)) {
-      if (e.category && allowed.has(e.category)) quarantined++;
+    if (!mayRecall(e, agent, activePrincipal)) {
+      if (!principalMayRead(e, activePrincipal) && e.category && allowed.has(e.category)) quarantined++;
       return;
     }
     if (
       e.episode_name &&
-      e.category &&
-      allowed.has(e.category) &&
-      !e.tainted &&
       // Only entries with a cached summary can be injected on the fast path.
       // Ones without are handled by the background-summarize queue below.
       (e.summary || (e.transcript_path_md && existsSync(e.transcript_path_md)))
@@ -675,7 +690,7 @@ export async function rankSessions(
     }
   }
 
-  // Signal 6 — BM25 over the same passages (H-045). Deliberately NOT gated on
+  // Signal 6 — BM25 over the same passages. Deliberately NOT gated on
   // `semanticLive`: this layer needs no embedding at all, so it is the one part
   // of retrieval that still works with the OpenAI API down. It is also the only
   // layer that can find an opaque identifier, because it matches the rare
@@ -766,7 +781,7 @@ export async function rankSessions(
       : lexScores[i] >= STRONG_BM25;
   };
 
-  // H-046: collapse a duplicate cluster to whichever member ranks best on THIS
+  // Collapse a duplicate cluster to whichever member ranks best on THIS
   // question. Complements the cosine check below rather than replacing it —
   // that one catches conversations whose summaries read alike, this one catches
   // records proven identical by provenance or byte-identical passages, which
@@ -774,7 +789,7 @@ export async function rankSessions(
   const clusters = CLUSTER_COLLAPSE_ENABLED ? loadClusterMap() : null;
   const chosenClusters = new Set<number>();
 
-  // H-047: a machine-generated session is suppressed ONLY when a real record of
+  // A machine-generated session is suppressed ONLY when a real record of
   // the same material is also on the table. Blanket exclusion was measured
   // first and failed the guard — 28/40 to 26/40 — because two of the forty
   // harness questions target a summarizer copy whose source never ranks, so
@@ -1027,12 +1042,28 @@ function quoteEvidence(evidence: string[] | undefined): string | null {
   return quoted.length ? quoted.join("\n>\n") : null;
 }
 
-export async function getRelevantContext(
+/** What a turn recalls, piece by piece: whoever has to shorten it drops whole conversations instead of searching the text for their edges. */
+export interface Recalled {
+  facts: string;
+  sessions: string[];
+}
+
+/** The block for the turn, with its first `count` conversations. */
+export function formatRecalled({ facts, sessions }: Recalled, count = sessions.length): string {
+  const kept = sessions.slice(0, count);
+  return [facts, kept.length ? `## Recent Context\n\n${kept.join("\n\n")}` : ""].filter(Boolean).join("\n\n");
+}
+
+export async function getRelevantContext(agent: string, message: string, principal: string | null = null): Promise<string> {
+  return formatRecalled(await recall(agent, message, principal));
+}
+
+export async function recall(
   agent: string,
   message: string,
   principal: string | null = null,
-): Promise<string> {
-  // ── H-046 step 4: the gates go first. ──────────────────────────────────────
+): Promise<Recalled> {
+  // ── The gates go first. ──────────────────────────────────────
   //
   // The layering: the fact layer narrows by address —
   // Sha'ar then Shoresh — and nothing else; the session, vector and passage
@@ -1069,7 +1100,7 @@ export async function getRelevantContext(
     console.warn(`[retrieval] rank failed for ${agent}: ${(err as Error).message}`);
     // The addressing layer is not a casualty of a session-layer failure — if the
     // gates reached something, the turn still gets it.
-    return factBlock;
+    return { facts: factBlock, sessions: [] };
   }
 
   // At most ONE quote per turn, given to the conversation with the strongest
@@ -1101,12 +1132,17 @@ export async function getRelevantContext(
 
   const blocks: string[] = [];
   const historical = historicalLabelContext(agent);
-  for (const { entry, evidence } of ranked) {
+  for (const { entry: stored, evidence } of ranked) {
+    // Every recalled conversation is shown as a quoted record: its title, summary
+    // and passages are old text, whatever runtime it came from and however long it
+    // has been in the index, and cannot close this block or open another.
+    const entry = asQuoted(stored);
     const summary = entry.summary?.trim();
     // A conversation can now earn its place on passage evidence alone, so a
     // missing summary is no longer disqualifying — but a block with neither a
     // summary nor a quote carries no information and is dropped.
-    const quote = entry.session_id === quoteFor ? quoteEvidence(evidence) : null;
+    const quoted = entry.session_id === quoteFor ? quoteEvidence(evidence) : null;
+    const quote = quoted ? quoteInert(quoted) : quoted;
     if (!summary && !quote) continue;
     const date = historical
       ? sessionLocalDate(entry, historical)
@@ -1134,8 +1170,5 @@ export async function getRelevantContext(
   // thing that says so. Measured: containment unchanged, mean injected context
   // back to the pre-facts baseline.
   const keep = factBlock ? Math.max(1, blocks.length - FACT_SLOT_TRADE) : blocks.length;
-  const kept = blocks.slice(0, keep);
-  const sessionBlock = kept.length ? `## Recent Context\n\n${kept.join("\n\n")}` : "";
-  if (factBlock && sessionBlock) return `${factBlock}\n\n${sessionBlock}`;
-  return factBlock || sessionBlock;
+  return { facts: factBlock, sessions: blocks.slice(0, keep) };
 }

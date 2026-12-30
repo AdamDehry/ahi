@@ -1,0 +1,15 @@
+{
+  "searchParameters": { "q": "subaru brz ts sapphire blue", "type": "search", "engine": "google", "num": 10, "gl": "us", "hl": "en" },
+  "knowledgeGraph": { "title": "Subaru BRZ", "type": "Sports car" },
+  "organic": [
+    { "title": "2026 Subaru BRZ tS | Subaru of America", "link": "https://www.subaru.com/vehicles/brz.html", "snippet": "The BRZ tS adds STI-tuned Hitachi dampers, Brembo brakes and exclusive 18-inch bronze wheels. Available in WR Blue Pearl and Sapphire Blue Pearl.", "position": 1, "sitelinks": [{ "title": "Specs", "link": "https://www.subaru.com/vehicles/brz/specs.html" }] },
+    { "title": "Subaru BRZ tS Review: The Sharpest Small Coupe on Sale", "link": "https://www.caranddriver.com/subaru/brz-2026", "snippet": "We drove the tS on track and on the road. The chassis upgrades make it the best-handling BRZ yet, without ruining the ride.", "date": "Sep 12, 2026", "position": 2 },
+    { "title": "Subaru BRZ — Wikipedia", "link": "https://en.wikipedia.org/wiki/Subaru_BRZ", "snippet": "The Subaru BRZ is a 2+2 sports car jointly developed by Toyota and Subaru, manufactured at Subaru's Gunma assembly plant.", "position": 3 },
+    { "title": "BRZ tS in Sapphire Blue Pearl: real-world photos", "link": "https://www.ft86club.com/forums/showthread.php?t=170001", "snippet": "Picked mine up last week. In sunlight Sapphire Blue reads almost purple; in shade it is a deep navy. Photos inside.", "position": 4 },
+    { "title": "2026 Subaru BRZ Prices, Reviews, and Pictures | Edmunds", "link": "https://www.edmunds.com/subaru/brz/2026/", "snippet": "See the 2026 BRZ's MSRP, trims and specs. The tS trim starts around $38,000 with a manual transmission.", "position": 5 },
+    { "title": "A hostile result that must never render", "link": "javascript:alert(document.cookie)", "snippet": "The normalizer drops non-http links.", "position": 6 },
+    { "title": "Subaru BRZ tS vs Toyota GR86 Premium: which to lease", "link": "https://www.motortrend.com/reviews/subaru-brz-ts-vs-toyota-gr86/", "snippet": "Same engine, different tuning. The tS costs more but brings the brakes and dampers the GR86 lacks.", "date": "Aug 30, 2026", "position": 7 }
+  ],
+  "relatedSearches": [{ "query": "brz ts sapphire blue for sale" }],
+  "credits": 1
+}

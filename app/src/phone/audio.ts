@@ -132,7 +132,7 @@ export function downsamplerTapCount(inRate: number, outRate = 8_000): number {
 const CUTOFF_HZ = 3_600;
 
 /**
- * Any rate down to 8 kHz: an anti-alias low-pass at the input rate, then the
+ * Any rate down to a lower one (8 kHz for the phone, 16 for the Echo): an anti-alias low-pass at the input rate, then the
  * filtered signal is read at the output instants by linear interpolation.
  * Only the output instants are filtered (two taps-worth per output sample),
  * not every input sample.
@@ -150,14 +150,15 @@ export class Downsampler {
   private t = 0;
   private readonly passthrough: boolean;
 
-  constructor(inRate: number, outRate = 8_000) {
+  /** `cutoffHz`: the pass band's edge, at most 0.45 of the output rate. */
+  constructor(inRate: number, outRate = 8_000, cutoffHz = CUTOFF_HZ) {
     if (!(inRate > 0) || !(outRate > 0)) throw new Error(`bad rates ${inRate}→${outRate}`);
     this.inRate = inRate;
     this.outRate = outRate;
     this.step = inRate / outRate;
     this.passthrough = inRate === outRate;
     this.tapCount = downsamplerTapCount(inRate, outRate);
-    this.taps = lowpassTaps(Math.min(CUTOFF_HZ, outRate * 0.45) / inRate, this.tapCount);
+    this.taps = lowpassTaps(Math.min(cutoffHz, outRate * 0.45) / inRate, this.tapCount);
     this.hist = new Float64Array(this.tapCount);
     this.base = -this.tapCount;
   }

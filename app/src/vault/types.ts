@@ -1,13 +1,12 @@
 /**
  * Vault — the owner's whole financial picture, live, read-only, behind his
- * fingerprint (brief: foreman/briefs/finance-vault-20261015.md).
+ * fingerprint.
  *
  * The hard rule of this module is the OWNER TAG. Every account, holding and
  * manual figure carries exactly one owner, and nothing nets across owners
- * unless a caller asks for the labelled look-through explicitly. Four pools
- * of money sit in the owner's name or accounts and must never blur: the owner himself,
- * the business (the business), a second business (a documented split), and third
- * parties.
+ * unless a caller asks for the labelled look-through explicitly. The money
+ * of a person, of each business and of anybody else can sit in accounts of one
+ * name, and must never blur.
  *
  * Nothing here can move money. There is no write path to any provider.
  */
@@ -58,6 +57,16 @@ export interface Account {
   /** Last four digits (or two last-fours joined by "/"), never more. */
   last4: string | null;
   figure: Money;
+  /** The currency of its sums, when it is not dollars. Such an account is shown as it is, and is in no dollar total. */
+  currency?: string;
+  /** The account here that this one looks the same as. Nothing proves it is, so he is asked; until he says, it does not count beside that one. */
+  like?: string;
+  /** Accounts he said it is not, whatever they look like. */
+  unlike?: string[];
+  /** The lines of a credit report this account is, by their own marks (parsers/apply-bureau.ts). */
+  lines?: string[];
+  /** What that loan was at its start, where the report says it: two of one bank from one day are told apart by it. */
+  original?: number;
   /** Annual rate as a percentage (22.74), or null. */
   apr_pct: number | null;
   apr_text: string | null;
@@ -69,6 +78,12 @@ export interface Account {
   connection_id: string | null;
   /** Provider-side account id (opaque), for refresh matching. */
   provider_account_id: string | null;
+  /** The provider's own name for the account, the same in every link to it. Never shown. */
+  persistent_id?: string | null;
+  /** The first check in which its bank left it out although the link works. It still counts: one answer without it may be the bank's slip. */
+  omitted_at?: string;
+  /** When a check at least a day after that left it out too (he unticked it there). Not active, and in no total, until it is back. */
+  left_at?: string;
   /** True while a feed still reports it; false once it stopped. */
   active: boolean;
   created_at: string;
@@ -110,7 +125,14 @@ export interface Connection {
   last_error: string | null;
   /** Provider-side item/enrollment id (opaque, not a secret). */
   provider_item_id: string | null;
-  status: "active" | "needs_relink" | "disconnected";
+  /** The accounts it last gave, by the bank's lasting names; null for one that has none. */
+  gave?: Array<string | null>;
+  /** Which record each account of its last answer was found to be, by the provider's own id for it: found once, not guessed again. `gone`: the first answer without it. */
+  known?: Record<string, { account: string; gone?: string }>;
+  /** "linking": written before the bank gives its key, so a key that comes always has a record. It is active as soon as the key is kept. */
+  status: "linking" | "active" | "needs_relink" | "disconnected";
+  /** The bank gave a key that could not be kept here, and it has not said that the key is ended. */
+  unended?: true;
 }
 
 export interface BalanceSnapshot {
@@ -154,7 +176,29 @@ export interface StoredDocument {
   as_of: string | null;
 }
 
+/** What he is working toward. What is left is never stored: it is the accounts as they stand (goal.ts). */
+export interface Goal {
+  name: string;
+  counts: "debts" | "cash";
+  /** Debts: usually 0. Cash: the sum to reach. */
+  target: number;
+  by: string | null;
+  start: number;
+  since: string;
+  /** Accounts he left out of it, a home loan for instance. */
+  skip: string[];
+}
+/** A thing kept under a name, a safe's combination for instance. The words themselves are encrypted beside it. */
+export interface NamedSecret { id: string; name: string; at: string }
+export interface Advice { id: string; text: string; why: string; at: string }
+
 export interface Ledger {
+  goal?: Goal | null;
+  secrets?: NamedSecret[];
+  /** Michael's own short list for the week. */
+  advice?: Advice[];
+  /** Suggestions put away, and the month that holds for. */
+  quiet?: Record<string, string>;
   schema_version: number;
   user_id: string;
   accounts: Account[];

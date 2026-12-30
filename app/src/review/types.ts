@@ -24,6 +24,11 @@ export interface PasskeyEvidence {
   rp_id: string;
 }
 
+/** `notify_deferred` when it isn't Shabbat or Yom Tov that held the message back. */
+export const UNSAID = { failed: "failed", never: "never said", answered: "answered before it was said" } as const;
+/** Held over Shabbat or Yom Tov: the motzei message carries it. */
+export const isHeld = (i: ReviewItem): boolean => !i.notified_at && !!i.notify_deferred && !(Object.values(UNSAID) as string[]).includes(i.notify_deferred);
+
 export interface ReviewItem {
   id: string;
   lane: Lane;
@@ -47,7 +52,9 @@ export interface ReviewItem {
   done_note: string | null;
   /** The card was announced in the owner's chat (message + voice note — its push) at… */
   notified_at: string | null;
-  /** The announcement was held back, and why (Shabbat / Yom Tov — the motzei message carries it; "failed"). */
+  /** How long this unsaid card could have been told and wasn't, in ms: not counting Shabbat, Yom Tov or time the gateway was down. */
+  owed_ms?: number;
+  /** The announcement was held back, and why (Shabbat / Yom Tov — the motzei message carries it; "failed" — tried again; or why it never will be). */
   notify_deferred: string | null;
   /** RED: the ONE end-of-day reminder went out at… (then the item holds). */
   reminded_at: string | null;
@@ -93,6 +100,7 @@ export interface LogRecord {
     | "wake-failed"
     | "wake-skipped"
     | "announced"
+    | "unsaid"
     | "alert-started"
     | "alert-resolved"
     | "alert-acked"

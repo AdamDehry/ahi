@@ -6,7 +6,7 @@ const {SetupService}=require('./service.cjs');
 const {RemoteSetup}=require('./remote.cjs');
 const {allowedCall,firstWindow,signIn,sessionLanguage,linuxAutostart}=require('./desktop.cjs');
 const {t,systemLang}=require('../ui/i18n.js');
-let win,winKind,tray,service,remote,starting=null,startAbort=null,stopping=null,stopped=false,quitting=false,trayHintShown=false;
+let win,winKind,tray,service,remote,starting=null,startAbort=null,stopping=null,stopped=false,quitting=false,trayHintShown=false,heldShown=null;
 const headless=app.commandLine.hasSwitch('headless-setup')||process.argv.includes('--headless-setup');
 if(headless){app.commandLine.appendSwitch('ozone-platform','headless');app.disableHardwareAcceleration();}
 // The server is proven on 127.0.0.1 (ahi-runtime serves()); "localhost" could also mean ::1, where some other program
@@ -57,7 +57,7 @@ function openWindow(kind,url,{show}={}){
     // AHI's own pages are a website: no bridge to this app at all.
     ?{partition:'persist:ahi',contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true}
     :{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true};
-  win=new BrowserWindow({width:1240,height:900,minWidth:820,minHeight:680,backgroundColor:'#0c1917',title:'AHI',autoHideMenuBar:true,show:visible,webPreferences});winKind=kind;
+  win=new BrowserWindow({width:1240,height:900,minWidth:820,minHeight:680,backgroundColor:'#fffbf1',title:'AHI',autoHideMenuBar:true,show:visible,webPreferences});winKind=kind;
   if(kind==='ahi'){
     const origin=new URL(url).origin;ahiSession(origin);
     // Leaving the window is when a language change in AHI's Settings has to reach the tray menu.
@@ -111,10 +111,20 @@ function followLanguage(url){
     if(lang&&service&&await service.setLanguage(lang).catch(()=>false))buildTray();
   })().finally(()=>{following=null;});
 }
+/** An update that failed and was undone: AHI is open on the version before it. Said once per version, with a retry. */
+function tellHeldUpdate(){
+  const h=service.heldUpdate;if(tray)buildTray();
+  if(!h||heldShown===h.to)return;
+  heldShown=h.to;
+  const lang=L(),options={type:'info',title:'AHI',message:t(lang,'update.heldTitle'),detail:t(lang,{'no-space':'update.heldSpace',folder:'update.heldFolder'}[h.reason]||'update.heldBody',{to:h.to}),buttons:[t(lang,'update.keep'),t(lang,'update.tryAgain')],defaultId:0,cancelId:0};
+  void dialog.showMessageBox(...(win?.isVisible()?[win]:[]),options).then(({response})=>{if(response===1)void retryUpdate();});
+}
+/** The start screen starts AHI again, now with the update released; if it could not be, AHI opens as before and says so. */
+async function retryUpdate(){heldShown=null;try{await service.retryUpdate();}catch(e){logLine(`Could not retry the update: ${e.message}`);}await openWindow('start',startUrl,{show:true});}
 /** Started at login: AHI comes up with its window hidden; a failure shows the start screen (which retries once and
  * then gives the reason and Retry). */
 async function startHidden(){
-  try{await openWindow('ahi',await startAhi());}
+  try{await openWindow('ahi',await startAhi());tellHeldUpdate();}
   catch{await openWindow('start',startUrl,{show:true});}
 }
 
@@ -133,6 +143,7 @@ function buildTray(){
   tray.setContextMenu(Menu.buildFromTemplate([
     {label:t(lang,'tray.open'),click:showMain},
     {label:t(lang,'tray.setup'),click:()=>openWindow('setup',setupUrl,{show:true})},
+    ...(service.heldUpdate?[{label:t(lang,'tray.retryUpdate',{to:service.heldUpdate.to}),click:()=>void retryUpdate()}]:[]),
     {type:'separator'},
     {label:t(lang,'tray.startAtLogin'),type:'checkbox',checked:service.startAtLogin,click:async item=>{await service.setStartAtLogin(item.checked);await applyLoginItem();}},
     {type:'separator'},
@@ -157,22 +168,27 @@ if(primary)app.whenReady().then(async()=>{
     const child=require('node:child_process').spawn(runtimeNode,[runner,dataDir],{stdio:'inherit',env:{...process.env,...(!app.isPackaged?{AHI_SETUP_NATIVE_BINDING:require.resolve('@napi-rs/keyring')}:{})}});
     const keepAlive=setInterval(()=>{},1000);child.once('error',()=>app.quit());child.once('exit',()=>app.quit());app.on('before-quit',()=>{clearInterval(keepAlive);child.kill();});process.once('SIGTERM',()=>{child.kill();app.quit();});process.once('SIGINT',()=>{child.kill();app.quit();});return;
   }
-  service=new SetupService({dataDir,systemLanguages:systemLanguages(),node:runtimeNode,npmCli:app.isPackaged?path.join(process.resourcesPath,'app.asar.unpacked/node_modules/npm/bin/npm-cli.js'):undefined,keyring,sandboxRoot:sandbox,inWindow:true,appDir:app.isPackaged?path.dirname(app.getPath('exe')):undefined,
+  service=new SetupService({dataDir,systemLanguages:systemLanguages(),node:runtimeNode,npmCli:app.isPackaged?path.join(process.resourcesPath,'app.asar.unpacked/node_modules/npm/bin/npm-cli.js'):undefined,keyring,sandboxRoot:sandbox,inWindow:true,signUp:true,vaultHome:sandbox?path.join(sandbox,'home'):require('node:os').homedir(),appDir:app.isPackaged?path.dirname(app.getPath('exe')):undefined,
     chooseFolder:async()=>{const picked=await dialog.showOpenDialog(win,{title:t(L(),'dialog.chooseFolder'),properties:['openDirectory','createDirectory']});return picked.canceled?null:picked.filePaths[0];},
+    saveAs:async name=>{const picked=await dialog.showSaveDialog(win,{defaultPath:path.join(app.getPath('documents'),name),properties:['createDirectory']});return picked.canceled?null:picked.filePath;},
     openExternal:url=>shell.openExternal(url),
     // The bundled AHI server and the hidden OS folder's seed: packaged resources, or this repo while developing.
-    ahi:{serverDir:app.isPackaged?path.join(process.resourcesPath,'ahi-server'):(sandbox&&process.env.AHI_SETUP_TEST_SERVER_DIR)||path.resolve(__dirname,'../..'),seed:app.isPackaged?path.join(process.resourcesPath,'ahi-seed'):path.resolve(__dirname,'../../..'),port:Number(process.env.AHI_PORT)||18789}});
+    ahi:{serverDir:app.isPackaged?path.join(process.resourcesPath,'ahi-server'):(sandbox&&process.env.AHI_SETUP_TEST_SERVER_DIR)||path.resolve(__dirname,'../..'),seed:app.isPackaged?path.join(process.resourcesPath,'ahi-seed'):path.resolve(__dirname,'../../..'),port:Number(process.env.AHI_PORT)||18789,
+      kept:process.platform==='win32'&&process.env.LOCALAPPDATA?path.join(process.env.LOCALAPPDATA,'AHI kept settings'):undefined}}); // build/installer.nsh ahiKeptDir
   await service.init();remote=new RemoteSetup(service);
+  // "Open Setup" in AHI's own Settings: the screen it asked for (the server checked it is the owner asking).
+  service.openScreen=async screen=>{try{await service.navigate(screen);await openWindow('setup',setupUrl,{show:true});}catch(e){logLine(`Could not open Setup: ${e.message}`);}};
   ipcMain.handle('setup:invoke',async(event,method,arg)=>{
     const url=event.senderFrame?.url;
     if(event.sender!==win?.webContents||event.senderFrame!==win.webContents.mainFrame||!allowedCall(url,method,{setupUrl,startUrl}))throw Error('Untrusted setup window.');
     try{
       let result;
       // AHI opens here, in this window, not in a browser tab.
-      if(method==='open-ahi'||method==='start'){await startAhi();setImmediate(()=>openWindow('ahi',service.ahiUrl).catch(e=>logLine(`AHI window failed: ${e.message}`)));result=service.snapshot();}
+      const here=!!service.signUp&&!service.signUp.onServer; // the sign-up can also be about a server, which opens in the browser
+      if(method==='open-ahi'||method==='start'||(method==='signup:open'&&here)){await startAhi();setImmediate(()=>openWindow('ahi',service.ahiUrl).then(tellHeldUpdate).catch(e=>logLine(`AHI window failed: ${e.message}`)));result=service.snapshot();}
       else if(method==='setup'){setImmediate(()=>openWindow('setup',setupUrl));result={};}
       else result=method==='remote-install'?await remote.install():method==='remote-login'?await remote.login():method==='remote-create'?await remote.create():method==='remote-route'?await remote.route(arg):method==='remote-start'?await remote.start():method==='remote-stop'?await remote.stop():await service.invoke(method,arg);
-      if(method==='complete')await applyLoginItem();
+      if(method==='complete'||(method==='signup:finish'&&here))await applyLoginItem();
       if(method==='patch'&&arg?.language&&tray)buildTray();
       return {ok:true,value:result};
     }catch(error){
@@ -200,6 +216,7 @@ app.on('before-quit',event=>{
     if(remote?.child)remote.child.kill();
     startAbort?.abort();
     await Promise.resolve(starting).catch(()=>{});
+    service?.signUp?.stop();
     await service?.stopAhi().catch(()=>{});
     stopped=true;app.quit();
   })();

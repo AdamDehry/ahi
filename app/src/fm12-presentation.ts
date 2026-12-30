@@ -647,7 +647,7 @@ export function safeValidate(
   opts: { buildId?: string; sink?: Fm12LogSink; emergencySink?: Fm12LogSink } = {},
 ): Fm12GateResult {
   const detected = detectPresentationFormat(msg);
-  // R-B: only a detected FM-12 format is normalised. Ordinary prose remains
+  // only a detected FM-12 format is normalised. Ordinary prose remains
   // byte-identical and never reaches this function through gateBuildMessage.
   const candidate = detected === null ? msg : msg.replace(/\r\n/g, "\n");
   let violations: string[];

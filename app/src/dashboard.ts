@@ -1,5 +1,7 @@
+import { NOT_NOW, StateUnreadable } from "./state-read.js";
 import { APP_HOST, APP_URL } from "./app-url.js";
 import { AI_ROOT } from "./ai-root.js";
+import { sendFile } from "./file-range.js";
 import { workingFolderLine } from "./working-folders.js";
 import { appPrincipalChatId } from "./session-map.js";
 import { Hono } from "hono";
@@ -10,16 +12,21 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { getClips, addClip, deleteClip } from "./clipboard.js";
 import { listFiles, getFilePath, saveFile, deleteFile, listCategories, createCategory, renameCategory, deleteCategory, moveFile } from "./uploads.js";
-import { broadcast, broadcastEvent, type MessageEvent } from "./websocket.js";
-import { trackTurn } from "./turn-journal.js";
+import { broadcast, broadcastEvent, broadcastUpdate, deliverMessageEvent, type MessageEvent } from "./websocket.js";
+import { trackTurn, type TurnSurface } from "./turn-journal.js";
 import { saveBotSetting } from "./bot-settings.js";
-import { AVAILABLE_CLAUDE_MODELS, isAvailableClaudeModel, normalizeClaudeModel } from "./claude-models.js";
+import { isAvailableClaudeModel, normalizeClaudeModel } from "./claude-models.js";
+import { isKnownClaudeModel, isOfferedModel, modelGroups } from "./runtimes/catalog.js";
+import { agentBrain, chatBrain, chatKey, onChatBrainChange, resolveBrain, runtimesFor, setAgentBrain, setChatBrain } from "./runtimes/prefs.js";
+import { brainLabel, runtimeReady, switchConfirmation, withModel } from "./runtimes/route.js";
+import { brainValue, parseBrain, RUNTIME_SHORT, type Brain } from "./runtimes/types.js";
 import { CARTESIA_VOICE_IDS } from "./config.js";
 import type { BotConfig } from "./config.js";
-import { getMessagesForUser } from "./message-store.js";
+import { findMessageByClientId, getMessagesForUser, LIVE_THREAD_CAP, StoreUnreadable, threadsReadable, unfinishedVoiceNotes } from "./message-store.js";
 import { invokeAgent } from "./claude-invoke.js";
-import { isManualTurnCancel, runDashboardTurn, steerDashboardTurn, stopDashboardTurn } from "./dashboard-turns.js";
-import { transcribable, transcribeAudio } from "./voice-in.js";
+import { followReply, isManualTurnCancel, runDashboardTurn, steerDashboardTurn, stopDashboardTurn, type LiveTurn } from "./dashboard-turns.js";
+import { toStoredVoice, transcribeVoiceNote, VoiceTranscodeError } from "./voice-note-audio.js";
+import { appendLiveNote, deleteLiveNote, finishLiveNote, takeLiveNote, voiceLiveEnabled, type LiveNote } from "./voice-live.js";
 import { synthesizeSpeech, synthesizeVoiceNotes } from "./voice-out.js";
 import { formatForVoice } from "./voice-format.js";
 import { isDiskFullError, notifyDegraded, systemDiskKb } from "./degraded-notifier.js";
@@ -31,21 +38,22 @@ import {
   writeNotes,
   type L1Type,
 } from "./mc-structured.js";
-import { getEntries as getCostEntries, addPersonalEntry, updatePersonalEntry, deletePersonalEntry, listCostCategories, createCostCategory, renameCostCategory, deleteCostCategory } from "./operating-costs.js";
+import { costsFromCopy, getEntries as getCostEntries, addPersonalEntry, updatePersonalEntry, deletePersonalEntry, listCostCategories, createCostCategory, renameCostCategory, deleteCostCategory } from "./operating-costs.js";
 import type { BotInstance } from "./telegram.js";
-import { lookupByToken, userCanAccessAgent, toPublic, type UserConfig } from "./users.js";
+import { loadUsers, lookupByToken, userCanAccessAgent, toPublic, type UserConfig } from "./users.js";
 import { isLanguage, setUserLanguage, userLanguage } from "./ui-prefs.js";
 import { voiceSttProviderFor } from "./voice/stt-select.js";
 import { takeSentinelFiles } from "./chat-files/sentinel.js";
-import { addBill, deleteBill, readBills, saveBillSettings, setBillsChangeListener, updateBill } from "./bills.js";
+import type { LineOpts } from "./reply-lines.js";
+import { addBill, deleteBill, paidNow, shownDue, billsToChange, saveBillSettings, setBillsChangeListener, updateBill } from "./bills.js";
 import { vapidPublicKey, pushConfigured, addSubscription, removeSubscription, getPushSettings, savePushSettings, TONES } from "./push.js";
 import { SOURCES, MEMBER_SOURCES } from "./push-sources.js";
 import { tryReviewChatReply } from "./review/index.js";
 import { registerUpdateRoutes } from "./updates.js";
 import { recordAppAnswers } from "./foreman-messages/index.js";
-import { readFileSync, existsSync, statSync, readdirSync } from "fs";
-import { mkdtemp, rm, writeFile } from "fs/promises";
-import { homedir, tmpdir } from "os";
+import { closeSync, fstatSync, readFileSync, existsSync, openSync, statSync, readdirSync } from "fs";
+import { readFile, writeFile } from "fs/promises";
+import { homedir } from "os";
 import { resolve, join, extname, basename } from "path";
 import { ahiSessionsRoot, multiUserPaths, ensureDir, safeSegment } from "./multi-user-paths.js";
 import {
@@ -54,15 +62,22 @@ import {
   mediaRef,
   mediaThumbPath,
   chatPictures,
+  type ChatPictures,
   describeCargo,
+  probeDurationSec,
   registerMedia,
-  resolveMedia,
+  mediaToSend, resolveMedia,
   saveTelegramMediaFile,
+  setMediaTranscript,
   typeFromUpload,
   contentDisposition,
   type MediaRef,
 } from "./media-store.js";
 import { voiceShareResponse } from "./media-share.js";
+import { mine, tagOf, tagOfFile } from "./private-cache.js";
+import { isOut } from "./devices.js";
+import { named } from "./app-next/install-name.js";
+import { deviceOf, forgetDevice, noteDevice, tokenDevice } from "./app-next/devices.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -84,7 +99,7 @@ export function resolveUser(c: Context): UserConfig | null {
     if (u) return u;
   }
   const cookie = getCookie(c, "ahi_token");
-  if (cookie) {
+  if (cookie && !isOut(getCookie(c, "ahi_device"))) {
     const u = lookupByToken(cookie);
     if (u) return u;
   }
@@ -186,13 +201,16 @@ function readPublicFileResponse(
   });
 }
 
+/** A built file as it is served: the app's description carries the owner's name for it. */
+const readDist = (path: string) => (path.endsWith(".webmanifest") ? named(readFileSync(path, "utf8")) : readFileSync(path));
+
 function readWebDistFileResponse(
   relativePath: string,
   cacheControl = "no-cache, no-store, must-revalidate",
 ): Response | null {
   const fullPath = join(WEB_DIST_DIR, relativePath);
   if (!fullPath.startsWith(WEB_DIST_DIR) || !existsSync(fullPath)) return null;
-  const data = readFileSync(fullPath);
+  const data = readDist(fullPath);
   const ct = PWA_MIME[extname(fullPath)] || "application/octet-stream";
   return new Response(data, {
     headers: {
@@ -278,7 +296,35 @@ async function getDiskPayload(): Promise<DiskPayload> {
   return payload;
 }
 
-const AVAILABLE_MODELS = AVAILABLE_CLAUDE_MODELS;
+/** A Claude id Settings may save: the live Claude Code catalog, the curated list, or a legacy alias. */
+function isSelectableClaudeModel(id: string): boolean {
+  return isKnownClaudeModel(id) || isAvailableClaudeModel(id);
+}
+
+/**
+ * Check a picked brain value for an agent (the Settings select and the brain
+ * chip share it): parses, the agent may think on that runtime, the model is
+ * one the pickers offer — and, for a switch that takes effect now, that the
+ * runtime can start a turn on this box.
+ */
+function validatePick(bot: string, value: string, requireReady: boolean): { brain: Brain } | { error: string; status: 400 | 409 } {
+  const brain = parseBrain(value);
+  if (!brain) return { error: `Invalid model: ${value}`, status: 400 };
+  if (!runtimesFor(bot).includes(brain.runtime)) return { error: `${bot} only thinks on Claude`, status: 400 };
+  const offered = !brain.model || (brain.runtime === "claude" ? isSelectableClaudeModel(normalizeClaudeModel(brain.model)) : isOfferedModel(value));
+  if (!offered) return { error: `Invalid model: ${value}`, status: 400 };
+  if (requireReady) {
+    const ready = runtimeReady(brain.runtime);
+    if (!ready.ok) return { error: `${RUNTIME_SHORT[brain.runtime]} ${ready.why}`, status: 409 };
+  }
+  return { brain };
+}
+
+/** The Settings select's value for an agent: its non-Claude brain, else its Claude model. */
+function agentSelection(bot: string, claudeModel: string): string {
+  const b = agentBrain(bot);
+  return b ? brainValue(b) : claudeModel;
+}
 const OPENAI_VOICES = ["alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"];
 // Google shared name pool — used by both Gemini 2.5 Flash TTS and Chirp 3 HD
 const GOOGLE_VOICES = [
@@ -307,12 +353,17 @@ const VOICE_GROUPS = [
 ];
 const ALL_VOICE_NAMES = new Set([...OPENAI_VOICES, ...GOOGLE_VOICES, ...ELEVEN_VOICES, ...CARTESIA_VOICES]);
 
+/** The voices an agent may be given. */
+export function voiceGroupsFor(bot: string): Array<{ label: string; provider: string; voices: string[] }> {
+  return VOICE_GROUPS.filter((g) => !("bots" in g) || g.bots!.includes(bot)).map(({ label, provider, voices }) => ({ label, provider, voices }));
+}
+
 /**
  * The voice actually serving for a bot, derived from its live BotConfig.
  * Single helper so the settings GET, the settings PATCH response and the UI
  * can never report a different voice than the one the TTS layer will use.
  */
-function effectiveVoiceFor(cfg: BotConfig): string {
+export function effectiveVoiceFor(cfg: BotConfig): string {
   switch (cfg.ttsProvider) {
     case "cartesia": return cfg.cartesia.voiceName;
     case "elevenlabs": return cfg.eleven.voiceName;
@@ -323,37 +374,9 @@ function effectiveVoiceFor(cfg: BotConfig): string {
   }
 }
 
-// Found on PATH unless pinned: installs on Mac and Windows have no /usr/bin, and ffmpeg is not bundled.
-const FFMPEG_BIN = process.env.FFMPEG_BIN || "ffmpeg";
-const FFPROBE_BIN = process.env.FFPROBE_BIN || "ffprobe";
 const DASHBOARD_VOICE_MAX_BYTES = 25 * 1024 * 1024;
 const DASHBOARD_ALWAYS_VOICE_BOTS = new Set(["miriam"]);
 const DASHBOARD_IDENTITY_TAGGED_BOTS = new Set(["miriam"]);
-
-class VoiceTranscodeError extends Error {
-  constructor(message = "Couldn't process that recording — try again") {
-    super(message);
-    this.name = "VoiceTranscodeError";
-  }
-}
-
-function audioExtFromMime(mime: string): string {
-  const normalized = mime.split(";")[0].trim().toLowerCase();
-  const byMime: Record<string, string> = {
-    "audio/mp4": "m4a",
-    "audio/m4a": "m4a",
-    "audio/aac": "aac",
-    "audio/webm": "webm",
-    "audio/ogg": "ogg",
-    "audio/oga": "ogg",
-    "audio/opus": "opus",
-    "audio/mpeg": "mp3",
-    "audio/mp3": "mp3",
-    "audio/wav": "wav",
-    "audio/x-wav": "wav",
-  };
-  return byMime[normalized] || "audio";
-}
 
 function dashboardContainsCode(text: string): boolean {
   return /```[\s\S]*?```/.test(text) || (/`[^`]+`/.test(text) && text.split("`").length > 4);
@@ -398,74 +421,6 @@ export function tagDashboardMessageForBot(message: string, botName: string, user
   return `[from: ${user.userId || "unknown"}]\n${body}`;
 }
 
-async function probeAudioDurationSec(filePath: string): Promise<number | undefined> {
-  try {
-    const { stdout } = await execFileAsync(FFPROBE_BIN, [
-      "-v",
-      "error",
-      "-show_entries",
-      "format=duration",
-      "-of",
-      "default=noprint_wrappers=1:nokey=1",
-      filePath,
-    ]);
-    const duration = Number(String(stdout).trim());
-    return Number.isFinite(duration) && duration > 0 ? Math.round(duration) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-async function transcodeBrowserVoiceToOgg(input: Buffer, mime: string): Promise<{ audioBuffer: Buffer; durationSec?: number; mime: string; ext: string }> {
-  const normalized = mime.split(";")[0].trim().toLowerCase();
-  const tmpRoot = await mkdtemp(join(tmpdir(), "ahi-pwa-voice-"));
-  const inputPath = join(tmpRoot, `input.${audioExtFromMime(normalized)}`);
-  const outputPath = join(tmpRoot, "voice.ogg");
-  try {
-    await writeFile(inputPath, input);
-    try {
-      await execFileAsync(FFMPEG_BIN, [
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        inputPath,
-        "-vn",
-        "-acodec",
-        "libopus",
-        "-b:a",
-        "32k",
-        "-ar",
-        "48000",
-        "-ac",
-        "1",
-        outputPath,
-      ]);
-    } catch (err) {
-      // No ffmpeg on this computer: keep the browser's own recording when the transcriber can read it.
-      if ((err as NodeJS.ErrnoException).code === "ENOENT" && transcribable(normalized)) {
-        await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
-        return { audioBuffer: input, mime: normalized, ext: audioExtFromMime(normalized) };
-      }
-      const first8 = input.subarray(0, 8).toString("hex").toUpperCase().replace(/(..)/g, "$1 ").trim();
-      console.error(
-        `[dashboard] voice transcode failed raw.length=${input.length} originalMime=${mime || "unknown"} first8=${first8 || "empty"} inputPath=${inputPath} tmpRoot=${tmpRoot}:`,
-        (err as Error).message,
-      );
-      throw new VoiceTranscodeError();
-    }
-    const audioBuffer = readFileSync(outputPath);
-    const durationSec = await probeAudioDurationSec(outputPath);
-    await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
-    return { audioBuffer, durationSec, mime: "audio/ogg", ext: "ogg" };
-  } catch (err) {
-    if (err instanceof VoiceTranscodeError) throw err;
-    await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
-    throw err;
-  }
-}
-
 async function registerDashboardOutboundVoice(opts: {
   userId: string;
   botName: string;
@@ -479,7 +434,7 @@ async function registerDashboardOutboundVoice(opts: {
     const suffix = opts.total && opts.total > 1 ? `-part-${opts.part || 1}-of-${opts.total}` : "";
     const filename = `${opts.botName}-reply-${Date.now()}${suffix}.ogg`;
     const filePath = await saveTelegramMediaFile(opts.userId, filename, opts.audioBuffer);
-    const durationSec = (await probeAudioDurationSec(filePath)) || estimateVoiceDurationSec(opts.durationText || opts.transcript);
+    const durationSec = Math.round((await probeDurationSec(filePath)) ?? 0) || estimateVoiceDurationSec(opts.durationText || opts.transcript);
     const record = await registerMedia({
       userId: opts.userId,
       bot: opts.botName,
@@ -498,6 +453,14 @@ async function registerDashboardOutboundVoice(opts: {
   }
 }
 
+/** What a dashboard reply showed: its text, and the voice-note audio (OGG/Opus) when it was spoken. */
+export interface ShownReply {
+  text: string;
+  voice: Buffer[];
+  /** The full written text of a long spoken reply (what Telegram gets as a follow-up). */
+  longText?: string;
+}
+
 export async function broadcastDashboardAgentReply(opts: {
   instance: BotInstance;
   botName: string;
@@ -508,12 +471,24 @@ export async function broadcastDashboardAgentReply(opts: {
   source: "app" | "ui-send";
   /** Also send the reply to the user's Telegram chat (default true). */
   mirrorTelegram?: boolean;
-}): Promise<void> {
+  /** No alert for this one. */
+  quiet?: boolean;
+  /** Which alert switch it answers to. */
+  alert?: { source: string; event: string };
+  /** The message this answers: named on the reply so an app clears that message's status and no other. */
+  replyTo?: MessageEvent;
+  /** How the agent got here (app-next/steps.ts). */
+  steps?: { id: string; n: number } | null;
+  /** Sent by a routine: the app shows it as that routine's card. */
+  routine?: FromRoutine;
+  /** What a line of it may do. */
+  may?: LineOpts["may"];
+}): Promise<ShownReply | null> {
   const cfg = opts.instance.config;
   // Files the agent made (`[[send_file:]]`) land in this user's app chat;
   // the marker lines never reach the thread.
-  const shown = takeSentinelFiles(opts.response || "", { userId: opts.user.userId, admin: opts.user.admin, bot: opts.botName });
-  if (!shown.trim() && opts.response?.trim()) return;
+  const shown = takeSentinelFiles(opts.response || "", { userId: opts.user.userId, admin: opts.user.admin, bot: opts.botName, may: opts.may });
+  if (!shown.trim() && opts.response?.trim()) return null;
   const telegramChatId = opts.mirrorTelegram === false ? null : opts.user.telegramChatId;
   // (below: `telegramChatId`, never opts.user.telegramChatId directly)
   const base = {
@@ -525,14 +500,16 @@ export async function broadcastDashboardAgentReply(opts: {
     senderName: opts.user.name,
     source: opts.source,
   };
+  const replyTo = opts.replyTo?.meta?.messageId ? { replyTo: { messageId: opts.replyTo.meta.messageId, ...(opts.replyTo.meta.clientMessageId ? { clientMessageId: opts.replyTo.meta.clientMessageId } : {}) } } : {};
+  const meta = { ...replyTo, ...(opts.quiet ? { quiet: true as const } : {}), ...(opts.alert ? { alert: opts.alert } : {}), ...(opts.steps ? { steps: opts.steps } : {}), ...(opts.routine ? { routine: opts.routine } : {}) };
   const response = shown || "(No text came back from the agent this turn. Try rephrasing.)";
   const useVoice = dashboardShouldVoiceRespond(opts.botName, response, opts.inputWasVoice);
   if (!useVoice) {
-    broadcast({ type: "message", ...base, contentType: "text", text: response });
+    broadcast({ type: "message", ...base, contentType: "text", text: response, meta });
     if (telegramChatId) {
       opts.instance.bot.api.sendMessage(telegramChatId, response).catch(() => {});
     }
-    return;
+    return { text: response, voice: [] };
   }
 
   try {
@@ -574,23 +551,232 @@ export async function broadcastDashboardAgentReply(opts: {
           ...base,
           contentType: "voice",
           text: item.media.transcript || response,
-          meta: { voiceDuration: item.durationSec },
+          meta: { voiceDuration: item.durationSec, ...meta },
           media: item.media,
         });
       }
-      if (textSummary && textSummary.length > 1024) {
-        void sendTelegramOnlyTextFollowup(opts.instance, telegramChatId, textSummary, opts.botName);
-      }
-      return;
+      const longText = textSummary && textSummary.length > 1024 ? textSummary : undefined;
+      if (longText) void sendTelegramOnlyTextFollowup(opts.instance, telegramChatId, longText, opts.botName);
+      return { text: response, voice: chunks.map((c) => c.audioBuffer), longText };
     }
   } catch (err) {
     console.error(`[dashboard:${opts.botName}] TTS failed, falling back to text:`, err);
   }
 
-  broadcast({ type: "message", ...base, contentType: "text", text: response });
+  broadcast({ type: "message", ...base, contentType: "text", text: response, meta: replyTo });
   if (telegramChatId) {
     opts.instance.bot.api.sendMessage(telegramChatId, response).catch(() => {});
   }
+  return { text: response, voice: [] };
+}
+
+/**
+ * A file the user sent an agent, kept exactly as an app chat attachment: saved into the user's files
+ * (`saveFile`) and registered as media so the thread shows it. The app's /ui/upload uses it. null = the saved file could not be resolved.
+ */
+export async function saveUserAttachment(opts: { userId: string; botName?: string; fileName: string; data: ArrayBuffer | Buffer; mime?: string; category?: string }): Promise<{ name: string; media: MediaRef } | null> {
+  const bytes = opts.data instanceof ArrayBuffer ? opts.data : opts.data.buffer.slice(opts.data.byteOffset, opts.data.byteOffset + opts.data.byteLength);
+  const name = await saveFile(opts.userId, opts.fileName, bytes as ArrayBuffer, opts.category);
+  const fullPath = getFilePath(opts.userId, name);
+  if (!fullPath) return null;
+  const record = await registerMedia({
+    userId: opts.userId,
+    bot: opts.botName || undefined,
+    source: "ui-upload",
+    type: typeFromUpload(opts.mime ?? "", opts.fileName),
+    filePath: fullPath,
+    originalName: opts.fileName,
+    mime: opts.mime || undefined,
+  });
+  return { name, media: mediaRef(record) };
+}
+
+/**
+ * The agent's input for a message with attachments: ONE turn, the files described in send order with their
+ * real paths so the agent reads what it was sent (design lock v4). No attachments = the text, untouched.
+ */
+export function withCargo(cargo: MediaRef[], text: string, pictures?: Pick<ChatPictures, "shown" | "unreadable">): string {
+  return cargo.length ? `${describeCargo(cargo, pictures)}${text}`.trim() : text;
+}
+
+/** One voice note saved into a user's media so the thread can show and play it. Its words come later. */
+async function saveVoiceNote(opts: { userId: string; botName: string; audioBuffer: Buffer; durationSec: number; filename: string; mime?: string }): Promise<MediaRef> {
+  const filePath = await saveTelegramMediaFile(opts.userId, opts.filename, opts.audioBuffer);
+  const record = await registerMedia({
+    userId: opts.userId,
+    bot: opts.botName,
+    source: "ui-upload",
+    type: "voice",
+    filePath,
+    originalName: opts.filename,
+    mime: opts.mime ?? "audio/ogg",
+    durationSec: opts.durationSec,
+  });
+  return mediaRef(record);
+}
+
+/**
+ * One voice note (OGG/Opus) into a user's media: saved, transcribed with the gateway's STT, registered so
+ * the thread shows a playable bubble with its transcript. The app's voice send does the same two steps
+ * itself, so the note can show before its words are ready.
+ */
+export async function ingestVoiceNote(opts: { userId: string; botName: string; audioBuffer: Buffer; durationSec: number; filename: string }): Promise<{ media: MediaRef; transcript: string }> {
+  const [saved, transcript] = await Promise.all([saveVoiceNote(opts), transcribeVoiceNote(opts.audioBuffer, opts.durationSec)]);
+  const record = setMediaTranscript(opts.userId, saved.id, transcript);
+  return { media: record ? mediaRef(record) : { ...saved, transcript }, transcript };
+}
+
+/** What an owner turn runs on: the stored message, what the journal keeps, what the agent is sent, his words. */
+interface TurnInput {
+  inEvent: MessageEvent;
+  /** What the turn journal keeps (and a resume replays). */
+  journalPrompt: string;
+  /** What the agent is sent. */
+  message: string;
+  said: string;
+}
+
+/** `p`, unless the turn is stopped or steered first. */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  return Promise.race([p, new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("AbortError: aborted by signal")), { once: true }))]);
+}
+
+/**
+ * The one turn body behind /app/send and the app's voice send: journal the turn (so it
+ * survives a restart), queue it in the user's per-agent lane, run the agent on the app's chat key and his
+ * thread, and show the reply in his thread. Callers decide what to do with an error.
+ *
+ * `ready` is for a voice note: it takes its place in line when it is stored, and its words arrive later
+ * (null = nothing was said, so no turn). A message sent after it is then answered after it, and Stop
+ * reaches it while it is still being transcribed.
+ */
+async function runAppTurn(o: {
+  instance: BotInstance;
+  gatewayConfig: GatewayConfig;
+  user: UserConfig;
+  chatId: number;
+  surface: TurnSurface;
+  inputWasVoice: boolean;
+  source: "app" | "ui-send";
+  mirrorTelegram?: boolean;
+  extraSystemHint?: string;
+  /** What came with the message: its pictures are shown to the agent inline. A resumed turn has only the list of files. */
+  cargo?: MediaRef[];
+  /** He said yes to this whole job on its card, so this one turn may do it (app-next/turn.ts). */
+  approved?: boolean;
+  /** The question whose late yes started this turn. */
+  yes?: string;
+  invoke?: typeof invokeAgent;
+} & (TurnInput | { inEvent: MessageEvent; ready: Promise<TurnInput | null> })): Promise<ShownReply | null> {
+  const botName = o.instance.config.name;
+  let turn: { done(): void } | null = null;
+  let ended = false;
+  let wordsIn = !("ready" in o);
+  // In the journal from the moment the words exist, wherever the turn stands in line. Never once the turn
+  // has ended (he stopped a note whose words came later): an entry made then would have nobody to close
+  // it, and the next restart would answer a note he stopped.
+  const begin = (i: TurnInput): TurnInput => {
+    wordsIn = true;
+    if (ended) return i;
+    settleAnswer(o.user, botName, i.inEvent.meta?.about, i.said);
+    turn = trackTurn({ bot: botName, userId: o.user.userId, chatId: o.chatId, surface: o.surface, inputWasVoice: o.inputWasVoice, messageId: i.inEvent.meta?.messageId ?? null, prompt: i.journalPrompt, said: i.said, startedAt: i.inEvent.timestamp, ...(i.inEvent.meta?.about ? { about: i.inEvent.meta.about } : {}), ...(o.approved ? { approved: true } : {}), ...(o.yes ? { yes: o.yes } : {}) });
+    return i;
+  };
+  const input: Promise<TurnInput | null> = "ready" in o ? o.ready.then((i) => i && begin(i)) : Promise.resolve(begin(o));
+  input.catch(() => {}); // heard again inside the lane
+  const track = { messageId: o.inEvent.meta?.messageId ?? null, clientMessageId: o.inEvent.meta?.clientMessageId ?? null, onState: announceTurn, canSteer: () => wordsIn };
+  // What the agent has written so far, for an app that opens or reconnects mid-answer (until the reply is in the thread).
+  let streamId = "";
+  const steps = new Steps(isOwner(o.user), (step) => broadcastEvent({ type: "stream-step", streamId, botName, userId: o.user.userId, step }));
+  const reply = followReply(o.user.userId, botName, track, steps);
+  try {
+    const result = await runDashboardTurn(o.user.userId, botName, async (abortSignal) => {
+      const i = await untilAborted(input, abortSignal);
+      if (!i) return null;
+      // Read when the turn starts, not when it was sent: the speed and the mode are the ones set now, and
+      // what the message is about is given as it stands now.
+      const about = i.inEvent.meta?.about ? await sourceContext(o.user, botName, i.inEvent.meta.about) : "";
+      const plan = planTurn(o.user, botName, { approved: o.approved, yes: o.yes });
+      const { extraSystemHint, ...planned } = plan.options;
+      const hint = [o.extraSystemHint, extraSystemHint].filter(Boolean).join("\n\n");
+      const pictures = o.cargo?.length ? await chatPictures(o.cargo) : null;
+      const message = pictures ? tagDashboardMessageForBot(withCargo(o.cargo!, i.said, pictures), botName, o.user) : i.message;
+      return (o.invoke ?? invokeAgent)({
+        ...planned,
+        chatId: o.chatId,
+        botName,
+        message: about + message,
+        ...(pictures?.frames.length ? { pictures: pictures.frames } : {}),
+        sessionMap: o.instance.sessionMap,
+        config: o.gatewayConfig,
+        model: o.instance.config.model,
+        abortSignal,
+        onStreamEvent: (e) => {
+          streamId = e.streamId;
+          broadcastEvent(scopedStreamEvent(reply.note(e as unknown as Record<string, unknown>), o.user));
+        },
+        onStep: (s) => steps.took(s),
+        thread: { userId: o.user.userId, excludeMessageId: i.inEvent.meta?.messageId ?? null },
+        ...(hint ? { extraSystemHint: hint } : {}),
+      }).then((r) => ({ ...r, response: plan.finish(r.response), may: plan.may })).finally(() => plan.close());
+    }, track);
+    if (!result) return null;
+    return await broadcastDashboardAgentReply({ instance: o.instance, botName, response: result.response, inputWasVoice: o.inputWasVoice, user: o.user, chatId: o.chatId, source: o.source, mirrorTelegram: o.mirrorTelegram, replyTo: o.inEvent, steps: steps.save(o.user.userId), may: result.may });
+  } finally {
+    ended = true;
+    reply.end();
+    // Over, whatever came of it: a reply, only a file, an error, nothing heard, a stop.
+    broadcastEvent({ type: "turn-over", botName, userId: o.user.userId, messageId: track.messageId, clientMessageId: track.clientMessageId });
+    (turn as { done(): void } | null)?.done();
+  }
+}
+
+/** His words into a conversation from somewhere else in the app (a yes on a card, a button that sends): his message in the thread, then a normal turn. */
+export function runAppText(o: { instance: BotInstance; gatewayConfig: GatewayConfig; user: UserConfig; text: string; about?: NonNullable<MessageEvent["meta"]>["about"]; approved?: boolean; yes?: string }): MessageEvent {
+  const { instance, user, text } = o;
+  const bot = instance.config.name;
+  const chatId = appChatId(user);
+  const inEvent: MessageEvent = { type: "message", bot, direction: "in", contentType: "text", text, timestamp: new Date().toISOString(), chatId, userId: user.userId, senderName: user.name, source: "app", ...(o.about ? { meta: { about: o.about } } : {}) };
+  broadcast(inEvent);
+  runAppTurn({
+    instance, gatewayConfig: o.gatewayConfig, user, chatId, inEvent, approved: o.approved, yes: o.yes,
+    journalPrompt: text, message: tagDashboardMessageForBot(text, bot, user), said: text,
+    surface: "app", inputWasVoice: false, source: "app", mirrorTelegram: false,
+  }).catch((err) => {
+    if (isManualTurnCancel(err)) return;
+    console.error(`[dashboard] app turn error for ${bot}:`, err);
+    broadcast({ type: "message", bot, direction: "out", contentType: "text", text: "Error processing message. Try again.", timestamp: new Date().toISOString(), chatId, userId: user.userId, senderName: user.name, source: "app" });
+  });
+  return inEvent;
+}
+
+/** Tell the user's open apps where their message stands: waiting behind another turn, or with the agent now. */
+function announceTurn(turn: LiveTurn): void {
+  broadcastEvent({ type: "turn-status", botName: turn.bot, userId: turn.userId, messageId: turn.messageId, clientMessageId: turn.clientMessageId, status: turn.state === "running" ? "received" : "queued" });
+}
+
+/**
+ * An app says who it believes is signed in (`as`). The sign-in cookie is shared by every tab of a browser:
+ * a tab left open as one user would otherwise send that user's waiting messages under whoever signed in
+ * since, in another tab. False = the request is someone else's; it is refused before anything is stored.
+ * An app from before that sends no `as` and is served as it always was.
+ */
+export function sentAs(user: Pick<UserConfig, "userId">, as: unknown): boolean {
+  return typeof as !== "string" || !as || as === user.userId;
+}
+/** A name in a header, as the app sends it now: encoded. One that is not is given back as it is, so an older app is served as before. */
+export function decoded(header: string): string {
+  try {
+    return decodeURIComponent(header);
+  } catch {
+    return header;
+  }
+}
+export const WRONG_USER = { error: "This device is now signed in as someone else.", code: "wrong-user" };
+
+/** The id an app gave its own message, trimmed to what the store keeps. */
+function cleanClientMessageId(raw: unknown): string | undefined {
+  return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, 120) : undefined;
 }
 
 function splitTelegramText(text: string, maxLen = 4000): string[] {
@@ -631,6 +817,14 @@ function scopedStreamEvent(event: Record<string, unknown>, user: UserConfig): Re
 }
 
 import type { GatewayConfig } from "./config.js";
+import { cleanSource, settleAnswer, sourceContext, type SourceRef } from "./app-next/sources.js";
+import { isOwner } from "./app-next/kit.js";
+import { Steps } from "./app-next/steps.js";
+import type { FromRoutine } from "./app-next/shapes.js";
+import { heldTurn, planTurn } from "./app-next/turn.js";
+import { picksOf } from "./app-next/session.js";
+import { effortNote } from "./runtimes/effort.js";
+import { personName } from "./person-names.js";
 
 /**
  * Variables attached to a dashboard request context. The auth middleware
@@ -642,6 +836,12 @@ type DashEnv = { Variables: { user: UserConfig } };
 
 export function createDashboard(instances: BotInstance[], gatewayConfig: GatewayConfig): Hono<DashEnv> {
   const dash = new Hono<DashEnv>();
+  // The conversation cannot be read right now: nothing was stored, and a 5xx is what the app tries again by itself.
+  dash.onError((err, c) => {
+    console.error(err);
+    if (err instanceof StateUnreadable) return c.json({ error: NOT_NOW }, 503);
+    return err instanceof StoreUnreadable ? c.json({ error: "This conversation can't be opened right now. Try again." }, 503) : c.text("Internal Server Error", 500);
+  });
 
   // --- /legacy bypass (ANY host) — the cutover rollback affordance ────────
   //
@@ -664,7 +864,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
   //
   // Post-cutover the legacy host serves the NEW SPA at root (it is in
   // PWA_HOSTS below); its old root shell is retired. What remains here is
-  // the H-040 D1 canonicalization: with AHI_REDIRECT_LEGACY=true,
+  // one address for the app: with AHI_REDIRECT_LEGACY=true,
   // <legacy host>/* 302s to the app address (query preserved)
   // so legacy bookmarks land on the canonical host. Default OFF — both
   // hosts then serve the same new app.
@@ -686,8 +886,8 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
   // ahi-app alike, self-upgrade to the new app on their next SW update
   // check) and manifest.json mapped to the new manifest.webmanifest (CP2
   // pattern, retargeted). The public/ fallback keeps LEGACY PWA installs
-  // on unknown hosts working; those icon files carry the new AHI mark
-  // now (gen-icons.mjs mirrors them), byte-identical with web/dist.
+  // on unknown hosts working. The icons named here are the ones of the
+  // versions before: an app installed then goes on asking for them.
   for (const asset of ["manifest.json", "sw.js", "icon-192.png", "icon-512.png", "apple-touch-icon.png"]) {
     dash.get(`/${asset}`, (c) => {
       if (isPwaHost(c.req.header("host"))) {
@@ -730,7 +930,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
       return c.text("Dashboard SPA not built — run `npm run build:web` in the gateway root.", 503);
     }
 
-    const data = c.req.method === "HEAD" ? null : readFileSync(servePath);
+    const data = c.req.method === "HEAD" ? null : readDist(servePath);
     const ct = PWA_MIME[extname(servePath)] || "application/octet-stream";
 
     // Caching policy:
@@ -789,13 +989,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     const body = await c.req.json<{ token: string }>();
     const user = lookupByToken(body.token);
     if (user) {
-      setCookie(c, "ahi_token", body.token, {
-        path: "/",
-        httpOnly: true,
-        secure: true,
-        maxAge: 60 * 60 * 24 * 30,
-        sameSite: "None",
-      });
+      tokenDevice(c, user, body.token);
       return c.json({ ok: true, user: toPublic(user) });
     }
     return c.json({ error: "Invalid token" }, 401);
@@ -809,6 +1003,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
   dash.get("/ui/session", (c) => {
     const user = resolveUser(c);
     if (!user) return c.json({ error: "Unauthorized" }, 401);
+    noteDevice(c, user);
     return c.json({ user: toPublic(user) });
   });
 
@@ -835,6 +1030,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
 
   // --- Logout ---
   dash.post("/ui/logout", (c) => {
+    forgetDevice(c, resolveUser(c));
     setCookie(c, "ahi_token", "", {
       path: "/",
       httpOnly: true,
@@ -842,6 +1038,8 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
       maxAge: 0,
       sameSite: "None",
     });
+    // What an earlier version let the browser keep for a day goes too.
+    c.header("Clear-Site-Data", '"cache"');
     return c.json({ ok: true });
   });
 
@@ -866,7 +1064,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
           status: "online",
           lastMessage: i.lastMessageTime || null,
         })),
-      uptime: process.uptime(),
+      ...(user ? { uptime: process.uptime() } : {}),
       user: user ? toPublic(user) : null,
     });
   });
@@ -877,6 +1075,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
   // result is cached for 30s so a dashboard refresh storm cannot hammer the
   // OS command path.
   dash.get("/api/disk", async (c) => {
+    if (!resolveUser(c)) return c.json({ error: "Unauthorized" }, 401);
     try {
       c.header("Cache-Control", "no-cache, no-store, must-revalidate");
       return c.json(await getDiskPayload());
@@ -893,6 +1092,72 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     claudeSkillsDir: resolve(homedir(), ".claude/skills"),
   });
 
+  // --- Brain chip (per chat) ---
+  //
+  // Which brain this person's thread with an agent thinks on, and the switch.
+  // Anyone with the agent sees it; only an admin switches (a switch can bill an
+  // API key). A switch writes a line into the thread itself, so it shows in the
+  // chat on every device and in the history, like "use Codex now" said aloud.
+  const brainState = (user: UserConfig, instance: BotInstance) => {
+    const bot = instance.config.name;
+    const key = chatKey(bot, user.userId, appChatId(user));
+    const r = resolveBrain(bot, key);
+    const brain = withModel(r.brain);
+    const allowed = runtimesFor(bot);
+    return {
+      bot,
+      value: brainValue(brain),
+      label: brainLabel(brain, instance.config.model),
+      runtime: brain.runtime,
+      source: r.source,
+      agentDefault: brainLabel(agentBrain(bot) ?? { runtime: "claude" }, instance.config.model),
+      canSwitch: user.admin,
+      ...(user.admin ? { modelGroups: modelGroups().filter((g) => allowed.includes(g.runtime)) } : {}),
+    };
+  };
+
+  dash.get("/ui/brain", (c) => {
+    const user = resolveUser(c);
+    if (!user) return c.json({ error: "Unauthorized" }, 401);
+    const bot = c.req.query("bot") ?? "";
+    if (!userCanAccessAgent(user, bot)) return c.json({ error: `No access to ${bot}` }, 403);
+    const instance = instances.find((i) => i.config.name === bot);
+    if (!instance) return c.json({ error: `Unknown bot: ${bot}` }, 404);
+    return c.json(brainState(user, instance));
+  });
+
+  dash.post("/ui/brain", async (c) => {
+    const user = resolveUser(c);
+    if (!user) return c.json({ error: "Unauthorized" }, 401);
+    if (!user.admin) return c.json({ error: "Forbidden" }, 403);
+    const body = await c.req.json<{ bot?: string; value?: string | null }>().catch(() => ({}) as { bot?: string; value?: string | null });
+    const bot = body.bot ?? "";
+    if (!userCanAccessAgent(user, bot)) return c.json({ error: `No access to ${bot}` }, 403);
+    const instance = instances.find((i) => i.config.name === bot);
+    if (!instance) return c.json({ error: `Unknown bot: ${bot}` }, 404);
+    const key = chatKey(bot, user.userId, appChatId(user));
+    let picked: Brain | null = null;
+    if (body.value != null && body.value !== "" && body.value !== "default") {
+      const v = validatePick(bot, body.value, true);
+      if ("error" in v) return c.json({ error: v.error }, v.status);
+      picked = withModel(v.brain);
+    }
+    const before = chatBrain(key);
+    setChatBrain(key, picked);
+    const state = brainState(user, instance);
+    console.log(`[runtimes] chat ${key} brain → ${state.value} (${state.source}) by ${user.userId} via chip`);
+    if (!before || !picked || brainValue(before) !== brainValue(picked)) {
+      const text = switchConfirmation(state.label, picked?.runtime ?? null, undefined, effortNote(picked ?? withModel(resolveBrain(bot, key).brain), picksOf(bot, user.userId).effort, instance.config.model));
+      broadcast({ type: "message", bot, direction: "out", contentType: "text", text, timestamp: new Date().toISOString(), chatId: appChatId(user), userId: user.userId, senderName: user.name, source: "ui-send" });
+    }
+    return c.json(state);
+  });
+
+  // Every switch — the chip, or "use Codex now" said in any surface — refreshes the chip on every device.
+  onChatBrainChange((bot, userId) => {
+    if (userId) broadcastEvent({ type: "brain-update", botName: bot, userId });
+  });
+
   // --- Settings ---
   //
   // Admin-only. Non-admin users shouldn't be reshaping bot models/voices;
@@ -903,22 +1168,26 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     if (!user.admin) return c.json({ error: "Forbidden" }, 403);
 
     const allowed = new Set(user.agents);
-    const bots: Array<{ name: string; model: string; voice: string; ttsProvider: string }> = [];
+    const bots: Array<{ name: string; model: string; voice: string; ttsProvider: string; runtimes: string[] }> = [];
     for (const i of instances) {
       if (!allowed.has(i.config.name)) continue;
       const cfg = i.config;
       const effectiveVoice = effectiveVoiceFor(cfg);
       bots.push({
         name: cfg.name,
-        model: cfg.model,
+        model: agentSelection(cfg.name, cfg.model),
         voice: effectiveVoice,
         ttsProvider: cfg.ttsProvider,
+        runtimes: runtimesFor(cfg.name),
       });
     }
+    const groups = modelGroups();
 
     return c.json({
       bots,
-      availableModels: AVAILABLE_MODELS,
+      // Flat Claude list for older clients; the grouped lists refresh from each runtime (runtimes/catalog.ts).
+      availableModels: groups.find((g) => g.runtime === "claude")!.models.map((m) => m.value),
+      modelGroups: groups,
       voiceGroups: VOICE_GROUPS,
     });
   });
@@ -938,10 +1207,22 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     if (!instance) return c.json({ error: `Unknown bot: ${bot}` }, 404);
 
     if (model) {
-      const nextModel = normalizeClaudeModel(model);
-      if (!isAvailableClaudeModel(nextModel)) return c.json({ error: `Invalid model: ${model}` }, 400);
-      instance.config.model = nextModel;
-      saveBotSetting(bot, "model", nextModel);
+      // One select carries every brain: a Claude id sets the Claude model (and
+      // clears a non-Claude default); "codex:…"/"gemini:…" sets the brain and
+      // keeps the Claude model as the fallback a down runtime hands over to.
+      const v = validatePick(bot, model, false);
+      if ("error" in v) return c.json({ error: v.error }, v.status);
+      if (v.brain.runtime === "claude") {
+        const nextModel = normalizeClaudeModel(v.brain.model ?? instance.config.model);
+        if (!isSelectableClaudeModel(nextModel)) return c.json({ error: `Invalid model: ${model}` }, 400);
+        instance.config.model = nextModel;
+        saveBotSetting(bot, "model", nextModel);
+        setAgentBrain(bot, null);
+        saveBotSetting(bot, "brain", "");
+      } else {
+        setAgentBrain(bot, model);
+        saveBotSetting(bot, "brain", model);
+      }
     }
     if (voice) {
       if (!ALL_VOICE_NAMES.has(voice)) return c.json({ error: `Invalid voice: ${voice}` }, 400);
@@ -984,11 +1265,11 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     }
 
     const effectiveVoiceOut = effectiveVoiceFor(instance.config);
-    console.log(`[settings] ${bot} updated — model: ${instance.config.model}, provider: ${instance.config.ttsProvider}, voice: ${effectiveVoiceOut}`);
+    console.log(`[settings] ${bot} updated — model: ${agentSelection(bot, instance.config.model)}, provider: ${instance.config.ttsProvider}, voice: ${effectiveVoiceOut}`);
     return c.json({
       ok: true,
       name: bot,
-      model: instance.config.model,
+      model: agentSelection(bot, instance.config.model),
       ttsProvider: instance.config.ttsProvider,
       voice: effectiveVoiceOut,
     });
@@ -1029,7 +1310,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
 
   // --- Mission Control structured (L2/L3 read + the owner's Notes write-back) ---
   //
-  // H-040 Round 2 Task C1 (Path B sliced). Lives ALONGSIDE the legacy
+  // Lives ALONGSIDE the legacy
   // /ui/mc whole-file API above — this is the structured surface the new
   // PWA mission-control screens consume. Admin-only for tonight; non-admin
   // users continue to use the per-user whole-file API. C2 will add
@@ -1120,7 +1401,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
 
   // --- PWA Clipboard (per-user, source: app) ---
   //
-  // H-040 Round 2 D2. Mirrors the legacy `/ui/clips*`
+  // Mirrors the legacy `/ui/clips*`
   // surface but uses `resolveUser(c)` directly per the owner's auth-fix
   // lesson — every NEW endpoint under `/app/*` MUST resolve the user
   // explicitly (the `/ui/*` middleware that populates `c.get("user")`
@@ -1166,8 +1447,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
   //     (non-admin users get an empty `costs` field).
   //   - gateway uptime + version.
   //
-  // No mutations. The CRUD modal for costs is flagged for Brief 4 +
-  // C2 follow-ups; this is the at-a-glance card per Avi §7.
+  // No mutations. This is the at-a-glance card.
   dash.get("/app/status", (c) => {
     const user = resolveUser(c);
     if (!user) return c.json({ error: "Unauthorized" }, 401);
@@ -1225,9 +1505,10 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
   dash.get("/app/bills", (c) => {
     const user = resolveUser(c);
     if (!user) return c.json({ error: "Unauthorized" }, 401);
-    const file = readBills(user.userId);
+    const file = billsToChange(user.userId);
     c.header("Cache-Control", "no-store");
-    return c.json({ bills: file.bills, settings: file.settings });
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: user.timezone });
+    return c.json({ bills: file.bills.map((b) => ({ ...b, due: shownDue(b, today), paid: paidNow(b, today) })), settings: file.settings });
   });
 
   dash.post("/app/bills", async (c) => {
@@ -1304,7 +1585,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     const user = resolveUser(c);
     if (!user) return c.json({ error: "Unauthorized" }, 401);
     if (!user.admin) return c.json({ error: "Forbidden" }, 403);
-    return c.json({ entries: getCostEntries() });
+    return c.json({ entries: getCostEntries(), from_copy: costsFromCopy() });
   });
 
   dash.post("/ui/costs", async (c) => {
@@ -1361,6 +1642,8 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
 
     if (bot && bot !== "all") {
       if (!userCanAccessAgent(user, bot)) return c.json([]);
+      // Not an empty conversation: an app would take what it still shows of it for deleted.
+      if (!threadsReadable([bot], user.userId)) return c.json({ error: "That conversation cannot be read just now. Try again in a moment." }, 503);
       return c.json(getMessagesForUser(bot, user.userId, limit));
     }
     // "all" view — merge across this user's allowed agents.
@@ -1426,24 +1709,13 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
       // Step 3d: optional target category; absent → "general" (pre-3d behavior).
       const categoryRaw = formData.get("category");
       const category = typeof categoryRaw === "string" && categoryRaw.trim() ? categoryRaw : undefined;
-      const name = await saveFile(user.userId, file.name, await file.arrayBuffer(), category);
-      const fullPath = getFilePath(user.userId, name);
-      if (!fullPath) return c.json({ error: "Saved file could not be resolved" }, 500);
       const botNameRaw = formData.get("bot");
       const botName = typeof botNameRaw === "string" ? botNameRaw : "";
       const textRaw = formData.get("text");
       const text = typeof textRaw === "string" ? textRaw.trim() : "";
-      const mediaType = typeFromUpload(file.type, file.name);
-      const record = await registerMedia({
-        userId: user.userId,
-        bot: botName || undefined,
-        source: "ui-upload",
-        type: mediaType,
-        filePath: fullPath,
-        originalName: file.name,
-        mime: file.type || undefined,
-      });
-      const media = mediaRef(record);
+      const saved = await saveUserAttachment({ userId: user.userId, botName, fileName: file.name, data: await file.arrayBuffer(), mime: file.type, category });
+      if (!saved) return c.json({ error: "Saved file could not be resolved" }, 500);
+      const { name, media } = saved;
 
       // Legacy Files tab upload: no bot means "save only", same behavior as before.
       if (!botName) {
@@ -1458,12 +1730,12 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
 
       const chatId = appChatId(user);
       const now = new Date().toISOString();
-      const displayText = text || (mediaType === "image" ? "[image]" : `[${file.name}]`);
+      const displayText = text || (media.type === "image" ? "[image]" : `[${file.name}]`);
       const inEvent: MessageEvent = {
         type: "message",
         bot: botName,
         direction: "in",
-        contentType: mediaType === "image" ? "photo" : "document",
+        contentType: media.type === "image" ? "photo" : "document",
         text: displayText,
         timestamp: now,
         chatId,
@@ -1474,12 +1746,13 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
       };
       broadcast(inEvent);
 
-      const agentMessage = mediaType === "image"
-        ? `[The user uploaded an image: "${file.name}" (${media.mime}). Read and analyze the image at ${record.path} then respond.]\n\n${text || ""}`.trim()
-        : `[The user uploaded a document: "${file.name}" (${media.mime}). Read the file at ${record.path} then respond.]\n\n${text || ""}`.trim();
+      const agentMessage = media.type === "image"
+        ? `[The user uploaded an image: "${file.name}" (${media.mime}). Read and analyze the image at ${media.path} then respond.]\n\n${text || ""}`.trim()
+        : `[The user uploaded a document: "${file.name}" (${media.mime}). Read the file at ${media.path} then respond.]\n\n${text || ""}`.trim();
 
       const turn = trackTurn({ bot: botName, userId: user.userId, chatId, surface: "ui-send", inputWasVoice: false, messageId: inEvent.meta?.messageId ?? null, prompt: agentMessage, said: displayText, startedAt: now });
-      invokeAgent({
+      heldTurn(user, botName, undefined, (held) => invokeAgent({
+        ...held,
         chatId,
         botName,
         message: tagDashboardMessageForBot(agentMessage, botName, user),
@@ -1488,8 +1761,8 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
         model: instance.config.model,
         onStreamEvent: (e) => broadcastEvent(scopedStreamEvent(e, user)),
         thread: { userId: user.userId, excludeMessageId: inEvent.meta?.messageId ?? null },
-      }).then((result) => {
-        const shown = takeSentinelFiles(result.response, { userId: user.userId, admin: user.admin, bot: botName });
+      })).then((result) => {
+        const shown = takeSentinelFiles(result.response, { userId: user.userId, admin: user.admin, bot: botName, may: result.may });
         if (shown) broadcast({ type: "message", bot: botName, direction: "out", contentType: "text", text: shown, timestamp: new Date().toISOString(), chatId, userId: user.userId, senderName: user.name, source: "ui-send" });
         turn.done();
         if (user.telegramChatId && shown) {
@@ -1553,9 +1826,249 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     return result.ok ? c.json(result) : c.json({ error: result.error }, 400);
   });
 
+  type VoiceSendResult = { status: 200 | 400 | 409 | 422 | 507; body: Record<string, unknown> };
+  /** Voice notes being worked on right now, by user, agent and message: a repeat of the same upload joins it. */
+  const voiceInFlight = new Map<string, Promise<VoiceSendResult>>();
+  const voiceKey = (userId: string, botName: string, inEvent: MessageEvent | null, clientMessageId?: string) => {
+    const id = clientMessageId ?? inEvent?.meta?.clientMessageId ?? inEvent?.meta?.messageId;
+    return id ? `${userId}:${botName}:${id}` : null;
+  };
+  /** One piece of voice-note work under its key; a second caller with the same key gets the first one's outcome. */
+  function oncePerNote(key: string | null, work: () => Promise<VoiceSendResult>): Promise<VoiceSendResult> {
+    const running = key ? voiceInFlight.get(key) : undefined;
+    if (running) return running;
+    const started = work();
+    if (key) {
+      voiceInFlight.set(key, started);
+      const done = () => void voiceInFlight.delete(key);
+      started.then(done, done);
+    }
+    return started;
+  }
+
+  /** Is this note stored? A store that cannot be looked at now does not undo an answer that says so. */
+  function noteTaken(botName: string, userId: string, id: string, result: VoiceSendResult): boolean {
+    try {
+      return !!findMessageByClientId(botName, userId, id);
+    } catch {
+      return result.status === 200;
+    }
+  }
+
+  /** The words of a saved note, tried again after a pause when the transcriber fails (it is usually back in seconds). */
+  async function wordsOf(audio: Buffer, durationSec: number, mime?: string): Promise<string> {
+    // Each transcription call has its own 90 s deadline and honours an abort (voice-note-audio.ts); this
+    // bounds the whole note, retries included, because the note holds its place in line meanwhile.
+    let giveUp!: ReturnType<typeof setTimeout>;
+    const tooLong = new Promise<never>((_, reject) => (giveUp = setTimeout(() => reject(new Error("transcription took too long")), Number(process.env.VOICE_NOTE_WORDS_MAX_MS ?? 240_000))));
+    try {
+      return await Promise.race([wordsWithRetries(audio, durationSec, mime), tooLong]);
+    } finally {
+      clearTimeout(giveUp);
+    }
+  }
+  async function wordsWithRetries(audio: Buffer, durationSec: number, mime?: string): Promise<string> {
+    const waits = (process.env.VOICE_NOTE_RETRY_MS ?? "0,3000,10000").split(",").map(Number).filter((n) => Number.isFinite(n) && n >= 0);
+    let last: unknown = new Error("no transcription attempt was made");
+    for (const wait of waits.length ? waits : [0]) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      try {
+        return await transcribeVoiceNote(audio, durationSec, undefined, mime);
+      } catch (err) {
+        last = err;
+        console.warn(`[dashboard] voice note transcription attempt failed: ${(err as Error).message}`);
+      }
+    }
+    throw last;
+  }
+
+  /**
+   * A saved voice note (already in the thread, marked transcribing) through to its answer: its words, with
+   * retries; then the agent's turn, which took its place in line the moment this started. If the words
+   * never come, the note is marked as not transcribed and the agent says so in the thread, so nobody is
+   * left looking at a note that will never be answered. Used for a fresh upload, for a repeat of one whose
+   * work was cut short, and at start-up for notes a stop interrupted.
+   *
+   * `early` = the words of a note that was sent up while it was recorded (voice-live.ts). If they fail, the
+   * saved audio is transcribed as any note is.
+   */
+  async function finishVoiceNote(user: UserConfig, instance: BotInstance, inEvent: MessageEvent, audioBuffer: Buffer, early?: Promise<string>): Promise<VoiceSendResult> {
+    const botName = instance.config.name;
+    const chatId = appChatId(user);
+    const media = inEvent.media!;
+    const say = (text: string, replyTo?: MessageEvent) =>
+      broadcast({ type: "message", bot: botName, direction: "out", contentType: "text", text, timestamp: new Date().toISOString(), chatId, userId: user.userId, senderName: user.name, source: "app", ...(replyTo?.meta?.messageId ? { meta: { replyTo: { messageId: replyTo.meta.messageId, ...(replyTo.meta.clientMessageId ? { clientMessageId: replyTo.meta.clientMessageId } : {}) } } } : {}) });
+    /** The note as stored right now (its words may have landed since this started). */
+    const storedNow = () => getMessagesForUser(botName, user.userId, LIVE_THREAD_CAP).find((m) => m.meta?.messageId === inEvent.meta?.messageId) ?? inEvent;
+
+    let wordsFailed = false;
+    const fromAudio = () => wordsOf(audioBuffer, inEvent.meta?.voiceDuration ?? 1, media.mime);
+    const words = early
+      ? early.catch((err) => {
+          console.warn(`[dashboard] the words heard while recording were not usable, transcribing the saved note: ${(err as Error).message}`);
+          return fromAudio();
+        })
+      : fromAudio();
+    const heard = words.then((transcript) => {
+      const record = setMediaTranscript(user.userId, media.id, transcript);
+      const event: MessageEvent = { ...inEvent, text: transcript || "[voice note]", media: record ? mediaRef(record) : { ...media, transcript }, meta: { ...inEvent.meta, transcribing: false, transcriptFailed: false } };
+      broadcastUpdate(event);
+      return { transcript, event };
+    });
+    // A note he stopped is never answered: not now, not by a repeat of the upload, not after a restart.
+    if (!inEvent.meta?.turnCancelled) {
+      runAppTurn({
+        instance, gatewayConfig, user, chatId, inEvent,
+        surface: "app-reply", inputWasVoice: true, source: "app",
+        ready: heard.then(({ transcript, event }) => {
+          if (!transcript) return null;
+          const voicePrompt = tagDashboardMessageForBot(transcript, botName, user);
+          return { inEvent: event, journalPrompt: voicePrompt, message: voicePrompt, said: transcript };
+        }),
+      }).catch((err) => {
+        if (wordsFailed) return;
+        if (isManualTurnCancel(err)) {
+          // Stop (or a cancel while it waited in line). Written on the stored note, so that a restart
+          // before its words are in finishes the words and starts nothing.
+          try {
+            const now = storedNow();
+            broadcastUpdate({ ...now, meta: { ...now.meta, turnCancelled: true } });
+          } catch (e) {
+            console.error("[dashboard] could not record a stopped voice note:", e);
+          }
+          return;
+        }
+        console.error(`[dashboard] Voice send error for ${botName}:`, err);
+        say("Error processing voice note. Try again.");
+      });
+    } else {
+      heard.catch(() => {}); // heard again below
+    }
+
+    try {
+      const { transcript, event } = await heard;
+      if (!transcript) {
+        // Not a failure (a silent note sent by accident should not sit on the phone asking for a retry),
+        // but never silence either: the thread says nothing was heard.
+        if (!storedNow().meta?.turnCancelled) say("I didn't hear anything in that voice note.", inEvent);
+        return { status: 200, body: { ok: true, media: event.media, transcript, warning: "No transcript detected" } };
+      }
+      return { status: 200, body: { ok: true, media: event.media, transcript, durationSec: event.meta?.voiceDuration } };
+    } catch (err) {
+      wordsFailed = true;
+      console.error("[dashboard] voice note could not be transcribed:", err);
+      const now = storedNow();
+      broadcastUpdate({ ...now, text: "[voice note]", meta: { ...now.meta, transcribing: false, transcriptFailed: true } });
+      if (!now.meta?.turnCancelled) say("I couldn't transcribe that voice note. The recording is saved here in the thread. Please send it again, or type it.");
+      return { status: 400, body: { error: "Couldn't transcribe the voice note. Try again." } };
+    }
+  }
+
+  /**
+   * One voice note from the app. The note is saved and shown in the thread as soon as its audio is in the
+   * stored format; finishVoiceNote takes it from there. Safe to repeat: the same clientMessageId is the
+   * same note, stored once, and a note whose work was cut short is picked up from its saved audio.
+   *
+   * The audio is either the upload itself, or (`live`) a recording that arrived while it was being recorded
+   * and has now been sent: most of its words are in already.
+   */
+  async function takeInVoiceNote(o: { user: UserConfig; instance: BotInstance; clientDuration?: number; clientMessageId?: string; about?: SourceRef | null } & ({ raw: Buffer; mime: string } | { live: LiveNote })): Promise<VoiceSendResult> {
+    const { user, instance } = o;
+    const botName = instance.config.name;
+    const chatId = appChatId(user);
+    try {
+      const existing = o.clientMessageId ? findMessageByClientId(botName, user.userId, o.clientMessageId) : null;
+      if (existing) {
+        // The id belongs to something that is not this user's voice note: never answer for it.
+        if (existing.direction !== "in" || existing.contentType !== "voice" || !existing.media) return { status: 409, body: { error: "That message id was already used for a different message." } };
+        if (existing.meta?.transcribing || existing.meta?.transcriptFailed) return finishVoiceNote(user, instance, { ...existing, meta: { ...existing.meta, transcribing: true } }, await readFile(existing.media.path));
+        deliverMessageEvent(existing); // the app may have missed it the first time
+        return { status: 200, body: { ok: true, duplicate: true, media: existing.media, transcript: existing.media.transcript ?? "", durationSec: existing.meta?.voiceDuration } };
+      }
+
+      const audio = "live" in o ? finishLiveNote(o.live) : { stored: toStoredVoice(o.raw, o.mime), words: undefined };
+      const stored = await audio.stored;
+      // The length the audio itself reports; the app's figure only when the audio reports none, and bounded.
+      const claimed = Number.isFinite(o.clientDuration) ? Math.min(Number(o.clientDuration), 4 * 3600) : 0;
+      const durationSec = Math.max(1, Math.round(stored.durationSec || claimed || 1));
+      const media = await saveVoiceNote({ userId: user.userId, botName, audioBuffer: stored.audioBuffer, durationSec, filename: `pwa-voice-${Date.now()}.${stored.ext}`, mime: stored.mime });
+      const now = new Date().toISOString();
+      // Only a real Telegram chat may become the forwarding target.
+      if (user.telegramChatId != null) instance.lastChatId = chatId;
+      instance.lastMessageTime = now;
+      const inEvent: MessageEvent = {
+        type: "message",
+        bot: botName,
+        direction: "in",
+        contentType: "voice",
+        text: "",
+        timestamp: now,
+        chatId,
+        userId: user.userId,
+        senderName: user.name,
+        source: "app",
+        // The app's own id comes back so it can match this to the note it is showing (P4).
+        meta: { voiceDuration: durationSec, transcribing: true, ...(o.about ? { about: o.about } : {}), ...(o.clientMessageId ? { clientMessageId: o.clientMessageId } : {}) },
+        media,
+      };
+      broadcast(inEvent);
+      return await finishVoiceNote(user, instance, inEvent, stored.audioBuffer, audio.words);
+    } catch (err: any) {
+      if (isDiskFullError(err)) {
+        await notifyDegraded("voice-save-enospc", `/ui/voice-send couldn't write`);
+        return { status: 507, body: { error: "Disk full; couldn't save voice note. Resend after cleanup." } };
+      }
+      if (err instanceof VoiceTranscodeError) return { status: 422, body: { error: err.message } };
+      if (err instanceof StoreUnreadable) throw err;
+      console.error("[dashboard] /ui/voice-send error:", err);
+      return { status: 400, body: { error: "Voice send failed. Try again." } };
+    }
+  }
+
+  /**
+   * Notes that were saved but never transcribed because the gateway stopped mid-way (a restart is how a new
+   * version ships, and an older app deletes its own copy as soon as the note shows in the
+   * thread). Each is picked up from its saved audio. One older than a day is marked as not transcribed
+   * without a late answer nobody expects.
+   */
+  function recoverVoiceNotes(): void {
+    for (const user of loadUsers()) {
+      for (const instance of instances) {
+        const botName = instance.config.name;
+        if (!userCanAccessAgent(user, botName)) continue;
+        for (const note of unfinishedVoiceNotes(botName, user.userId)) {
+          if (Date.now() - Date.parse(note.timestamp) > 24 * 3600_000) {
+            broadcastUpdate({ ...note, text: note.text || "[voice note]", meta: { ...note.meta, transcribing: false, transcriptFailed: true } });
+            continue;
+          }
+          console.log(`[dashboard] picking up an unfinished voice note for ${user.userId}/${botName}`);
+          oncePerNote(voiceKey(user.userId, botName, note), async () => {
+            try {
+              return await finishVoiceNote(user, instance, note, await readFile(note.media!.path));
+            } catch (err) {
+              console.error("[dashboard] could not pick up a voice note:", err);
+              broadcastUpdate({ ...note, text: "[voice note]", meta: { ...note.meta, transcribing: false, transcriptFailed: true } });
+              return { status: 400 as const, body: { error: "Voice note recovery failed." } };
+            }
+          }).catch((err) => console.error("[dashboard] voice note recovery could not record its outcome (the note stays for the next start):", err));
+        }
+      }
+    }
+  }
+  // After the sockets are up, so an open app sees the note move on.
+  setTimeout(() => {
+    try {
+      recoverVoiceNotes();
+    } catch (err) {
+      console.error("[dashboard] voice note recovery did not run:", err);
+    }
+  }, Number(process.env.VOICE_NOTE_RECOVER_AFTER_MS ?? 3000)).unref?.();
+
   dash.post("/ui/voice-send", async (c) => {
     const user = c.get("user") as UserConfig | undefined;
     if (!user) return c.json({ error: "Unauthorized" }, 401);
+    // Refused by its declared size before any of it is read into memory (the form adds a little to the audio).
+    if (Number(c.req.header("content-length") ?? 0) > DASHBOARD_VOICE_MAX_BYTES + 64 * 1024) return c.json({ error: "Voice note too large" }, 413);
 
     const formData = await c.req.formData();
     const file = formData.get("audio") || formData.get("file");
@@ -1576,109 +2089,107 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
       return c.json({ error: "Unsupported audio type" }, 400);
     }
 
-    try {
-      const now = new Date().toISOString();
-      const clientDurationRaw = formData.get("durationSec");
-      const clientDuration = typeof clientDurationRaw === "string" ? Number(clientDurationRaw) : undefined;
-      const clientMessageIdRaw = formData.get("clientMessageId");
-      const clientMessageId = typeof clientMessageIdRaw === "string" && clientMessageIdRaw.trim()
-        ? clientMessageIdRaw.trim().slice(0, 120)
-        : undefined;
-      const { audioBuffer, durationSec: probedDuration, mime: audioMime, ext } = await transcodeBrowserVoiceToOgg(raw, originalMime);
-      const durationSec = Math.max(1, Math.round(probedDuration || (Number.isFinite(clientDuration) ? Number(clientDuration) : 0) || 1));
-      const filename = `pwa-voice-${Date.now()}.${ext}`;
-      const filePath = await saveTelegramMediaFile(user.userId, filename, audioBuffer);
-      const transcription = await transcribeAudio(audioBuffer, audioMime);
-      const transcript = transcription.text.trim();
-      const record = await registerMedia({
-        userId: user.userId,
-        bot: botName,
-        source: "ui-upload",
-        type: "voice",
-        filePath,
-        originalName: filename,
-        mime: audioMime,
-        durationSec,
-        transcript,
-      });
-      const media = mediaRef(record);
-      const chatId = appChatId(user);
-      // Only a real Telegram chat may become the forwarding target.
-      if (user.telegramChatId != null) instance.lastChatId = chatId;
-      instance.lastMessageTime = now;
+    if (!sentAs(user, formData.get("as"))) return c.json(WRONG_USER, 412);
+    const clientDurationRaw = formData.get("durationSec");
+    const clientMessageId = cleanClientMessageId(formData.get("clientMessageId"));
+    // The whole recording is here: what was held from while it was recorded is not needed (and is wiped).
+    if (clientMessageId) deleteLiveNote(user.userId, clientMessageId);
+    const result = await oncePerNote(voiceKey(user.userId, botName, null, clientMessageId), () =>
+      takeInVoiceNote({ user, instance, raw, mime: originalMime, clientDuration: typeof clientDurationRaw === "string" ? Number(clientDurationRaw) : undefined, clientMessageId, about: cleanSource(formData.get("source")) }),
+    );
+    return c.json(result.body, result.status);
+  });
 
-      const inEvent: MessageEvent = {
-        type: "message",
-        bot: botName,
-        direction: "in",
-        contentType: "voice",
-        text: transcript || "[voice note]",
-        timestamp: now,
-        chatId,
-        userId: user.userId,
-        senderName: user.name,
-        source: "app",
-        // Echo the client's optimistic id so the dashboard reconciles its
-        // pending local voice bubble with this canonical media (P4).
-        meta: clientMessageId ? { voiceDuration: durationSec, clientMessageId } : { voiceDuration: durationSec },
-        media,
-      };
-      broadcast(inEvent);
-
-      if (!transcript) {
-        return c.json({ ok: true, media, transcript, warning: "No transcript detected" });
+  /*
+   * A voice note sent up WHILE it is recorded (voice-live.ts). Until Send, what arrives here is held in
+   * memory only and belongs to nobody but the recorder: nothing is stored, shown, journaled or logged,
+   * and no turn starts. Three calls:
+   *   POST /ui/voice-live          more audio, at a byte offset of the recording
+   *   POST /ui/voice-live/commit   Send: the last bytes, then the note goes the way an uploaded one does
+   *   POST /ui/voice-live/discard  Delete: wiped at once
+   * A gateway from before this has none of them (404) and the app sends the whole recording as before.
+   */
+  function liveNoteRequest(c: Context): { user: UserConfig; instance: BotInstance; id: string; offset: number } | Response {
+    const user = c.get("user") as UserConfig | undefined;
+    if (!user) return c.json({ error: "Unauthorized" }, 401);
+    if (!voiceLiveEnabled()) return c.json({ error: "Not available" }, 404);
+    const botName = c.req.query("bot") ?? "";
+    if (!userCanAccessAgent(user, botName)) return c.json({ error: `No access to ${botName}` }, 403);
+    const instance = instances.find((i) => i.config.name === botName);
+    if (!instance) return c.json({ error: `Unknown bot: ${botName}` }, 404);
+    const id = cleanClientMessageId(c.req.query("id"));
+    const offset = Number(c.req.query("offset"));
+    if (!id || !Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "Bad request" }, 400);
+    if (!sentAs(user, c.req.query("as"))) return c.json(WRONG_USER, 412);
+    const mime = liveNoteMime(c);
+    if (mime !== "application/octet-stream" && !mime.startsWith("audio/")) return c.json({ error: "Unsupported audio type" }, 400);
+    return { user, instance, id, offset };
+  }
+  const liveNoteMime = (c: Context) => (c.req.header("content-type") || "application/octet-stream").split(";")[0].trim().toLowerCase();
+  /**
+   * The request's body, read only as far as a voice note may be long: what the request SAYS its length is
+   * proves nothing (and may be missing), so the count is kept while reading. Null = too large.
+   */
+  async function liveNoteBody(c: Context): Promise<Buffer | null> {
+    if (Number(c.req.header("content-length") ?? 0) > DASHBOARD_VOICE_MAX_BYTES) return null;
+    const reader = c.req.raw.body?.getReader();
+    const parts: Buffer[] = [];
+    let size = 0;
+    for (let next = await reader?.read(); next && !next.done; next = await reader!.read()) {
+      size += next.value.length;
+      if (size > DASHBOARD_VOICE_MAX_BYTES) {
+        await reader!.cancel().catch(() => {});
+        return null;
       }
-
-      const voicePrompt = tagDashboardMessageForBot(transcript, botName, user);
-      const turn = trackTurn({ bot: botName, userId: user.userId, chatId, surface: "app-reply", inputWasVoice: true, messageId: inEvent.meta?.messageId ?? null, prompt: voicePrompt, said: transcript, startedAt: now });
-      runDashboardTurn(user.userId, botName, (abortSignal) => invokeAgent({
-        chatId,
-        botName,
-        message: voicePrompt,
-        sessionMap: instance.sessionMap,
-        config: gatewayConfig,
-        model: instance.config.model,
-        abortSignal,
-        onStreamEvent: (e) => broadcastEvent(scopedStreamEvent(e, user)),
-        thread: { userId: user.userId, excludeMessageId: inEvent.meta?.messageId ?? null },
-      })).then((result) => broadcastDashboardAgentReply({
-        instance,
-        botName,
-        response: result.response,
-        inputWasVoice: true,
-        user,
-        chatId,
-        source: "app",
-      })).then(() => turn.done()).catch((err) => {
-        turn.done();
-        if (isManualTurnCancel(err)) return;
-        console.error(`[dashboard] Voice send error for ${botName}:`, err);
-        broadcast({
-          type: "message",
-          bot: botName,
-          direction: "out",
-          contentType: "text",
-          text: "Error processing voice note. Try again.",
-          timestamp: new Date().toISOString(),
-          chatId,
-          userId: user.userId,
-          senderName: user.name,
-          source: "app",
-        });
-      });
-
-      return c.json({ ok: true, media, transcript, durationSec });
-    } catch (err: any) {
-      if (isDiskFullError(err)) {
-        await notifyDegraded("voice-save-enospc", `/ui/voice-send couldn't write`);
-        return c.json({ error: "Disk full; couldn't save voice note. Resend after cleanup." }, 507);
-      }
-      if (err instanceof VoiceTranscodeError) {
-        return c.json({ error: err.message }, 422);
-      }
-      console.error("[dashboard] /ui/voice-send error:", err);
-      return c.json({ error: "Voice send failed. Try again." }, 400);
+      parts.push(Buffer.from(next.value));
     }
+    return Buffer.concat(parts);
+  }
+  const TOO_LARGE = { error: "Voice note too large" };
+  const LIVE_STATUS = { ok: 200, mismatch: 409, gone: 410, "too-large": 413 } as const;
+
+  dash.post("/ui/voice-live", async (c) => {
+    const r = liveNoteRequest(c);
+    if (r instanceof Response) return r;
+    const bytes = await liveNoteBody(c);
+    if (!bytes) return c.json(TOO_LARGE, 413);
+    const result = appendLiveNote({ userId: r.user.userId, bot: r.instance.config.name, id: r.id, mime: liveNoteMime(c), offset: r.offset, bytes, recordedMs: Number(c.req.query("ms")), maxBytes: DASHBOARD_VOICE_MAX_BYTES });
+    return c.json({ ok: result.status === "ok", have: result.have }, LIVE_STATUS[result.status]);
+  });
+
+  dash.post("/ui/voice-live/commit", async (c) => {
+    const r = liveNoteRequest(c);
+    if (r instanceof Response) return r;
+    const { user, instance, id } = r;
+    const botName = instance.config.name;
+    const key = voiceKey(user.userId, botName, null, id);
+    const bytes = await liveNoteBody(c);
+    if (!bytes) return c.json(TOO_LARGE, 413);
+    // Nothing below waits until the note is handed over, so Send and an upload of the whole recording
+    // (the app's fallback) can never both take it in. Already stored, or being taken in right now: this
+    // request gets that note's answer. A refusal here is this request's alone: nothing was sent.
+    let live: LiveNote | null = null;
+    if (!findMessageByClientId(botName, user.userId, id) && !(key && voiceInFlight.has(key))) {
+      const appended = appendLiveNote({ userId: user.userId, bot: botName, id, mime: liveNoteMime(c), offset: r.offset, bytes, maxBytes: DASHBOARD_VOICE_MAX_BYTES, last: true });
+      if (appended.status !== "ok") return c.json({ ok: false, have: appended.have }, LIVE_STATUS[appended.status]);
+      // Sent only if every byte the app recorded is here. If not, nothing is: the app sends the whole recording.
+      live = takeLiveNote(user.userId, botName, id, Number(c.req.query("total")));
+      if (!live) return c.json({ ok: false, have: appended.have }, 409);
+    }
+    const result = await oncePerNote(key, () => takeInVoiceNote({ user, instance, clientDuration: Number(c.req.query("durationSec")), clientMessageId: id, about: cleanSource(c.req.query("source")), ...(live ? { live } : { raw: Buffer.alloc(0), mime: "" }) }));
+    // `taken` = the note is stored. Only then is a failure final for the app (its words could not be had);
+    // without it nothing was sent, whatever the status, and the app uploads the whole recording.
+    return c.json({ ...result.body, taken: noteTaken(botName, user.userId, id, result) }, result.status);
+  });
+
+  dash.post("/ui/voice-live/discard", async (c) => {
+    const user = c.get("user") as UserConfig | undefined;
+    if (!user) return c.json({ error: "Unauthorized" }, 401);
+    const id = cleanClientMessageId(c.req.query("id"));
+    if (!id) return c.json({ error: "Bad request" }, 400);
+    if (!sentAs(user, c.req.query("as"))) return c.json(WRONG_USER, 412);
+    deleteLiveNote(user.userId, id);
+    return c.json({ ok: true });
   });
 
   function extractLinks(text: string): string[] {
@@ -1746,13 +2257,8 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     if (!record) return c.json({ error: "Not found" }, 404);
     const thumbPath = mediaThumbPath(record);
     if (!thumbPath) return c.json({ error: "Thumb not found" }, 404);
-    const data = readFileSync(thumbPath);
-    return new Response(data, {
-      headers: {
-        "Content-Type": "image/jpeg",
-        "Cache-Control": "private, max-age=86400",
-      },
-    });
+    const own = mine(c, tagOfFile(statSync(thumbPath)));
+    return own.have ?? new Response(readFileSync(thumbPath), { headers: { "Content-Type": "image/jpeg", ...own.headers } });
   });
 
   // Share / Save in the PWA: the note as AAC .m4a, so iPhone recipients can
@@ -1760,7 +2266,8 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
   dash.get("/ui/media/:id/m4a", async (c) => {
     const user = c.get("user") as UserConfig | undefined;
     if (!user) return c.json({ error: "Unauthorized" }, 401);
-    return voiceShareResponse(user.userId, c.req.param("id"));
+    const id = c.req.param("id"), own = mine(c, tagOf("m4a", id)); // a voice note is never recorded over
+    return own.have && resolveMedia(user.userId, id) ? own.have : voiceShareResponse(user.userId, id, own.headers);
   });
 
   dash.get("/ui/media/:id", (c) => {
@@ -1768,66 +2275,22 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     if (!user) return c.json({ error: "Unauthorized" }, 401);
     const record = resolveMedia(user.userId, c.req.param("id"));
     if (!record) return c.json({ error: "Not found" }, 404);
-    if (!existsSync(record.path)) return c.json({ error: "Not found" }, 404);
-    const data = (() => {
-      try {
-        return readFileSync(record.path);
-      } catch {
-        return null;
-      }
-    })();
-    if (!data) return c.json({ error: "Not found" }, 404);
-    const total = data.length;
-    const name = mediaDownloadName(record);
+    let fd: number;
+    try {
+      fd = openSync(record.path, "r");
+    } catch {
+      return c.json({ error: "Not found" }, 404);
+    }
     const disposition: "attachment" | "inline" = c.req.query("dl") === "1" ? "attachment" : "inline";
-    const headers = {
+    const own = mine(c, tagOfFile(fstatSync(fd)));
+    if (own.have) return closeSync(fd), own.have;
+    return sendFile(fd, {
       "Content-Type": record.mime || "application/octet-stream",
       // Original name + extension, UTF-8 safe (RFC 5987): an mp3 lands in
       // Android's Downloads as the file it was, usable by the sound picker.
-      "Content-Disposition": contentDisposition(disposition, name),
-      "Cache-Control": "private, max-age=86400",
-      "Accept-Ranges": "bytes",
-    };
-    const range = c.req.header("Range") || c.req.header("range");
-    if (range) {
-      const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
-      if (!match) {
-        return new Response(null, {
-          status: 416,
-          headers: { ...headers, "Content-Range": `bytes */${total}` },
-        });
-      }
-      const [, startRaw, endRaw] = match;
-      let start = startRaw ? Number(startRaw) : 0;
-      let end = endRaw ? Number(endRaw) : total - 1;
-      if (!startRaw && endRaw) {
-        const suffixLength = Number(endRaw);
-        start = Math.max(0, total - suffixLength);
-        end = total - 1;
-      }
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || start >= total) {
-        return new Response(null, {
-          status: 416,
-          headers: { ...headers, "Content-Range": `bytes */${total}` },
-        });
-      }
-      end = Math.min(end, total - 1);
-      const chunk = data.subarray(start, end + 1);
-      return new Response(chunk, {
-        status: 206,
-        headers: {
-          ...headers,
-          "Content-Range": `bytes ${start}-${end}/${total}`,
-          "Content-Length": String(chunk.length),
-        },
-      });
-    }
-    return new Response(data, {
-      headers: {
-        ...headers,
-        "Content-Length": String(total),
-      },
-    });
+      "Content-Disposition": contentDisposition(disposition, mediaDownloadName(record)),
+      ...own.headers,
+    }, { method: c.req.method, range: own.range });
   });
 
   dash.get("/ui/files/:name", (c) => {
@@ -1838,7 +2301,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     if (!path) return c.json({ error: "Not found" }, 404);
     const data = readFileSync(path);
     return new Response(data, {
-      headers: { "Content-Disposition": `attachment; filename="${name}"` },
+      headers: { "Content-Disposition": contentDisposition("attachment", name), "Cache-Control": "no-store" },
     });
   });
 
@@ -1857,8 +2320,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
   // are test injections, NOT real user turns. The retrieval corpus-load
   // logic filters them out so they never pollute scoring.
   //
-  // See H-019 Step 7 post-mortem for the incident that made
-  // this explicit.
+  // So it is said here, explicitly.
   dash.post("/ui/send", async (c) => {
     const user = c.get("user") as UserConfig | undefined;
     if (!user) return c.json({ error: "Unauthorized" }, 401);
@@ -1877,15 +2339,14 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
 
     // Broadcast the user's message to the feed, attributed to the
     // authenticated user.
-    const clientMeta = typeof clientMessageId === "string" && clientMessageId.trim()
-      ? { clientMessageId: clientMessageId.trim().slice(0, 120) }
-      : undefined;
-    const inEvent: MessageEvent = { type: "message", bot: botName, direction: "in", contentType: "text", text, timestamp: now, chatId, userId: user.userId, senderName: user.name, source: "ui-send", meta: clientMeta };
+    const clientId = cleanClientMessageId(clientMessageId);
+    const inEvent: MessageEvent = { type: "message", bot: botName, direction: "in", contentType: "text", text, timestamp: now, chatId, userId: user.userId, senderName: user.name, source: "ui-send", meta: clientId ? { clientMessageId: clientId } : undefined };
     broadcast(inEvent);
     const turn = trackTurn({ bot: botName, userId: user.userId, chatId, surface: "ui-send", inputWasVoice: false, messageId: inEvent.meta?.messageId ?? null, prompt: text, said: text, startedAt: now });
 
     // Invoke Claude in the background — don't block the response
-    invokeAgent({
+    heldTurn(user, botName, undefined, (held) => invokeAgent({
+      ...held,
       chatId,
       botName,
       message: tagDashboardMessageForBot(text, botName, user),
@@ -1894,8 +2355,8 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
       model: instance.config.model,
       onStreamEvent: (e) => broadcastEvent(scopedStreamEvent(e, user)),
       thread: { userId: user.userId, excludeMessageId: inEvent.meta?.messageId ?? null },
-    }).then((result) => {
-      const shown = takeSentinelFiles(result.response, { userId: user.userId, admin: user.admin, bot: botName });
+    })).then((result) => {
+      const shown = takeSentinelFiles(result.response, { userId: user.userId, admin: user.admin, bot: botName, may: result.may });
       if (shown) broadcast({ type: "message", bot: botName, direction: "out", contentType: "text", text: shown, timestamp: new Date().toISOString(), chatId, userId: user.userId, senderName: user.name, source: "ui-send" });
       turn.done();
       // Also send to Telegram only if this user has a real chatId.
@@ -1926,10 +2387,14 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     const user = resolveUser(c);
     if (!user) return c.json({ error: "Unauthorized" }, 401);
 
-    const { bot: botName, text, clientMessageId, attachments, answers } = await c.req.json<{
+    const { bot: botName, text, clientMessageId, attachments, answers, as, source } = await c.req.json<{
       bot: string;
+      /** What it is about: the button it started from, or the message it replies to (app-next/sources.ts). */
+      source?: unknown;
       text: string;
       clientMessageId?: string;
+      /** The user the app believes is signed in (see sentAs). */
+      as?: string;
       /**
        * Build questions this message answers (Answer in thread on a Builds card
        * / Feed row, quote kept, words added): {build, record, added} each, see
@@ -1946,6 +2411,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
        */
       attachments?: string[];
     }>();
+    if (!sentAs(user, as)) return c.json(WRONG_USER, 412);
     if (!userCanAccessAgent(user, botName)) {
       return c.json({ error: `No access to ${botName}` }, 403);
     }
@@ -1955,33 +2421,34 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     const chatId = appChatId(user);
     const now = new Date().toISOString();
 
-    // Resolve staged cargo. Ownership is enforced by resolveMedia being
-    // scoped to the authenticated user, so one user cannot quote another's
-    // media id. Unknown or foreign ids are dropped rather than failing the
-    // send — the words still have to get through.
-    const cargo = Array.isArray(attachments)
-      ? attachments
-          .slice(0, ATTACHMENT_CAP)
-          .map((id) => (typeof id === "string" ? resolveMedia(user.userId, id) : null))
-          .filter((r): r is NonNullable<typeof r> => r !== null)
-          .map((r) => mediaRef(r))
-      : [];
-    if (Array.isArray(attachments) && cargo.length !== attachments.length) {
-      console.warn(
-        `[dashboard] /app/send dropped ${attachments.length - cargo.length} unresolved attachment id(s) for ${user.userId}`,
-      );
+    // The same message again (the app retries when an answer is lost, or after it was closed mid-send):
+    // it is already stored and its turn already ran or is running. Show it again, start nothing.
+    const clientId = cleanClientMessageId(clientMessageId);
+    const already = clientId ? findMessageByClientId(botName, user.userId, clientId) : null;
+    if (already) {
+      // The same id on a different message (other words, or a voice note) is not a repeat: never answer for it.
+      if (already.direction !== "in" || already.contentType === "voice" || already.text !== text) return c.json({ error: "That message id was already used for a different message." }, 409);
+      deliverMessageEvent(already);
+      return c.json({ ok: true, duplicate: true, messageId: already.meta?.messageId });
     }
+
+    // What he put on it goes with it, or nothing goes: words that arrive without their file are another message. Only his
+    // own files are found here, so nobody can quote another person's.
+    const asked = Array.isArray(attachments) ? attachments : [];
+    if (asked.length > ATTACHMENT_CAP) return c.json({ error: `At most ${ATTACHMENT_CAP} files go on one message.` }, 400);
+    const found = asked.map((id) => (typeof id === "string" ? mediaToSend(user.userId, id) : null));
+    if (found.includes(null)) return c.json({ error: "A file that was on it is not here any more. Attach it again and send." }, 400);
+    const cargo = found.map((r) => mediaRef(r!));
     // Nothing left to say: an empty bubble and an agent answering silence is worse than a plain refusal.
     if (!cargo.length && !(typeof text === "string" && text.trim())) {
-      return c.json({ error: attachments?.length ? "The attachment could not be found. Attach it again." : "Nothing to send." }, 400);
+      return c.json({ error: "Nothing to send." }, 400);
     }
 
     // Broadcast the user's message to the feed with source: "app".
     // ONE message carries the caption AND the cargo — never a separate
     // message per file, and never a caption that arrives on its own.
-    const clientMeta = typeof clientMessageId === "string" && clientMessageId.trim()
-      ? { clientMessageId: clientMessageId.trim().slice(0, 120) }
-      : undefined;
+    const about = cleanSource(source);
+    const clientMeta = clientId || about ? { ...(clientId ? { clientMessageId: clientId } : {}), ...(about ? { about } : {}) } : undefined;
     const firstImage = cargo.find((m) => m.type === "image");
     const inEvent: MessageEvent = {
       type: "message",
@@ -2009,7 +2476,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     // Review desk: a bare "yes 1, 2, no 3, hold 4" answering Michael's
     // digest is decided by the desk (YELLOW only, deterministic) and never
     // becomes an agent turn. Anything else falls through untouched.
-    if (!cargo.length && tryReviewChatReply(user, botName, text)) return c.json({ ok: true, review: true });
+    if (!cargo.length && tryReviewChatReply(user, botName, text)) return c.json({ ok: true, review: true, messageId: inEvent.meta?.messageId });
 
     // ONE turn for the whole message. The cargo is described to the agent in
     // send order, with real paths, so it can read the files it was actually
@@ -2018,54 +2485,21 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     // With no cargo this is the untouched `text` the endpoint always sent —
     // not a trimmed copy of it. A cargo-less send stays byte-identical on
     // the wire and identical in the agent's input.
-    const promptWith = (preamble: string) => (cargo.length ? `${preamble}${text}`.trim() : text);
-    // Marked in flight from acceptance, so a message queued behind another
-    // turn in this lane also survives a restart (a resumed turn shows no
-    // pictures inline, so it gets the plain file list).
-    const turn = trackTurn({ bot: botName, userId: user.userId, chatId, surface: "app", inputWasVoice: false, messageId: inEvent.meta?.messageId ?? null, prompt: promptWith(describeCargo(cargo)), said: text, startedAt: now });
-
-    // Invoke Claude in the background — don't block the response. Pictures go
-    // to the model inline, as images it sees on this turn; they are made
-    // INSIDE the queued turn, so a text sent right after a picture never
-    // overtakes it while the picture is still being converted.
-    runDashboardTurn(user.userId, botName, async (abortSignal) => {
-      const pictures = await chatPictures(cargo);
-      return invokeAgent({
-        chatId,
-        botName,
-        message: tagDashboardMessageForBot(promptWith(describeCargo(cargo, pictures)), botName, user),
-        sessionMap: instance.sessionMap,
-        config: gatewayConfig,
-        model: instance.config.model,
-        abortSignal,
-        onStreamEvent: (e) => broadcastEvent(scopedStreamEvent(e, user)),
-        thread: { userId: user.userId, excludeMessageId: inEvent.meta?.messageId ?? null },
-        pictures: pictures.frames,
-      });
-    }).then((result) =>
-      // Same reply path as an app voice note: files the agent made land in
-      // the chat, and an always-voice agent (Miriam) answers in a voice note
-      // here too, as she does on Telegram. App-only: nothing mirrors to Telegram.
-      broadcastDashboardAgentReply({
-        instance,
-        botName,
-        response: result.response,
-        inputWasVoice: false,
-        user,
-        chatId,
-        source: "app",
-        mirrorTelegram: false,
-      }),
-    ).then(() => {
-      turn.done();
+    // Marked in flight from acceptance, so a message queued behind another turn in this lane also survives a
+    // restart (a resumed turn shows no pictures inline, so it gets the plain file list). Same reply path as an
+    // app voice note: files the agent made land in the chat. App-only: nothing mirrors to Telegram.
+    const appPrompt = withCargo(cargo, text);
+    runAppTurn({
+      instance, gatewayConfig, user, chatId, inEvent, cargo,
+      journalPrompt: appPrompt, message: tagDashboardMessageForBot(appPrompt, botName, user), said: text,
+      surface: "app", inputWasVoice: false, source: "app", mirrorTelegram: false,
     }).catch((err) => {
-      turn.done();
       if (isManualTurnCancel(err)) return;
       console.error(`[dashboard] PWA /app/send error for ${botName}:`, err);
       broadcast({ type: "message", bot: botName, direction: "out", contentType: "text", text: "Error processing message. Try again.", timestamp: new Date().toISOString(), chatId, userId: user.userId, senderName: user.name, source: "app" });
     });
 
-    return c.json({ ok: true });
+    return c.json({ ok: true, messageId: inEvent.meta?.messageId });
   });
 
   // User-owned kill switch for the current app turn. The AbortSignal reaches
@@ -2136,7 +2570,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
 
     // Idempotency ledger: one file per key under ~/ai/state/brief-delivery.
     const ledgerDir = resolve(AI_ROOT, "state/brief-delivery");
-    const ledgerPath = resolve(ledgerDir, `${safeSegment(user.userId, "user")}-${key}.json`);
+    const ledgerPath = resolve(ledgerDir, `${personName(user.userId)}-${key}.json`);
     let ledger: { app: boolean; telegram: boolean; voice: boolean } = { app: false, telegram: false, voice: false };
     if (existsSync(ledgerPath)) {
       try {
@@ -2277,6 +2711,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
       user.userId,
       { endpoint: subscription.endpoint, keys: { p256dh: subscription.keys.p256dh, auth: subscription.keys.auth } },
       c.req.header("user-agent"),
+      deviceOf(c),
     );
     return c.json({ ok: true });
   });
@@ -2306,11 +2741,11 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     return c.json({ ok: true, settings });
   });
 
-  // --- PWA Sessions endpoints (H-040 Batch 4 — Zali) ---
+  // --- PWA Sessions endpoints (Zali) ---
   //
   // Read-only feed for the Sessions Sidebar in the PWA. The canonical
-  // index lives at `~/ai/infra/sessions/index.json` (the AHI memory index,
-  // 357+ entries). We surface a sanitized copy of each entry — the raw
+  // index lives at `~/ai/infra/sessions/index.json` (the AHI memory index).
+  // We surface a sanitized copy of each entry — the raw
   // index can carry filesystem paths that we don't want to leak across the
   // wire.
   //
@@ -2334,7 +2769,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
       // Strip filesystem paths from the wire response — the client only
       // needs them as opaque IDs which we re-resolve server-side via the
       // /transcript endpoint (keyed by session_id).
-      // B4 carry-over (H-040 B5 wave): the wire response no
+      // The wire response no
       // longer carries absolute filesystem paths. The client gets opaque
       // `session_id` plus boolean format flags only; the server resolves
       // real paths internally on the /transcript fetch. This shrinks the
@@ -2420,7 +2855,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
         }
       }
 
-      c.header("Cache-Control", "private, max-age=300");
+      c.header("Cache-Control", "no-store");
       return c.json({ md, jsonl });
     } catch (err) {
       console.error("[dashboard] /app/sessions/transcript error:", err);
@@ -2428,9 +2863,9 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     }
   });
 
-  // --- PWA Files endpoints (H-040 Batch 5 — Zali) ---
+  // --- PWA Files endpoints (Zali) ---
   //
-  // Storage layout: ~/business/<userId>/files/<conversation_id>/<filename>
+  // Storage layout: <business root>/<userId>/files/<conversation_id>/<filename>
   // (resolved via multi-user-paths so we never hand-roll the path).
   // `conversation_id` is the agent key in the current PWA model — there's
   // one chat thread per agent. When B-future ships per-thread conversations
@@ -2685,16 +3120,16 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     }
     if (!st.isFile()) return c.json({ error: "Not a file" }, 400);
 
+    const own = mine(c, tagOfFile(st));
+    if (own.have) return own.have;
     const data = readFileSync(full);
     const ct = PWA_MIME[extname(safeName).toLowerCase()] || "application/octet-stream";
-    const inlineDisposition = c.req.query("dl") === "1"
-      ? `attachment; filename="${safeName}"`
-      : `inline; filename="${safeName}"`;
+    const inlineDisposition = contentDisposition(c.req.query("dl") === "1" ? "attachment" : "inline", safeName);
     return new Response(data, {
       headers: {
         "Content-Type": ct,
         "Content-Disposition": inlineDisposition,
-        "Cache-Control": "private, max-age=600",
+        ...own.headers,
       },
     });
   });

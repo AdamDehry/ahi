@@ -2,8 +2,7 @@
    audiosession.ts — the one owner of iOS's page audio session.
 
    WebKit (iOS 17+) exposes navigator.audioSession so a page can DECLARE
-   its audio mode instead of letting WebKit guess (Step 8 mic fix,
-   2026-07-13): "play-and-record" while the mic is open, "playback" the
+   its audio mode instead of letting WebKit guess: "play-and-record" while the mic is open, "playback" the
    rest of the time, so a PWA that captured once does not leave the whole
    phone in tinny communication mode.
 

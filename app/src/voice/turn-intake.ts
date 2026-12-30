@@ -2,7 +2,7 @@ import type { AckDecision } from "./ack-gate.js";
 
 /* ============================================================
    turn-intake.ts — what happens to a committed utterance before the turn
-   gate, in the order it was SAID (B2 + S1, 10/14).
+   gate, in the order it was SAID.
 
    Three outcomes: echo (dropped, the agent's own voice), a silent ack (no
    reply), or a real turn (dispatched to the turn gate, which supersedes
@@ -32,6 +32,8 @@ export interface TurnIntakeDeps<A> {
   isEcho(args: A): boolean;
   /** Always a real turn, no classification (a drop rides it). */
   immediate(args: A): boolean;
+  /** It answers a question the work waits on, and is no turn of its own (voice/spoken-ask.ts). After the echo check. */
+  answers?(args: A): boolean;
   /** The ack verdict, or null when the gate is off for this call. */
   decide(args: A, signal: AbortSignal): Promise<AckDecision> | null;
   /** The call is over (hang-up); nothing may start. */
@@ -65,6 +67,7 @@ export class TurnIntake<A> {
       this.deps.echo(args);
       return;
     }
+    if (this.deps.answers?.(args)) return;
     const controller = new AbortController();
     const verdict = this.deps.decide(args, controller.signal);
     if (!verdict) {

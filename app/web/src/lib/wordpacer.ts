@@ -3,7 +3,7 @@
 
    A recognizer's partials grow in steps: a few words at once, about once a
    second (Scribe), worse on a batch preview. Painted as they come, the line
-   jumps a phrase at a time (10/23: "one breath-chunk at a time").
+   jumps a phrase at a time.
    The pacer paints each step's NEW words one by one across a short span, so
    the line moves like speech; it never falls behind by more than that span.
 

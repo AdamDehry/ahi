@@ -3,6 +3,8 @@ import { canonicalAgentId } from "./agent-rename.js";
 import { resolve } from "path";
 import { userLanguage, type Language } from "./ui-prefs.js";
 import { appPrincipalChatId, isAppPrincipalChatId } from "./session-map.js";
+import { deviceKeyUser } from "./devices.js";
+import { settlePersonNames } from "./person-names.js";
 
 /**
  * Multi-user token registry.
@@ -40,6 +42,12 @@ export interface UserConfig {
   admin: boolean;
   /** Jewish calendar in the agents' time context (Hebrew date, Shabbat, holidays). Off unless chosen. */
   jewishCalendar: boolean;
+  /**
+   * The owner-operator: the one person who may see the AHI system
+   * folder (AHI_OS) in Documents. Average users, admins included, never do.
+   * Set by hand in users.json ("operator": true); defaults to false.
+   */
+  operator?: boolean;
 }
 
 /**
@@ -55,6 +63,7 @@ interface UserConfigRaw {
   agents: string[];
   admin?: boolean;
   jewishCalendar?: boolean;
+  operator?: boolean;
 }
 
 let users: UserConfig[] | null = null;
@@ -136,8 +145,11 @@ export function loadUsers(): UserConfig[] {
       agents: [...new Set(entry.agents.map(canonicalAgentId))],
       admin: entry.admin === true,
       jewishCalendar: entry.jewishCalendar === true,
+      operator: entry.operator === true,
     });
   }
+  // The owner first: in a home from before, the files under a shared old name are theirs.
+  settlePersonNames([...parsed].sort((a, b) => Number(b.operator || b.admin) - Number(a.operator || a.admin)).map((u) => u.userId));
   users = parsed;
   const summary = parsed
     .map((u) => `${u.name}(${u.agents.join(",")})`)
@@ -149,7 +161,8 @@ export function loadUsers(): UserConfig[] {
 export function lookupByToken(token: string | undefined | null): UserConfig | null {
   if (!token) return null;
   const list = loadUsers();
-  return list.find((u) => u.token === token) ?? null;
+  // A device let in by a code or a fingerprint has a key of its own (devices.ts).
+  return list.find((u) => u.token === token) ?? lookupByUserId(deviceKeyUser(token));
 }
 
 export function lookupByChatId(chatId: number | undefined | null): UserConfig | null {
@@ -164,7 +177,7 @@ export function lookupByUserId(userId: string | undefined | null): UserConfig | 
   return list.find((u) => u.userId === userId) ?? null;
 }
 
-/** Resolve a chatId to a display name. Returns "unknown" if no match. */
+/** Resolve a chatId to a display name. Returns "unknown" if no match: a name to show, never whose it is (person-names.ts NOBODY). */
 export function resolveSenderName(chatId: number | undefined | null): string {
   return lookupByChatId(chatId)?.name ?? "unknown";
 }

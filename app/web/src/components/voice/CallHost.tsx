@@ -8,7 +8,7 @@ import VoiceLayer from "./VoiceLayer";
  * screen and overlay. Before this the call screen was a child of the chat
  * composer: leaving the thread, opening Vault, or even opening a past call's
  * transcript unmounted it, and the composer's own cleanup closed the mic. A
- * call the owner could not step away from is the whole complaint.
+ * call must be something he can step away from.
  *
  * The store says whether there is a call and whether it is minimized; this
  * mounts the screen for as long as there is one. `VoiceLayer` keeps owning

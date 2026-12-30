@@ -24,6 +24,7 @@ writeFileSync(process.env.AHI_USERS_FILE, JSON.stringify([{ token: TOKEN, name: 
 const USER = "dana";
 
 const { createDashboard } = await import("../src/dashboard.js");
+(await import("./helpers/check.js")).withCheck();
 const { SessionMap } = await import("../src/session-map.js");
 const { saveFile, getFilePath } = await import("../src/uploads.js");
 const { registerMedia } = await import("../src/media-store.js");

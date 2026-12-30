@@ -1,0 +1,37 @@
+/* The sign-in page. Where the mark and the wave stand, and the colours, are in index.html: the opening uses them first. */
+@font-face{font-family:"Instrument Sans";font-style:normal;font-weight:400 700;font-display:swap;src:url(../next/fonts/InstrumentSans-normal-latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+.door h1{margin:0 0 clamp(22px,8vw,32px);font-size:clamp(26px,9vw,32px);font-weight:560;letter-spacing:-.045em;line-height:1.12;color:inherit}
+.door p{margin:-8px 0 18px;color:var(--f-muted);font-size:15px;line-height:1.4}
+.door p.bad{color:var(--f-bad)}
+/* The other language, in the corner where the sign-up has it too. */
+.door-lang{position:absolute;z-index:1;top:calc(env(safe-area-inset-top,0px) + 8px);right:calc(env(safe-area-inset-right,0px) + 12px)}
+[dir=rtl] .door-lang{right:auto;left:calc(env(safe-area-inset-left,0px) + 12px)}
+.door .door-lang button{color:var(--f-main);font-size:14px;font-weight:600}
+.door button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:44px;min-height:44px;margin:0;padding:0 12px;border:0;border-radius:11px;background:none;color:inherit;font:inherit;font-size:15px;font-weight:550;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.door button:active{transform:scale(.98)}
+.door button:disabled{cursor:default}
+.door :is(button,input):focus-visible{outline:3px solid var(--f-main);outline-offset:2px}
+.door .door-main{gap:10px;min-height:52px;border-radius:28px;background:var(--f-main);color:var(--f-on);font-size:16px;font-weight:620}
+.door .door-link{align-self:center;margin-top:8px;color:var(--f-muted);font-size:14px}
+.door .door-link[aria-expanded=true] svg{transform:rotate(180deg)}
+.door form{margin:0}
+.door-field{display:flex;gap:6px;margin:5px 0;padding:5px;border:1px solid var(--f-edge);border-radius:16px;background:var(--f-surface)}
+.door-field:has([aria-invalid]){border-color:var(--f-bad)}
+.door .door-field input{flex:1;min-width:0;height:44px;margin:0;padding:0 12px;border:0;background:none;color:inherit;font:inherit;font-size:16px}
+/* The ring goes around the whole field where the browser can do that; elsewhere the input keeps its own. */
+@supports selector(:has(*)){
+  .door .door-field input{outline:0}
+  .door-field:has(input:focus-visible){outline:3px solid var(--f-main);outline-offset:1px}
+}
+.door-field input::placeholder{color:var(--f-muted);opacity:1}
+.door .door-field button{background:var(--f-main);color:var(--f-on);padding:0 14px}
+.door small{display:block;padding:4px 6px 0;color:var(--f-muted);font-size:13px;line-height:1.4}
+/* With words or the field to show, the mark steps back. */
+@media (max-width:779px){
+  .door:is(.open,.said) .front-in{padding-top:calc(env(safe-area-inset-top,0px) + 8px)}
+  .door:is(.open,.said) .front-visual{height:min(50vw,180px,30vh);height:min(50vw,180px,30dvh)}
+  .door:is(.open,.said) .front-wave{display:none}
+  .door:is(.open,.said) .front-mark{width:36%;bottom:0}
+}
+@media (prefers-reduced-motion:reduce){.door button:active{transform:none}}
+.door:lang(he) h1{letter-spacing:normal}

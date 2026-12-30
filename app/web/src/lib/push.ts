@@ -34,6 +34,7 @@ export interface PushSettings {
   vibration: boolean;
   quietHours: PushQuietHours;
   urgent: boolean;
+  shabbat: boolean;
   deviceCount?: number;
 }
 export type PushSettingsPatch = Partial<Omit<PushSettings, "sources" | "quietHours">> & {
@@ -123,8 +124,8 @@ export async function subscribeThisDevice(): Promise<string | null> {
 export async function unsubscribeThisDevice(): Promise<void> {
   if (pushSupport() !== "ok") return;
   try {
-    const reg = await navigator.serviceWorker.ready;
-    const sub = await reg.pushManager.getSubscription();
+    // Not `ready`: that one waits for ever on a device where no worker could be installed, and signing out with it.
+    const sub = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
     if (!sub) return;
     const endpoint = sub.endpoint;
     await sub.unsubscribe();
@@ -135,6 +136,15 @@ export async function unsubscribeThisDevice(): Promise<void> {
     });
   } catch {
     /* best-effort — a dead subscription gets pruned server-side anyway */
+  }
+}
+
+/** The alerts this device still shows are taken away: they say what somebody wrote. */
+export async function closeShown(): Promise<void> {
+  try {
+    for (const n of (await (await navigator.serviceWorker?.getRegistration())?.getNotifications()) ?? []) n.close();
+  } catch {
+    /* a browser that does not list them */
   }
 }
 

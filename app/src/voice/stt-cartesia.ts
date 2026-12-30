@@ -26,7 +26,7 @@
    usage line, matching the TTS counters in voice-out.ts, so the first week of
    burn is observable and we can fall back if it is too hot.
 
-   IDLE CLOSE (the mute bug, 2026-10-13). Cartesia closes an STT socket after
+   IDLE CLOSE (a long mute). Cartesia closes an STT socket after
    3 minutes with no audio; any chunk, silence included, resets the clock.
    MUTE stops every frame (client and server both drop them), so a mute longer
    than 3 minutes let the socket die, and the close handler used to just go
@@ -144,6 +144,8 @@ export class CartesiaStt {
   onSpeechEnd: () => void = () => {};
   onPartial: (text: string) => void = () => {};
   onTurnEnd: (text: string, meta: CartesiaTurnMeta) => void = () => {};
+  /** The turn that closed had no words in it. */
+  onNothing: (failed: boolean) => void = () => {};
   onError: (err: Error) => void = () => {};
   onClose: (code: number, reason: string) => void = () => {};
 
@@ -307,7 +309,7 @@ export class CartesiaStt {
             turnDurMs: Date.now() - this.turnStartedAt,
             nativeTurnEnd: true,
           });
-        }
+        } else this.onNothing(false);
         break;
       }
       case "error":

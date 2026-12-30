@@ -5,13 +5,13 @@ import {
   dropPairMs,
   dropSummary,
   dropWindowDelay,
-  loadDropImage,
+  loadDrop,
   MAX_CONCURRENT_DROP_LOADS,
   MAX_DROP_TEXT,
   MAX_PENDING_DROPS,
   type CallDrop,
 } from "./voice/call-drop.js";
-import { parseScreenFrame, type ScreenFrame } from "./voice/screen-frame.js";
+import type { ScreenFrame } from "./voice/screen-frame.js";
 import {
   formatPick,
   matchRecordCancel,
@@ -26,10 +26,14 @@ import {
 } from "./voice/screen-watch.js";
 import type { IncomingMessage } from "http";
 import type { Socket } from "net";
-import { storeMessage, getMessagesForUser, upsertMessageById, LIVE_THREAD_CAP } from "./message-store.js";
+import { storeMessage, getFullThreadForUser, getMessagesForUser, threadsReadable, upsertMessageById, LIVE_THREAD_CAP } from "./message-store.js";
 import { deliveryHub } from "./delivery-hub.js";
+import { liveRepliesFor, liveTurnsFor } from "./dashboard-turns.js";
+import { voiceLiveEnabled } from "./voice-live.js";
 import { lookupByToken, lookupByUserId, userCanAccessAgent, toPublic, type UserConfig } from "./users.js";
-import { CallCheckpoints, type CallCheckpoint } from "./voice/call-checkpoint.js";
+import { CallCheckpoints, type CallCheckpoint, type CallRecordLine } from "./voice/call-checkpoint.js";
+import { cleanLines, mergeCopies, readCall, RECORD_MAX_LINES } from "./voice/call-record.js";
+import type { Unanswered } from "./voice/turn-taking.js";
 import { TurnComposer, type TurnMeta } from "./voice/turn-composer.js";
 import { createVoiceStt, type VoiceSttStream } from "./voice/stt-select.js";
 import { voiceLanguageFor } from "./users.js";
@@ -43,13 +47,17 @@ import { describeWork, turnsInFlight } from "./voice/turn-liveness.js";
 import { Floor, floorCommand, floorEnabled, formatFloorChange, hasWakeName, isBareWakeName, type FloorCommand } from "./voice/floor.js";
 import { formatAddress, judgeAddress } from "./voice/address.js";
 import { heardDuringPlayout, playoutEndsAt } from "./voice/echo-window.js";
-import { formatEchoVerdict } from "./voice/echo-rule.js";
+import { ECHO_SHARE, echoShare, echoWords, formatEchoVerdict } from "./voice/echo-rule.js";
 import { bargeWindow, isStopOnly, judgeBarge, serverBargeOn, stopInterruptOn, STOP_AFTER_BARGE_MS } from "./voice/server-barge.js";
 import { doorCloseLine } from "./voice/loop-watch.js";
+import { deviceOfKey, devicesOf, isOut } from "./devices.js";
+import { prefsOf } from "./app-next/prefs.js";
+import type { FromRoutine } from "./app-next/shapes.js";
 import { elevenBotsAmong } from "./voice/eleven/config.js";
 import { CallMouth, forgetMouth, mouthFor, registerMouth, type DoorReport } from "./voice/mouth.js";
 import { withPlayoutClock } from "./voice/echo-window.js";
 import { feedEar, handleEarControl, handleScreenControl, muteEar, socketGone } from "./voice/eleven/side.js";
+import { isPerson } from "./person-names.js";
 
 /** Optional hook invoked whenever the PWA's voice-mode finalizes a
  *  transcript. Wired by index.ts to the invokeAgent pipeline so a
@@ -71,6 +79,8 @@ type VoiceTurnHandler = (opts: {
    * sign. The echo filter's timing evidence (voice/echo-window.ts).
    */
   utteranceStartedAt?: number | null;
+  /** These may not be all of his words (voice/turn-composer.ts), so no yes is taken from them. */
+  unsure?: boolean;
   /** His speech ended (first end signal since it last started), or null if none was seen. */
   speechEndedAt?: number | null;
   tentativeFiredAt: number | null;
@@ -158,6 +168,8 @@ type VoiceInterruptHandler = (opts: {
    * queued, not just the one speaking. Absent = a barge-in.
    */
   reason?: "barge-in" | "hangup";
+  /** He said "stop" and nothing else: the work ends too, whatever it waits for. */
+  stop?: boolean;
   /**
    * How far into the turn's audio the listener had heard when it cut the
    * voice (seconds on the turn's clock, filler included). Absent when the
@@ -221,20 +233,33 @@ export interface VoiceSessionRecord {
   startedAt: number;
   durationSec: number;
   turns: number;
-  transcript: { role: "user" | "agent"; text: string }[];
-  /** Present on a phone call's card only; an app call's card is unchanged. */
-  channel?: "phone";
+  transcript: CallRecordLine[];
+  /** Present on a phone call's card and an Echo talk's; an app call's card is unchanged. */
+  channel?: "phone" | "echo";
   direction?: "inbound" | "outbound";
   /** How the call ended, in plain words, when it did not end cleanly (an ElevenLabs failure, a drop). */
   ending?: string;
   /** The call's id, on cards the server writes: with `startedAt` it names the call, so a restart never cards it twice. */
   callId?: string;
+  /** Lines a bound dropped (none on a real call). */
+  cut?: number;
+  /** The whole record's id (voice/call-record.ts), on the card; `lines` when the card's own copy is shorter than it. */
+  recordId?: string;
+  lines?: number;
+  /** One line on what it was about. */
+  short?: string;
+  /** Still going on (a talk with the Echo). */
+  live?: true;
+  /** Only the server's side of an app call (voice/call-record.ts). */
+  half?: true;
 }
 
 type VoiceSessionRecordHandler = (opts: {
   botName: string;
   user: UserConfig;
   record: VoiceSessionRecord;
+  /** The card this call has already: it is written again, not beside it. */
+  card?: MessageEvent;
 }) => void;
 
 let voiceSessionRecordHandler: VoiceSessionRecordHandler | null = null;
@@ -356,7 +381,11 @@ interface VoiceSession {
    * a dropped network, a killed app — where that report never arrives. See
    * `flushVoiceSessionRecord`.
    */
-  transcript: { role: "user" | "agent"; text: string }[];
+  transcript: CallRecordLine[];
+  /** It moved between his devices: each saw only its part, so this side's copy is the record. */
+  taken?: boolean;
+  /** Lines past the record's bound. */
+  transcriptCut: number;
   /** User turns committed — the countable unit, matching the client's count. */
   userTurns: number;
   /** A card has been written for this call; do not write a second one. */
@@ -377,7 +406,7 @@ interface VoiceSession {
      * End the recording and review it. `why` other than "voice" (the button,
      * the time limit, the share stopping) can land mid-sentence: the review
      * then waits for that sentence (bounded) so it joins the clip instead of
-     * becoming an answered turn of its own (Codex r1). `after` runs once the
+     * becoming an answered turn of its own. `after` runs once the
      * review has been dispatched (share-off drops the screen there).
      */
     stop: (ask: string, why?: "voice" | "button" | "limit" | "share-off", after?: () => void) => void;
@@ -407,7 +436,7 @@ interface VoiceSession {
   /**
    * The app socket this call is attached to right now; null on a phone call,
    * and null while the call is PARKED: its socket closed and the resume grace
-   * window is running (always-on, slice 1). Everything toward the app goes
+   * window is running. Everything toward the app goes
    * through `deliverToApp`, which reads this at send time — so a turn that
    * captured its transport before the socket died keeps working, and its
    * output is held for the socket that resumes the call.
@@ -417,6 +446,8 @@ interface VoiceSession {
   /** Times this call was resumed on a new socket, and the total gap. */
   resumed: number;
   gapMs: number;
+  /** What he said that no complete reply has answered yet (turn-taking.ts ledger), kept for a restart. */
+  unanswered: Unanswered[];
   /** Open floor / standby (voice/floor.ts). Always open on a phone call. */
   floor: Floor;
 }
@@ -473,7 +504,7 @@ function holdSnapshot(): { openMs: number; quietMs: number } {
  */
 const HELD_EVENT_TYPES = new Set([
   "voice-thinking", "voice-tts-start", "voice-tts-words", "voice-tts-done", "stream-chunk", "stream-tool-use", "voice-work",
-  "voice-filler", "voice-tts", "stt-final", "voice-ack", "voice-aside", "voice-gate", "voice-floor", "voice-error", "stt-health",
+  "voice-filler", "voice-quick", "voice-tts", "stt-final", "voice-ack", "voice-aside", "voice-gate", "voice-floor", "voice-error", "stt-health",
   "call-drop-ack", "voice-mute-state", "voice-empty",
 ]);
 const MAX_HELD_ITEMS = 400;
@@ -542,6 +573,25 @@ export function liveCallFor(userId: string, bot: string): { voiceStreamId: strin
 }
 
 /**
+ * His live app call, whichever device it is on: what the "Take it here" row on his other devices reads.
+ * `on` is the device's id (its cookie), null while the call waits for its device to come back.
+ */
+export function liveAppCall(userId: string): { voiceStreamId: string; bot: string; startedAt: number; on: string | null } | null {
+  let found: VoiceSession | null = null;
+  for (const s of voiceSessionsById.values()) {
+    if (s.channel !== "app" || s.user?.userId !== userId || s.ending) continue;
+    if (!found || s.startedAt > found.startedAt) found = s;
+  }
+  return found && { voiceStreamId: found.voiceStreamId, bot: found.bot, startedAt: found.startedAt, on: (found.ws && socketDevices.get(found.ws)) ?? null };
+}
+/** An app call began, moved to another device or ended. */
+let appCallChanged: ((userId: string) => void) | null = null;
+export const onAppCallChange = (fn: (userId: string) => void): void => void (appCallChanged = fn);
+const callChanged = (s: VoiceSession): void => {
+  if (s.channel === "app" && s.user) appCallChanged?.(s.user.userId);
+};
+
+/**
  * Cap on PCM held while the provider stream opens. 16kHz s16le = 32kB/sec,
  * so this is ~4 seconds of audio.
  */
@@ -569,7 +619,7 @@ export interface MessageEvent {
   chatId: number;
   /**
    * Canonical user id (lowercased user name,
-   * or "unknown" when no user could be resolved from the chatId). Used
+   * or NOBODY when no user could be resolved from the chatId). Used
    * to scope the message store into per-user threads.
    */
   userId: string;
@@ -585,7 +635,7 @@ export interface MessageEvent {
   // tool, forged chatId, MUST be excluded from the retrieval corpus);
   // "app" = the web app (PWA) — real user turns,
   // INCLUDED in retrieval corpus; "glasses" = Even G2 HUD via
-  // /api/glasses/ask — real the owner turns, INCLUDED in retrieval corpus;
+  // /api/glasses/ask — real turns of the owner, INCLUDED in retrieval corpus;
   // "interagent" = end-of-loop digest from the inter-agent bus (see
   // interagent-loop.ts) — a real outcome the owner should be able to recall
   // later, so INCLUDED in the retrieval corpus. Note this tags only the
@@ -599,6 +649,28 @@ export interface MessageEvent {
     photoPath?: string;
     fileName?: string;
     clientMessageId?: string;
+    /** A voice note from the app whose words are still being transcribed: shown and playable, not yet answered. */
+    transcribing?: boolean;
+    /** A voice note the gateway could not transcribe after its retries: saved and playable, never answered. */
+    transcriptFailed?: boolean;
+    /** He stopped this voice note's turn (or it was cancelled in line): its words may still be finished,
+     *  now or after a restart, but no turn is ever started for it again. */
+    turnCancelled?: boolean;
+    /** What the person's message is about: the button it was started from, or the message it replies to (src/app-next/sources.ts). */
+    about?: { kind: string; id: string; label: string; action: string };
+    /** On an agent's reply: the message it answers, so an app clears that message's status and no other. */
+    replyTo?: { messageId: string; clientMessageId?: string };
+    /** What the agent did on the way is kept under this id (app-next/steps.ts). */
+    steps?: { id: string; n: number };
+    /** A routine sent this: its name, and its card (app-next/routine-card.ts). */
+    routine?: FromRoutine;
+    /** It lands in the conversation without an alert (a routine that ran clean, a talk that is still going on). */
+    quiet?: true;
+    /** The Echo talk this was said in (echo/talks.ts): the app shows the talk as one card. `talkShown` = and this message too. */
+    talk?: string;
+    talkShown?: true;
+    /** Which alert switch it answers to, when it is not simply a reply (push-sources.ts). */
+    alert?: { source: string; event: string };
     /**
      * Stable server-assigned id, stamped on persist (see ensureMessageId).
      * The canonical dedupe/upsert key clients use to recognize an update to
@@ -624,6 +696,10 @@ export interface MessageEvent {
      * tail tells the agent it sent those files, by name.
      */
     agentFiles?: { by: string };
+    /** Present ONLY on the card of a file an agent opened beside the conversation (src/app-next/show.ts): the file itself, by its place in All files. */
+    shown?: { path: string; name: string; size: number };
+    /** A web page Michael offers him: nothing of it is loaded until he taps (app-next/show.ts). */
+    page?: { url: string };
     /**
      * Present ONLY on a foreman build message rendered in code from a status
      * record (src/foreman-messages/): which build, and which kind
@@ -698,6 +774,38 @@ export function __setSocketAuthForTests(fn: SocketAuthResolver | null): void {
  * look it up in the user registry. Returns the matched user or null.
  * Cookie name is `ahi_token` to match the dashboard login flow.
  */
+const deviceIn = (cookies: string | undefined): string | undefined => cookies?.match(/(?:^|;\s*)ahi_device=([^;]+)/)?.[1];
+/** A device was signed out: its open connections end now, a call on it included. */
+export function closeDevice(id: string, userId: string): void {
+  for (const ws of [...wss.clients, ...alongside]) {
+    const at = socketDevices.get(ws);
+    if (at === id || (at === UNNAMED && socketUsers.get(ws)?.userId === userId)) {
+      ws.close(4401, "signed out");
+      // One that does not answer that is cut off: until it does, what it sends would still be heard.
+      setTimeout(() => ws.terminate(), 1000).unref();
+    }
+  }
+}
+/** A browser whose socket was open before it had its line in the list. It may be the one that goes, so it asks again; still signed in, it is back at once. */
+const UNNAMED = "?";
+const socketDevices = new WeakMap<WebSocket, string>();
+/** Sockets of the app that live elsewhere (browser/live.ts): signed in the same way, and ended with their device. */
+const alongside = new Set<WebSocket>();
+/** The sign-in key in the cookies; nothing where it is broken. */
+const keyIn = (cookies: string | undefined): string => { try { return decodeURIComponent(cookies?.match(/(?:^|;\s*)ahi_token=([^;]+)/)?.[1] ?? ""); } catch { return ""; } };
+/** Who is at the other end of such a socket, and on which device: a key of its own says so, else its cookie. A sign-in on no device of theirs, or on one that was signed out, does not count: nothing would end that socket. */
+function onDevice(req: IncomingMessage): { user: UserConfig; id: string } | null {
+  const user = resolveUser(req), id = deviceOfKey(keyIn(req.headers.cookie))?.id ?? deviceIn(req.headers.cookie);
+  return user && devicesOf(user.userId).some((d) => d.id === id) ? { user, id: id! } : null;
+}
+export const signedInOn = (req: IncomingMessage): UserConfig | null => onDevice(req)?.user ?? null;
+export function joinDevice(ws: WebSocket, req: IncomingMessage): void {
+  const at = onDevice(req);
+  if (!at) return ws.close(4401, "signed out");
+  socketDevices.set(ws, at.id);
+  alongside.add(ws);
+  ws.once("close", () => alongside.delete(ws));
+}
 function resolveUser(req: IncomingMessage): UserConfig | null {
   if (testAuthResolver) return testAuthResolver(req);
   const url = new URL(req.url || "/", `http://${req.headers.host}`);
@@ -706,10 +814,9 @@ function resolveUser(req: IncomingMessage): UserConfig | null {
     const u = lookupByToken(qToken);
     if (u) return u;
   }
-  const cookies = req.headers.cookie || "";
-  const match = cookies.match(/ahi_token=([^;]+)/);
-  if (match) {
-    const u = lookupByToken(decodeURIComponent(match[1]));
+  const key = keyIn(req.headers.cookie);
+  if (key && !isOut(deviceIn(req.headers.cookie))) {
+    const u = lookupByToken(key);
     if (u) return u;
   }
   return null;
@@ -729,7 +836,10 @@ wss.on("connection", (ws, req: IncomingMessage) => {
     return;
   }
   socketUsers.set(ws, user);
+  const key = keyIn(req.headers.cookie), device = deviceOfKey(key)?.id ?? deviceIn(req.headers.cookie) ?? (key ? UNNAMED : undefined);
+  if (device) socketDevices.set(ws, device);
 
+  const second = elevenBotsAmong(voiceEnabledBotsFor(user), process.env, prefsOf(user.userId).engine === "second");
   // Announce the authenticated identity to the client so the UI can
   // render only the agents this user is allowed to see.
   try {
@@ -741,7 +851,9 @@ wss.on("connection", (ws, req: IncomingMessage) => {
       voiceBots: voiceEnabledBotsFor(user),
       // Which of those call over ElevenLabs (voice/eleven/config.ts). Absent
       // while that transport is off, so a native call's session is unchanged.
-      ...(elevenBotsAmong(voiceEnabledBotsFor(user)).length ? { elevenBots: elevenBotsAmong(voiceEnabledBotsFor(user)) } : {}),
+      ...(second.length ? { elevenBots: second } : {}),
+      // This gateway takes a voice note's audio while it is being recorded (voice-live.ts).
+      ...(voiceLiveEnabled() ? { voiceLive: true } : {}),
     }));
   } catch {
     /* noop */
@@ -755,7 +867,18 @@ wss.on("connection", (ws, req: IncomingMessage) => {
     history.push(...getMessagesForUser(bot, user.userId, 100));
   }
   history.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
-  ws.send(JSON.stringify({ type: "history", messages: history.slice(-100) }));
+  // From which moment this is all there is: a message a device still has from after it was deleted while it was away.
+  const recent = history.slice(-100), since = !threadsReadable(user.agents, user.userId) ? undefined : history.length > recent.length ? recent[0].timestamp : "";
+  ws.send(JSON.stringify({ type: "history", messages: recent, since }));
+  // Where each of this user's messages stands right now (waiting, or with the agent), so an app that was
+  // closed mid-turn shows the truth when it comes back. Older apps ignore the frame. `streams` = the
+  // replies being written right now, with their text so far (this user's only): the app shows them and
+  // carries on from the chunks that follow. Nothing runs between this frame and the next chunk sent.
+  ws.send(JSON.stringify({
+    type: "turn-state",
+    turns: liveTurnsFor(user.userId).map(({ bot, messageId, clientMessageId, state }) => ({ bot, messageId, clientMessageId, status: state === "running" ? "received" : "queued" })),
+    streams: liveRepliesFor(user.userId).map(({ userId: _owner, ...reply }) => reply),
+  }));
 
   // Replay any unacked deliveries for this user that a previous (now-closed)
   // socket never confirmed — e.g. a `voice-tts` payload that was generated
@@ -887,8 +1010,9 @@ wss.on("connection", (ws, req: IncomingMessage) => {
         return;
       }
       if (parsed.on === true) {
-        // A review still waiting on the last share's sentence goes now: a new share starts clean (Codex r2).
+        // A review still waiting on the last share's sentence goes now: a new share starts clean.
         session.screenRecord?.stopping?.finish();
+        // A recording's every frame and his words go to a walkthrough folder for one round of fixes (walkthrough-save.ts).
         session.screen ??= { frame: null, frames: 0, since: Date.now(), watch: new ScreenWatch() };
         session.screen.watch.surface = parseSurface(parsed.surface);
         console.log(`[voice-screen] ${session.voiceStreamId} sharing ON (${session.screen.watch.surface})`);
@@ -953,6 +1077,12 @@ wss.on("connection", (ws, req: IncomingMessage) => {
       if (line) console.log(line);
       return;
     }
+    if (type === "voice-played") {
+      // What the app really played of the speech on air, without a break: a spoken yes rests on it (voice/spoken-ask.ts).
+      const session = voiceSessions.get(ws), { lane, from, sec } = parsed;
+      if (session && [lane, from, sec].every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0)) mouthFor(session.voiceStreamId)?.ack(lane as number, sec as number, from as number);
+      return;
+    }
     if (type === "voice-interrupt") {
       const session = voiceSessions.get(ws);
       const heard = typeof parsed.heardSec === "number" && Number.isFinite(parsed.heardSec) && parsed.heardSec >= 0 ? parsed.heardSec : undefined;
@@ -977,7 +1107,7 @@ wss.on("connection", (ws, req: IncomingMessage) => {
       // The socket closed under the call. The code is the browser's (1001
       // page gone, 1006 no close frame = network), or ours (1012 restart). A
       // client that hangs up on purpose sends voice-cancel first and this is
-      // not reached with a session still filed. Since always-on slice 1 the
+      // not reached with a session still filed. The
       // call does not end here: it is parked for the resume grace window, and
       // ends with by=transport only if no socket claims it in time.
       const detail = reason?.toString() ?? "";
@@ -1076,7 +1206,7 @@ function parkSession(session: VoiceSession, code: number, detail: string): void 
  * socket the client has already given up on) moves to this socket, and the
  * held output is replayed in order behind a resume snapshot.
  */
-function attachSession(session: VoiceSession, ws: WebSocket, user: UserConfig | null, report: DoorReport = { lost: false }): void {
+function attachSession(session: VoiceSession, ws: WebSocket, user: UserConfig | null, report: DoorReport = { lost: false }, take = false): void {
   const now = Date.now();
   const parked = session.parked;
   let heldEvents = 0;
@@ -1090,7 +1220,10 @@ function attachSession(session: VoiceSession, ws: WebSocket, user: UserConfig | 
     // Takeover: the old socket is still open as far as we know (the client saw
     // the drop first). Unfile it so its eventual close does not end this call.
     voiceSessions.delete(session.ws);
+    // He picked the call up on another device: the first one closes its microphone and leaves no record of its own.
+    if (take) safeSend(session.ws, { type: "voice-moved", voiceStreamId: session.voiceStreamId, bot: session.bot });
   }
+  session.taken ||= take;
   session.resumed++;
   session.ws = ws;
   session.key = ws;
@@ -1111,7 +1244,10 @@ function attachSession(session: VoiceSession, ws: WebSocket, user: UserConfig | 
     heldAudioDropped: parked?.audioDropped ?? false,
     textFollowsVoice: callTextFollowsVoice(),
     hold: holdSnapshot(),
+    // The device that takes a call over was not there for its beginning.
+    ...(take ? { startedAt: session.startedAt, said: session.transcript.filter((l) => l.text) } : {}),
   });
+  if (take) callChanged(session);
   // The app says how far it played the reply that was on when the door broke,
   // and whether that audio survived (voicelayer.ts). If it did not, the
   // mouth re-says from the start of that sentence — once — before what was held.
@@ -1119,7 +1255,7 @@ function attachSession(session: VoiceSession, ws: WebSocket, user: UserConfig | 
   if (mouth && !parked) mouth.doorClosed();
   const resay = mouth?.reattached(report) ?? null;
   if (resay) {
-    safeSend(ws, { type: "voice-tts-start", voiceStreamId: session.voiceStreamId, bot: session.bot, sampleRate: resay.sampleRate, resay: true });
+    safeSend(ws, { type: "voice-tts-start", voiceStreamId: session.voiceStreamId, bot: session.bot, sampleRate: resay.sampleRate, resay: true, lane: resay.laneId, from: resay.fromSec });
     const step = Math.max(2, Math.round(resay.sampleRate / 10) * 2); // 100 ms frames
     for (let off = 0; off < resay.pcm.length; off += step) sendVoiceAudioFrame(ws, resay.pcm.subarray(off, Math.min(resay.pcm.length, off + step)));
     if (resay.close) safeSend(ws, { type: "voice-tts-done", voiceStreamId: session.voiceStreamId, bot: session.bot });
@@ -1199,7 +1335,7 @@ function handleVoiceStart(ws: WebSocket, msg: Record<string, unknown>): void {
   // the next utterance of the call on this very socket (a no-op: tearing the
   // provider stream down per utterance would throw away ink-2's native turn
   // detection); a RESUME of a parked call from a socket that reconnected
-  // (always-on, slice 1); or a takeover from a socket the client gave up on
+  // or a takeover from a socket the client gave up on
   // before we saw it close. Never another user's call.
   const existing = voiceSessionsById.get(voiceStreamId);
   if (existing && existing.channel === "app" && existing.bot === bot) {
@@ -1218,7 +1354,7 @@ function handleVoiceStart(ws: WebSocket, msg: Record<string, unknown>): void {
       voiceSessions.delete(ws);
       void teardownVoiceSession(other);
     }
-    attachSession(existing, ws, user ?? null, doorReportFrom(msg.played));
+    attachSession(existing, ws, user ?? null, doorReportFrom(msg.played), msg.take === true);
     return;
   }
   if (msg.resume === true && restorableCalls.has(voiceStreamId)) {
@@ -1229,7 +1365,7 @@ function handleVoiceStart(ws: WebSocket, msg: Record<string, unknown>): void {
     // The client is resuming a call we no longer have: the grace window ran
     // out, or a restart left no checkpoint for it. Say so; the app ends the call honestly.
     console.log(`[voice] ${voiceStreamId} resume refused: no such call (expired or restarted)`);
-    safeSend(ws, { type: "voice-error", voiceStreamId, bot, code: "no-such-call", error: "That call ended while the connection was down." });
+    safeSend(ws, { type: "voice-error", voiceStreamId, bot, code: "no-such-call", error: msg.take === true ? "That call has already ended." : "That call ended while the connection was down." });
     return;
   }
   const prior = voiceSessions.get(ws);
@@ -1280,11 +1416,12 @@ function appTransport(callId: string, bot: string): CallTransport {
     callId,
     open: () =>
       withPlayoutClock(callId, {
-        start: (sampleRate) => json({ type: "voice-tts-start", voiceStreamId: callId, bot, sampleRate }),
+        start: (sampleRate, lane) => json({ type: "voice-tts-start", voiceStreamId: callId, bot, sampleRate, lane }),
         frame: (pcm) => deliverToApp(callId, { pcm }),
         words: (wt) => json({ type: "voice-tts-words", voiceStreamId: callId, bot, words: wt.words, start: wt.start, end: wt.end }),
         done: () => json({ type: "voice-tts-done", voiceStreamId: callId, bot }),
         filler: (text) => json({ type: "voice-filler", voiceStreamId: callId, bot, text }),
+        quick: (q) => json({ type: "voice-quick", voiceStreamId: callId, bot, text: q.text, words: q.words.words, start: q.words.start, end: q.words.end, ...(q.final ? { final: true } : {}), ...(q.cut ? { cut: true } : {}), ...(q.hold ? { hold: true } : {}) }),
       }),
   });
   registerMouth(callId, mouth);
@@ -1388,7 +1525,7 @@ function startCallSession(
     mayDraft?: () => boolean;
     direction?: "inbound" | "outbound";
     /** What a call resumed after a gateway restart carries over (restoreLiveCalls). */
-    carry?: Pick<VoiceSession, "startedAt" | "transcript" | "userTurns" | "muted" | "resumed" | "gapMs">;
+    carry?: Pick<VoiceSession, "startedAt" | "transcript" | "transcriptCut" | "userTurns" | "muted" | "resumed" | "gapMs" | "unanswered">;
   },
 ): VoiceSession {
   const { bot, voiceStreamId, user } = opts;
@@ -1425,6 +1562,7 @@ function startCallSession(
     tentativeFiredAt: null,
     user,
     transcript: [],
+    transcriptCut: 0,
     userTurns: 0,
     recorded: false,
     screen: null,
@@ -1435,6 +1573,7 @@ function startCallSession(
     parked: null,
     resumed: 0,
     gapMs: 0,
+    unanswered: [],
     floor: new Floor({
       enabled: transport.kind === "app" && floorEnabled(),
       busy: () => turnsInFlight(voiceStreamId) > 0,
@@ -1449,6 +1588,7 @@ function startCallSession(
   voiceSessions.set(key, session);
   voiceSessionsById.set(voiceStreamId, session);
   checkpointCall(session);
+  callChanged(session);
   // `session.key` moves when a call is parked and resumed (always-on): the
   // check must follow it, not the key this function was handed.
   const current = () => voiceSessions.get(session.key) === session;
@@ -1519,7 +1659,7 @@ function startCallSession(
     if (text && transport.kind === "app" && !review) {
       // "Michael, go to sleep / wake up / go quiet", or the bare name: the
       // floor moves, one fixed line answers, and nothing reaches the thread.
-      const command = floorCommand(text);
+      const command = floorCommand(text, bot);
       if (command) {
         if (command === "sleep") session.floor.sleep();
         else if (command === "wake") session.floor.wakeUp();
@@ -1538,7 +1678,7 @@ function startCallSession(
       if (!session.floor.isOpen) {
         // Standby: only the wake name, early, opens the floor. Anything else
         // was not said to him — not logged, not recorded, not answered (§6).
-        if (!hasWakeName(text)) {
+        if (!hasWakeName(text, bot)) {
           console.log(formatAddress(voiceStreamId, { addressed: false, reason: "standby-no-name" }, Date.now() - heardAt));
           transport.event({ type: "voice-aside", voiceStreamId, bot, text, reason: "standby-no-name" });
           resetUtterance();
@@ -1546,7 +1686,7 @@ function startCallSession(
         }
         session.floor.wake();
       }
-      if (isBareWakeName(text)) {
+      if (isBareWakeName(text, bot)) {
         // "Michael." — the floor is his; a short answer so he knows it, no model.
         session.floor.wake();
         console.log(formatAddress(voiceStreamId, { addressed: true, reason: "name" }, Date.now() - heardAt));
@@ -1557,7 +1697,7 @@ function startCallSession(
         return;
       }
       // Open floor: the two cheapest address rules (voice/address.ts).
-      const verdict = judgeAddress(text);
+      const verdict = judgeAddress(text, bot);
       if (!verdict.addressed) {
         console.log(formatAddress(voiceStreamId, verdict, Date.now() - heardAt));
         transport.event({ type: "voice-aside", voiceStreamId, bot, text, reason: verdict.reason });
@@ -1613,14 +1753,17 @@ function startCallSession(
 
     // "Wait, stop." while he was audible, just after, or right after a barge-in:
     // an interrupt, never a turn (voice/server-barge.ts). Shown and recorded above; not answered.
-    if (!review && text && !drops.length && stopInterruptOn() && isStopOnly(text)) {
+    // Its own "Hang on." coming back through the mic is not a stop (talker-all-agents e2e): the one echo rule first.
+    const stopShare = !review && text && !drops.length && stopInterruptOn() && isStopOnly(text) ? echoShare(text, audibleAround(session)) : null;
+    if (stopShare !== null && stopShare >= ECHO_SHARE) console.log(formatEchoVerdict(voiceStreamId, "stop", true, null, stopShare, echoWords(text).length));
+    if (stopShare !== null && stopShare < ECHO_SHARE) {
       const mouth = mouthFor(voiceStreamId);
       const audible = !!mouth?.audible;
       const recentBarge = session.lastBargeAt > 0 && Date.now() - session.lastBargeAt <= STOP_AFTER_BARGE_MS;
       if (audible || recentBarge || heardDuringPlayout(voiceStreamId, session.utteranceStartedAt)) {
         // Whatever is audible or running now is cut, even if this utterance already cut an earlier
-        // turn — newer work may have started since (Codex r2). Cutting work already cut is harmless.
-        if (audible || turnsInFlight(voiceStreamId) > 0) cutCall(session, "a stop");
+        // turn — newer work may have started since. Cutting work already cut is harmless.
+        if (audible || turnsInFlight(voiceStreamId) > 0) cutCall(session, "a stop", true);
         console.log(`[voice] ${voiceStreamId} stop heard — an interrupt, not a turn${recentBarge ? " (after the barge-in)" : ""}`);
         session.speechEndedAt = null;
         session.lastPartial = "";
@@ -1664,6 +1807,7 @@ function startCallSession(
       forceSpeculationOnBluetooth: session.forceSpeculationOnBluetooth,
       voiceStartedAt: session.startedAt,
       utteranceStartedAt: session.utteranceStartedAt,
+      ...(meta?.unsure ? { unsure: true } : {}),
       speechEndedAt: session.speechEndedAt,
       tentativeFiredAt: session.tentativeFiredAt,
     });
@@ -1713,7 +1857,7 @@ function startCallSession(
       const rec = session.screenRecord;
       const watch = session.screen?.watch;
       if (rec?.stopping) {
-        // Already stopping (DONE, then share-off): the same wait, one review; cleanup joins it (Codex r2).
+        // Already stopping (DONE, then share-off): the same wait, one review; cleanup joins it.
         if (after) rec.stopping.after.push(after);
         return;
       }
@@ -1744,11 +1888,14 @@ function startCallSession(
         session.utteranceStartedAt = null;
         const u = recordUser();
         const clip = watch.stopRecording({ userName: u?.name });
+        const afterAll = (): void => {
+          for (const fn of runAfters) fn();
+        };
         if (clip && current()) {
           console.log(formatPick(voiceStreamId, clip, "recording", ` · ${clip.durationSec.toFixed(1)}s recorded, ${clip.words.length} word(s), stopped by ${why}`));
           dispatchTurn(ask, null, clip);
         }
-        for (const fn of runAfters) fn();
+        afterAll();
       };
       // Stopped mid-sentence (not by his words): the review waits for that sentence to land — while
       // he is still talking the wait goes on (checked each second; 60 s backstop); once he has stopped
@@ -1764,7 +1911,7 @@ function startCallSession(
           if (composer.talking) quietSince = 0;
           else if (!quietSince) quietSince = now;
           // While he talks the review waits; the only hard ceiling is a backstop for a recognizer
-          // that never reports the end of speech (Codex r4).
+          // that never reports the end of speech.
           if (now - stoppedAt >= stopWaitMaxMs() || (quietSince && now - quietSince >= 3_000)) return finish();
           rec.stopping.timer = setTimeout(check, 1000);
           rec.stopping.timer.unref?.();
@@ -1784,7 +1931,7 @@ function startCallSession(
         clearTimeout(rec.stopping.timer);
         rec.stopping = null;
       }
-      // Drop the recording first, THEN any cleanup a share-off left waiting (it drops the screen) (Codex r2).
+      // Drop the recording first, THEN any cleanup a share-off left waiting (it drops the screen).
       const dropped = !!session.screen?.watch.cancelRecording();
       if (dropped) {
         // The rest of the sentence it was cancelled in is not a turn either.
@@ -1843,7 +1990,7 @@ function startCallSession(
         // Standby: the name, early in the partial, opens the floor at once —
         // the rest of the sentence is then heard as addressed. Until then the
         // live preview stays off the screen: an overheard line is nobody's.
-        if (!hasWakeName(text) && !hasWakeName(combined)) return;
+        if (!hasWakeName(text, session.bot) && !hasWakeName(combined, session.bot)) return;
         session.floor.wake();
       }
       maybeServerBarge(session, text);
@@ -1862,7 +2009,7 @@ function startCallSession(
       session.lastPartial = "";
       // The late end of a sentence a stopped recording already reviewed (the very next final): shown
       // and recorded, never a turn — and never part of a recording started since. Before the standby
-      // check, so it is consumed whatever the floor (Codex r3).
+      // check, so it is consumed whatever the floor.
       if (session.screenRecord?.tail && !tailExpired(session.screenRecord.tail)) {
         session.screenRecord.tail = null;
         session.screen?.watch.final(""); // closes that utterance in the watch without counting it twice
@@ -1871,12 +2018,13 @@ function startCallSession(
           appendVoiceTranscript(session, "user", text);
           console.log(`[voice-screen] ${voiceStreamId} the recording's last sentence landed after its review — shown, not answered`);
         }
+        composer.nothing(false);
         session.speechSeen = false;
         session.utteranceStartedAt = null;
         return;
       }
       const recording = !!session.screen?.watch.recording;
-      if (transport.kind === "app" && !recording && !session.floor.isOpen && text.trim() && !hasWakeName(text) && !hasWakeName(composer.pendingText)) {
+      if (transport.kind === "app" && !recording && !session.floor.isOpen && text.trim() && !hasWakeName(text, session.bot) && !hasWakeName(composer.pendingText, session.bot)) {
         session.screen?.watch.final(""); // closes the utterance; an aside's words are nobody's
         // Standby, no name: an overheard fragment. It never enters the
         // composer — its hold would weld it onto the addressed sentence that
@@ -1884,6 +2032,7 @@ function startCallSession(
         // fifth and loses the wake). An aside now, and nothing kept.
         console.log(formatAddress(voiceStreamId, { addressed: false, reason: "standby-no-name" }, 0));
         transport.event({ type: "voice-aside", voiceStreamId, bot, text: text.trim(), reason: "standby-no-name" });
+        composer.nothing(false);
         session.speechSeen = false;
         session.utteranceStartedAt = null;
         return;
@@ -1897,6 +2046,7 @@ function startCallSession(
       // hold decides whether it is the end of one.
       composer.fragment(text, meta);
     },
+    onNothing: (failed) => composer.nothing(failed),
     onError: (err) => {
       console.warn(`[voice] STT error (${session.stt?.provider ?? "starting"}):`, err.message);
     },
@@ -1907,12 +2057,14 @@ function startCallSession(
     // without saying so. "reconnecting" is usually invisible (it heals in
     // well under a second); "lost" is the one the screen must show.
     onReconnecting: (reason) => {
+      composer.brokeOff(session.lastPartial);
       console.warn(`[voice] ${voiceStreamId} STT reconnecting (${reason})${session.muted ? " while muted" : ""}`);
       transport.event({ type: "stt-health", voiceStreamId, bot, state: "reconnecting" });
     },
     onRecovered: (attempt, lostMs = 0) => {
       console.log(`[voice] ${voiceStreamId} STT recovered on attempt ${attempt}${lostMs ? `, ${lostMs} ms of speech lost` : ""}`);
       if (lostMs > 0) {
+        composer.missed();
         // B4: not an unqualified "ok" — some of what he said is gone.
         transport.event({
           type: "stt-health",
@@ -1928,6 +2080,7 @@ function startCallSession(
       transport.event({ type: "stt-health", voiceStreamId, bot, state: "ok" });
     },
     onLost: (reason) => {
+      composer.missed();
       console.error(`[voice] ${voiceStreamId} STT lost, call cannot hear: ${reason}`);
       transport.event({
         type: "stt-health",
@@ -1998,24 +2151,30 @@ function maybeServerBarge(session: VoiceSession, text: string, now: number = Dat
   if (session.serverBarged || session.muted || !text.trim()) return;
   const mouth = mouthFor(session.voiceStreamId);
   if (!mouth?.audible) return;
-  const w = bargeWindow(session.utteranceStartedAt ?? now, now);
-  const v = judgeBarge(text, mouth.playedNear(w.at, w.backSec, w.aheadSec));
-  if (!v.barge) {
-    if (v.words) console.log(formatEchoVerdict(session.voiceStreamId, "app-barge", true, null, v.share, v.words));
-    return;
-  }
+  const v = judgeBarge(text, audibleAround(session, now));
+  // Numbers either way: a cut that was really echo shows as a low-share barge line.
+  if (v.words) console.log(formatEchoVerdict(session.voiceStreamId, "app-barge", !v.barge, null, v.share, v.words));
+  if (!v.barge) return;
   session.serverBarged = true;
   cutCall(session, "the gateway");
 }
 
+/** What the agent was saying around his current utterance: the words his are judged against (voice/echo-rule.ts). */
+function audibleAround(session: VoiceSession, now: number = Date.now()): string {
+  const mouth = mouthFor(session.voiceStreamId);
+  if (!mouth) return "";
+  const w = bargeWindow(session.utteranceStartedAt ?? now, now);
+  return mouth.echoText(w.at, w.backSec, w.aheadSec, () => lastVoiceAgentLine(session.voiceStreamId) ?? "");
+}
+
 /** Interrupt the turn and stop what the listener is playing (the app's own cut message; the phone clears its stream). */
-function cutCall(session: VoiceSession, from: string): void {
-  interruptSession(session, from);
+function cutCall(session: VoiceSession, from: string, stop = false): void {
+  interruptSession(session, from, "barge-in", undefined, stop);
   session.transport.event({ type: "voice-interrupt-ack", voiceStreamId: session.voiceStreamId, bot: session.bot });
 }
 
 /** A barge-in, from the app's button/mic or the phone's own detector. */
-function interruptSession(session: VoiceSession, from: string, reason: "barge-in" | "hangup" = "barge-in", heardSec?: number): void {
+function interruptSession(session: VoiceSession, from: string, reason: "barge-in" | "hangup" = "barge-in", heardSec?: number, stop = false): void {
   // A barge-in is decided by the listener's side; this line is the only
   // server-side trace that one happened.
   console.log(`[voice] ${session.voiceStreamId} ${reason === "hangup" ? "stop-all" : "barge-in"} from ${from}`);
@@ -2030,6 +2189,7 @@ function interruptSession(session: VoiceSession, from: string, reason: "barge-in
       transport: session.transport,
       user,
       ...(reason === "hangup" ? { reason } : {}),
+      ...(stop ? { stop } : {}),
       ...(heardSec !== undefined ? { heardSec } : {}),
     });
   }
@@ -2101,8 +2261,9 @@ async function endSessionUtterance(session: VoiceSession): Promise<void> {
     await session.stt.endUtterance();
   } else {
     // Frames are still queued waiting for the stream to open; there is
-    // nothing to close yet.
+    // nothing to close yet, and no words will come of this end.
     session.composer.speechEnd();
+    session.composer.nothing(false);
   }
 
   // Nothing buffered and nothing transcribable — let the PWA reset to
@@ -2133,20 +2294,24 @@ function composeSessionTranscript(session: VoiceSession): string {
 /**
  * Append one turn to a call's server-side transcript.
  *
- * Bounded here, at the point of growth, rather than at the point of writing:
- * a long call must not be able to grow this array without limit just because
- * nobody has ended it yet.
+ * Every line is kept, with its time (voice/call-record.ts). The bound is far
+ * past any real call, and a line it drops is counted, never lost in silence.
  * Returns the line's index (for a later trim), or -1 when it was not kept.
  */
 function appendVoiceTranscript(
   session: VoiceSession,
   role: "user" | "agent",
   text: string,
+  quick = false,
 ): number {
   const trimmed = text.trim();
   if (!trimmed) return -1;
-  if (session.transcript.length >= MAX_RECORD_TURNS) return -1;
-  session.transcript.push({ role, text: trimmed.slice(0, MAX_RECORD_TEXT) });
+  if (session.transcript.length >= RECORD_MAX_LINES) {
+    session.transcriptCut++;
+    checkpointCall(session); // the count has to outlive this process too
+    return -1;
+  }
+  session.transcript.push({ role, text: trimmed, at: Date.now(), ...(quick ? { quick: true as const } : {}) });
   checkpointCall(session);
   return session.transcript.length - 1;
 }
@@ -2186,11 +2351,44 @@ export function recentVoiceLines(voiceStreamId: string, n: number): { role: "use
   return session.transcript.slice(-n).filter((l) => l.text).map((l) => ({ role: l.role, text: l.text }));
 }
 
-/** Record what the agent said on this call. Returns the line's index (for a later trim), or -1. */
-export function recordVoiceAgentTurn(voiceStreamId: string, text: string): number {
+/** What he said on this call and was never answered (the turn book seeds from it after a restart). */
+export function callUnanswered(voiceStreamId: string): readonly Unanswered[] {
+  return voiceSessionsById.get(voiceStreamId)?.unanswered ?? [];
+}
+
+/** The turn book's ledger changed: the call holds a copy and its checkpoint follows. */
+export function setCallUnanswered(voiceStreamId: string, ledger: readonly Unanswered[]): void {
+  const session = voiceSessionsById.get(voiceStreamId);
+  if (!session) return;
+  session.unanswered = ledger.map((p) => ({ ...p }));
+  checkpointCall(session);
+}
+
+/** Record what the agent said on this call (`quick`: the talker's reply). Returns the line's index (for a later trim), or -1. */
+export function recordVoiceAgentTurn(voiceStreamId: string, text: string, quick = false): number {
   const session = voiceSessionsById.get(voiceStreamId);
   if (!session) return -1;
-  return appendVoiceTranscript(session, "agent", text);
+  return appendVoiceTranscript(session, "agent", text, quick);
+}
+
+/**
+ * A blank agent line held in a call's record, filled later with
+ * trimVoiceAgentTurn: the talker's line keeps its place before the full reply
+ * while its audio waits for the air. Never filled (it never played): blank,
+ * so the record skips it. Refused at the bound: the line is counted when it is
+ * said (its caller then records it as a line of its own), not while it waits.
+ */
+export function reserveVoiceAgentTurn(voiceStreamId: string, quick = false): number {
+  const session = voiceSessionsById.get(voiceStreamId);
+  if (!session || session.transcript.length >= RECORD_MAX_LINES) return -1;
+  session.transcript.push({ role: "agent", text: "", at: Date.now(), ...(quick ? { quick: true as const } : {}) });
+  return session.transcript.length - 1;
+}
+
+/** The agent line at `at` in a call's record, as it stands now (trimmed if a cut trimmed it); null if none. */
+export function voiceAgentLineAt(voiceStreamId: string, at: number): string | null {
+  const line = voiceSessionsById.get(voiceStreamId)?.transcript[at];
+  return line?.role === "agent" ? line.text : null;
 }
 
 /**
@@ -2201,7 +2399,7 @@ export function trimVoiceAgentTurn(voiceStreamId: string, at: number, text: stri
   const session = voiceSessionsById.get(voiceStreamId);
   const line = session?.transcript[at];
   if (!session || !line || line.role !== "agent") return;
-  line.text = text.trim().slice(0, MAX_RECORD_TEXT);
+  line.text = text.trim();
   checkpointCall(session);
 }
 
@@ -2231,7 +2429,7 @@ export function voiceFloorState(voiceStreamId: string): "open" | "standby" | nul
  * is better — it knows how long the call looked from the user's side and which
  * words were actually spoken before an interrupt. But it can only be sent over
  * a socket that is still open, so a WiFi drop, a force-quit or a killed tab
- * lost the ENTIRE call: no card, no transcript, nothing (R4-1). Every ending
+ * lost the ENTIRE call: no card, no transcript, nothing. Every ending
  * now runs through here, and a call with real turns in it always lands
  * somewhere.
  */
@@ -2260,8 +2458,12 @@ function flushVoiceSessionRecord(session: VoiceSession): void {
       startedAt: session.startedAt,
       durationSec: Math.max(0, Math.round((Date.now() - session.startedAt) / 1000)),
       turns: session.userTurns,
-      transcript: session.transcript.filter((l) => l.text).slice(0, MAX_RECORD_TURNS),
+      transcript: session.transcript.filter((l) => l.text),
+      ...(session.transcriptCut ? { cut: session.transcriptCut } : {}),
       ...(session.channel === "phone" ? { channel: "phone" as const, ...(session.direction ? { direction: session.direction } : {}) } : {}),
+      // The app's connection went and never came back: the call did not end, it was cut off.
+      ...(session.channel === "app" && session.ending?.by === "transport" ? { ending: "The connection dropped" } : {}),
+      ...(session.channel === "app" ? { half: true as const } : {}),
     },
   });
 }
@@ -2293,6 +2495,8 @@ function checkpointCall(session: VoiceSession): void {
     resumed: session.resumed,
     gapMs: session.gapMs,
     transcript: session.transcript.filter((l) => l.text),
+    ...(session.transcriptCut ? { cut: session.transcriptCut } : {}),
+    ...(session.unanswered.length ? { unanswered: session.unanswered } : {}),
   }));
 }
 
@@ -2325,19 +2529,26 @@ function writeRestartCard(cp: CallCheckpoint, resolveUser: (userId: string) => U
     console.log(`[voice] call ${cp.voiceStreamId} already has its card — removing the leftover checkpoint`);
   } else if (cp.turns >= 1 && user && isVoiceModeEnabled(cp.bot) && voiceSessionRecordHandler) {
     console.warn(`[voice] call ${cp.voiceStreamId} ended by a gateway restart — writing its card (${cp.turns} turn(s), ${durationSec}s)`);
-    voiceSessionRecordHandler({
-      botName: cp.bot,
-      user,
-      record: {
-        callId: cp.voiceStreamId,
-        startedAt: cp.startedAt,
-        durationSec,
-        turns: cp.turns,
-        transcript: cp.transcript.slice(0, MAX_RECORD_TURNS),
-        ...(cp.channel === "phone" ? { channel: "phone" as const, ...(cp.direction ? { direction: cp.direction } : {}) } : {}),
-        ending: "Ended by a gateway restart",
-      },
-    });
+    try {
+      voiceSessionRecordHandler({
+        botName: cp.bot,
+        user,
+        record: {
+          callId: cp.voiceStreamId,
+          startedAt: cp.startedAt,
+          durationSec,
+          turns: cp.turns,
+          transcript: cp.transcript,
+          ...(cp.cut ? { cut: cp.cut } : {}),
+          ...(cp.channel === "phone" ? { channel: "phone" as const, ...(cp.direction ? { direction: cp.direction } : {}) } : { half: true as const }),
+          ending: "Ended by a gateway restart",
+        },
+      });
+    } catch (err) {
+      // Its checkpoint stays for the next start; the other calls, and what start-up does next, do not wait for it.
+      console.error(`[voice] the card of call ${cp.voiceStreamId} could not be written, kept for the next start: ${(err as Error).message}`);
+      return;
+    }
   } else {
     console.log(`[voice] call ${cp.voiceStreamId} ended by a gateway restart — no card (${cp.turns} turn(s)${user ? "" : ", owner unknown"})`);
   }
@@ -2403,11 +2614,13 @@ function resumeRestoredCall(
     user,
     carry: {
       startedAt: cp.startedAt,
-      transcript: cp.transcript.slice(0, MAX_RECORD_TURNS),
+      transcript: cp.transcript,
+      transcriptCut: cp.cut ?? 0,
       userTurns: cp.turns,
       muted: cp.muted,
       resumed: cp.resumed + 1,
       gapMs: cp.gapMs + gap,
+      unanswered: cp.unanswered ?? [],
     },
   });
   socketsThatCalled.add(ws);
@@ -2440,9 +2653,16 @@ async function teardownVoiceSession(session: VoiceSession): Promise<void> {
   console.log(formatCallEnd(session, turnsInFlight(session.voiceStreamId)));
   // BEFORE anything can throw or await: whatever happened to this call, the
   // turns it completed are not allowed to vanish with it.
-  flushVoiceSessionRecord(session);
+  let carded = true;
+  try {
+    flushVoiceSessionRecord(session);
+  } catch (err) {
+    // The call still ends (its microphone, its place). What was said stays in its checkpoint: the next start cards it.
+    carded = false;
+    console.error(`[voice] the card of call ${session.voiceStreamId} could not be written, kept for the next start: ${(err as Error).message}`);
+  }
   // Ended here, so no later boot may end it again (call-crash-survival).
-  if ((voiceSessionsById.get(session.voiceStreamId) ?? session) === session) callCheckpoints.clear(session.voiceStreamId);
+  if ((voiceSessionsById.get(session.voiceStreamId) ?? session) === session) callCheckpoints.clear(session.voiceStreamId, carded);
   // The call is over: whatever his screen showed goes with it. A drop that
   // never got its turn is still saved in the chat.
   // A recording in progress is dropped, not reviewed: the call it would answer on is gone.
@@ -2465,6 +2685,7 @@ async function teardownVoiceSession(session: VoiceSession): Promise<void> {
   session.ws = null;
   if (voiceSessionsById.get(session.voiceStreamId) === session) {
     voiceSessionsById.delete(session.voiceStreamId);
+    callChanged(session);
   }
   session.composer.reset();
   {
@@ -2522,71 +2743,86 @@ const socketsThatCalled = new WeakSet<WebSocket>();
 const socketRecordCounts = new WeakMap<WebSocket, number>();
 /** A long call is a handful of cards, not hundreds. */
 const MAX_RECORDS_PER_SOCKET = 50;
-/** A call cannot have started in the future, or more than a day ago. */
-const MAX_RECORD_AGE_MS = 24 * 60 * 60 * 1000;
+/** A call cannot have started in the future. The app keeps a record until it is answered for, so it can be old: a year is the most. */
+const MAX_RECORD_AGE_MS = 365 * 24 * 60 * 60 * 1000;
 
+/** The card a call already has, wherever in its owner's thread it is. */
+const cardOfCall = (bot: string, userId: string, callId: string) => getFullThreadForUser(bot, userId).find((m) => m.meta?.voiceSession?.callId === callId);
+
+/**
+ * The app keeps its record until this answers for it (`voice-record-saved`), and sends it again on its next
+ * connection: so the same record can come twice, on another socket, or after this process started over.
+ */
 function handleVoiceSessionRecord(ws: WebSocket, msg: Record<string, unknown>): void {
   const bot = typeof msg.bot === "string" ? msg.bot : null;
   const user = socketUsers.get(ws);
   if (!bot || !user || !isVoiceModeEnabled(bot)) return;
   if (!userCanAccessAgent(user, bot)) return;
-  if (!socketsThatCalled.has(ws)) return;
 
-  // The client got its report out, so the server's fallback copy must stand
-  // down — otherwise the teardown that follows a normal end-of-call writes a
-  // SECOND card for the same call. The client's record is the better one
-  // (it knows what was actually heard), so it wins by arriving first.
-  const live =
-    (typeof msg.voiceStreamId === "string" ? voiceSessionsById.get(msg.voiceStreamId) : null) ??
-    voiceSessions.get(ws);
-  if (live && live.bot === bot) {
-    live.recorded = true;
-    callCheckpoints.clear(live.voiceStreamId);
-  }
+  const id = typeof msg.voiceStreamId === "string" && msg.voiceStreamId ? msg.voiceStreamId : null;
+  const answer = (type: "voice-record-saved" | "voice-record-refused", recordId?: string) => id && safeSend(ws, { type, voiceStreamId: id, bot, ...(recordId ? { recordId } : {}) });
+  const found = id ? voiceSessionsById.get(id) : voiceSessions.get(ws);
+  const live = found && found.bot === bot && found.user?.userId === user.userId ? found : null;
+  const held = id ? restorableCalls.get(id) : undefined;
+  // A call this gateway held through a restart, of his: what it kept of it is the other half.
+  const kept = held && held.cp.bot === bot && held.cp.userId === user.userId ? held : null;
+  // The card it has already. One the server wrote alone still waits for what only the app knows.
+  const card = id && !kept && !(live && !live.recorded) ? cardOfCall(bot, user.userId, id) : undefined, was = card?.meta?.voiceSession;
+  const stored = was?.recordId ? readCall(user.userId, was.recordId) : null, half = was && (stored ?? was).half ? { ...was, transcript: (stored ?? was).transcript, cut: (stored ?? was).cut ?? 0 } : null;
+  if (was && !half) return void answer("voice-record-saved", was.recordId);
+  if (!live && !kept && !half && !socketsThatCalled.has(ws)) return void answer("voice-record-refused");
 
   const written = socketRecordCounts.get(ws) ?? 0;
   if (written >= MAX_RECORDS_PER_SOCKET) return;
-  socketRecordCounts.set(ws, written + 1);
 
   const raw = (msg.record ?? {}) as Record<string, unknown>;
   const turns = Number(raw.turns);
   const durationSec = Number(raw.durationSec);
   const rawStartedAt = Number(raw.startedAt);
   if (!Number.isFinite(turns) || !Number.isFinite(durationSec) || !Number.isFinite(rawStartedAt)) {
-    return;
+    return void answer("voice-record-refused");
   }
+  socketRecordCounts.set(ws, written + 1);
   // The client derives this from its own wall clock, so it is a hint, not a
   // fact. Clamp it into the only window a real call could have started in
   // rather than letting a card date itself into next year.
   const now = Date.now();
-  const startedAt = Math.min(Math.max(rawStartedAt, now - MAX_RECORD_AGE_MS), now);
+  const startedAt = half?.startedAt ?? Math.min(Math.max(rawStartedAt, now - MAX_RECORD_AGE_MS), now);
 
-  const transcript = Array.isArray(raw.transcript)
-    ? raw.transcript
-        .slice(0, MAX_RECORD_TURNS)
-        .map((t) => t as Record<string, unknown>)
-        .filter((t) => t.role === "user" || t.role === "agent")
-        .map((t) => ({
-          role: t.role as "user" | "agent",
-          text: String(t.text ?? "").slice(0, MAX_RECORD_TEXT),
-        }))
-    : [];
+  const { lines, cut } = cleanLines(raw.transcript, startedAt, now);
+  const ours = half?.transcript ?? live?.transcript ?? kept?.cp.transcript, oursCut = half?.cut ?? live?.transcriptCut ?? kept?.cp.cut ?? 0;
+  const whole = live?.taken && !half ? live.transcript.filter((l) => l.text) : null;
+  const transcript = whole ?? (ours ? mergeCopies(lines, ours) : lines);
+  // What is missing is counted on the copy that was kept; of two made one, on the one that misses more.
+  const missing = whole ? oursCut : Math.max(cut, oursCut);
 
   voiceSessionRecordHandler?.({
     botName: bot,
     user,
     record: {
+      ...(id ? { callId: id } : {}),
       startedAt,
-      durationSec: Math.max(0, Math.round(durationSec)),
-      turns: Math.max(0, Math.round(turns)),
+      durationSec: Math.max(0, Math.round(durationSec), half?.durationSec ?? 0),
+      turns: Math.max(0, Math.round(turns), half?.turns ?? 0, ours ? (live?.userTurns ?? kept?.cp.turns ?? 0) : 0),
       transcript,
+      ...(missing ? { cut: missing } : {}),
+      ...(half?.ending ? { ending: half.ending } : {}),
     },
+    ...(half ? { card } : {}),
   });
+  // Written. The server's fallback copy stands down now, not before: a teardown would write a SECOND card for
+  // the same call, and a record that turned out unreadable must not cost him the server's.
+  if (live) {
+    live.recorded = true;
+    callCheckpoints.clear(live.voiceStreamId);
+  }
+  if (kept) {
+    clearTimeout(kept.timer);
+    restorableCalls.delete(id!);
+    callCheckpoints.remove(id!);
+  }
+  answer("voice-record-saved", id ? cardOfCall(bot, user.userId, id)?.meta?.voiceSession?.recordId : undefined);
 }
-
-/** A long call is still a bounded record — the thread is not a transcript store. */
-const MAX_RECORD_TURNS = 200;
-const MAX_RECORD_TEXT = 4000;
 
 function handleVoiceCancel(ws: WebSocket, msg: Record<string, unknown>): void {
   const session = voiceSessions.get(ws);
@@ -2774,7 +3010,7 @@ export function handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer
  * to disk regardless.
  *
  * Per-user isolation: when `event.userId` is set, only sockets owned by
- * that user receive the event. Setting `userId` to "unknown" still
+ * that user receive the event. A message of nobody (person-names.ts) still
  * broadcasts to all users who can see the bot — unknown-sender telegram
  * messages are visible to anyone who can see that bot (e.g. The owner sees
  * Miriam messages from unrecognized senders even if they weren't from
@@ -2801,13 +3037,13 @@ export function broadcastUpdate(event: MessageEvent): void {
 /**
  * Send a persisted message event to every matching socket, and (for a
  * concrete owning user) enqueue it for ACK/replay so a momentarily-absent
- * socket recovers it on reconnect. "unknown"-user events keep the original
+ * socket recovers it on reconnect. Events of nobody keep the original
  * fan-out-to-all-with-access behavior and are not queued (no single owner);
  * they're still recoverable from disk history.
  */
-function deliverMessageEvent(event: MessageEvent): void {
+export function deliverMessageEvent(event: MessageEvent): void {
   const concreteUser =
-    event.userId && event.userId !== "unknown" ? event.userId : null;
+    isPerson(event.userId) ? event.userId : null;
 
   let payload: Record<string, unknown> = { ...event };
   if (concreteUser) {
@@ -2823,10 +3059,10 @@ function deliverMessageEvent(event: MessageEvent): void {
     const user = socketUsers.get(client);
     if (!user) continue;
     if (!userCanAccessAgent(user, event.bot)) continue;
-    // Scope by user: only the owning user sees their thread. "unknown"
+    // Scope by user: only the owning user sees their thread. Nobody's
     // passes through to everyone with agent access so we never hide
     // truly anonymous traffic from the operator.
-    if (event.userId && event.userId !== "unknown" && event.userId !== user.userId) continue;
+    if (concreteUser && concreteUser !== user.userId) continue;
     client.send(data);
   }
 
@@ -2853,7 +3089,7 @@ export function broadcastEvent(event: Record<string, unknown>): void {
     const user = socketUsers.get(client);
     if (!user) continue;
     if (eventBot && !userCanAccessAgent(user, eventBot)) continue;
-    if (eventUserId && eventUserId !== "unknown" && eventUserId !== user.userId) continue;
+    if (isPerson(eventUserId) && eventUserId !== user.userId) continue;
     // Admin-only events (the owner's mission control) never reach a non-admin app.
     if (event.adminOnly === true && !user.admin) continue;
     client.send(data);
@@ -2965,9 +3201,9 @@ async function handleCallDrop(ws: WebSocket, msg: Record<string, unknown>): Prom
   if (mediaId) {
     session.dropLoads = (session.dropLoads ?? 0) + 1;
     try {
-      const img = await loadDropImage(user.userId, mediaId, user.name);
-      if (img) items.push(img);
-      else failed = "That image couldn't be read.";
+      const it = await loadDrop(user.userId, mediaId, user.name);
+      if (it) items.push(it);
+      else failed = "That file couldn't be read.";
     } catch (err) {
       console.warn(`[voice-drop] ${session.voiceStreamId} image load failed: ${(err as Error).message}`);
       failed = "That image couldn't be read.";
@@ -2990,19 +3226,19 @@ async function handleCallDrop(ws: WebSocket, msg: Record<string, unknown>): Prom
 
   // Saved to the chat thread like anything he sends there — visible, not a
   // hidden call-turn message — so it is in his history after the call.
-  const image = items.find((d): d is Extract<CallDrop, { kind: "image" }> => d.kind === "image");
+  const file = items.find((d): d is Exclude<CallDrop, { kind: "text" }> => d.kind !== "text");
   const event: MessageEvent = {
     type: "message",
     bot: session.bot,
     direction: "in",
-    contentType: image ? "photo" : "text",
-    text: text || "[image]",
+    contentType: file ? (file.kind === "image" ? "photo" : "document") : "text",
+    text: text || (file?.kind === "file" ? file.name : "[image]"),
     timestamp: new Date().toISOString(),
     chatId: user.telegramChatId ?? 0,
     userId: user.userId,
     senderName: user.name,
     source: "app",
-    ...(image ? { media: image.media } : {}),
+    ...(file ? { media: file.media } : {}),
     meta: { fromCall: session.voiceStreamId },
   } as MessageEvent;
   try {
@@ -3015,7 +3251,7 @@ async function handleCallDrop(ws: WebSocket, msg: Record<string, unknown>): Prom
   session.drops.items.push(...items);
   console.log(
     `[voice-drop] ${session.voiceStreamId} dropped ${items.map((d) => d.kind).join("+")}` +
-      `${image ? ` ${image.frame.width}x${image.frame.height}` : ""}${text ? ` ${text.length} chars` : ""}; ` +
+      `${file?.kind === "image" ? ` ${file.frame.width}x${file.frame.height}` : ""}${text ? ` ${text.length} chars` : ""}; ` +
       `pairing with his next words for ${dropPairMs()} ms`,
   );
   safeSend(ws, { type: "call-drop-ack", voiceStreamId: session.voiceStreamId, ok: true, kinds: items.map((d) => d.kind) });

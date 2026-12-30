@@ -17,13 +17,13 @@
                  while the work runs on (the talk lane, eleven/brain.ts);
                  everywhere else (native calls, ELEVEN_TALK_LANE=off) it
                  queues exactly like an addition.
-     ask       → the same as addition (10/23): he is never asked back.
+     ask       → the same as addition: he is never asked back.
      stop      → supersede, as today: the one way to abort ("stop", "hold on").
 
    A queued remark gets a listener's sound, not a sentence: "Mm-hm.",
    "Uh-huh.", "Okay.", "Right." — rotated, never the same twice in a row
-   (backchannel). The canned "Want me to stop what I'm doing for that?"
-   played word for word every time, and the owner hated it.
+   (backchannel). One canned line played word for word every time
+   sounds like a machine.
 
    THE FALSE-STOP RISK, and the choice made. "stop" is the one verdict that
    destroys work, so it is the narrowest: the utterance must be SHORT and made
@@ -124,30 +124,34 @@ export function isStop(text: string): boolean {
   return false;
 }
 
+/** The words after the call's agent's name, if it opens the line ("Miriam, how's it going" → "hows it going"). */
+function afterName(text: string, norm: string, bot: string): string {
+  const at = wakeNameAt(text, bot);
+  return at >= 0 ? norm.split(" ").slice(at + 1).join(" ") : norm;
+}
+
 /** A question about the work itself, not a new request. */
-export function isStatusQuestion(text: string): boolean {
+export function isStatusQuestion(text: string, bot = "michael"): boolean {
   const norm = normalizeWords(text).join(" ");
   if (!norm || norm.split(" ").length > 14) return false;
-  const body = wakeNameAt(text) >= 0 ? norm.split(" ").slice(wakeNameAt(text) + 1).join(" ") : norm;
-  return STATUS.some((re) => re.test(body));
+  return STATUS.some((re) => re.test(afterName(text, norm, bot)));
 }
 
 /** Something to do after this: it starts like an addition, or ends like one. */
-export function isAddition(text: string): boolean {
+export function isAddition(text: string, bot = "michael"): boolean {
   const norm = normalizeWords(text).join(" ");
   if (!norm) return false;
-  const body = wakeNameAt(text) >= 0 ? norm.split(" ").slice(wakeNameAt(text) + 1).join(" ") : norm;
-  return ADDITION.some((re) => re.test(body));
+  return ADDITION.some((re) => re.test(afterName(text, norm, bot)));
 }
 
 /**
  * Classify an addressed utterance heard while a turn runs. The ack gate has
  * already said it is not an acknowledgement.
  */
-export function classifyWhileWorking(text: string): WorkVerdict {
+export function classifyWhileWorking(text: string, bot = "michael"): WorkVerdict {
   if (isStop(text)) return "stop";
-  if (isStatusQuestion(text)) return "status";
-  if (isAddition(text)) return "addition";
+  if (isStatusQuestion(text, bot)) return "status";
+  if (isAddition(text, bot)) return "addition";
   if (isTalk(text)) return "talk";
   return "ask";
 }

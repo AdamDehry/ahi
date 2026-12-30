@@ -27,6 +27,7 @@ import {
   commitDisplayText,
   createKaraokeState,
   ingestWordTimings,
+  isFullySpoken,
   isDisplayReemission,
   recentSpokenText,
   sanitizeForTranscript,
@@ -76,6 +77,8 @@ export type VoicePhase =
 export interface UserVoiceTurn {
   kind: "user";
   id: string;
+  /** When it was said (epoch ms): the call record keeps it. */
+  at?: number;
   text: string;
   /** Dropped into the call from the call screen (part six), not spoken. */
   dropped?: boolean;
@@ -106,6 +109,8 @@ export interface AsideVoiceTurn {
 export interface AgentVoiceTurn {
   kind: "agent";
   id: string;
+  /** When it began (epoch ms): the call record keeps it. */
+  at?: number;
   /** Mutable — the rAF karaoke loop reads this without re-rendering. */
   karaoke: KaraokeState;
   settled: boolean;
@@ -120,6 +125,16 @@ export interface AgentVoiceTurn {
   work: string[];
   /** The filler line this turn opened with, if one played — for the echo check only. */
   filler?: string;
+  /** The talker's own reply (CALL_TALKER), said before the full reply that follows it in its own turn. */
+  quick?: true;
+  /** With `quick`: a line that only covers the wait ("One sec."). On screen as it is said; no record keeps it. */
+  hold?: true;
+  /** With `quick`: its timings are its last (all its audio arrived, or it was cut); until then they are an estimate. */
+  final?: boolean;
+  /** Which of the gateway's turns wrote it: the next one's words can arrive while this one is still being spoken. */
+  of?: string;
+  /** Cut here while its timings were a guess: it holds none of its words until real timings come. */
+  cutAt?: number;
 }
 
 export type VoiceTurn = UserVoiceTurn | AgentVoiceTurn | AsideVoiceTurn;
@@ -196,6 +211,8 @@ export interface VoiceLayerApi {
   canRecord: boolean;
   /** Start a recording, or stop it (Michael then reviews it). */
   toggleRecord: () => void;
+  /** Nothing is shared yet: open the picker, and record from the moment he picks. Cancelled, nothing starts. Absent = no recording on this engine. */
+  shareAndRecord?: () => void;
   /** FINAL's Standby button: the floor to standby ("say Michael" opens it), or back open. Absent = no standby on this engine. */
   toggleStandby?: () => void;
   /**
@@ -210,10 +227,12 @@ export interface VoiceLayerApi {
    * The call ended because it was CUT OFF, not because anyone ended it.
    *
    * The ended screen has to say so. A call that froze and then quietly
-   * reported "CALL ENDED" is what left the owner holding a dead screen with no
-   * idea whether anything had been saved (R4-3).
+   * reported "CALL ENDED" leaves a dead screen and no
+   * idea whether anything was saved.
    */
   interrupted: boolean;
+  /** He picked this call up on another device: it goes on there, and nothing of it is this one's to record. */
+  moved?: boolean;
   /** This call's id, held past teardown so the record can still name it. */
   voiceStreamId: string | null;
   /**
@@ -230,6 +249,8 @@ export interface VoiceLayerApi {
    * screen shows it so a glance tells "busy" from "frozen".
    */
   working: { sec: number; steps: number } | null;
+  /** The work stands still until he answers a question it asked out loud. */
+  waits: boolean;
   toggleMute: () => void;
   end: () => void;
   retryMic: () => void;
@@ -276,10 +297,28 @@ export const voiceWatchdog = {
 };
 
 /** Events the listener can perceive: the reply being said or shown. */
-const PERCEIVED_EVENTS = new Set(["stream-chunk", "voice-tts-start", "voice-tts-words", "voice-work", "voice-filler", "voice-tts"]);
+const PERCEIVED_EVENTS = new Set(["stream-chunk", "voice-tts-start", "voice-tts-words", "voice-work", "voice-filler", "voice-quick", "voice-tts"]);
 
 let turnSeq = 0;
 const nextId = (): string => `vt-${++turnSeq}`;
+
+function newAgentTurn(): AgentVoiceTurn {
+  return { kind: "agent", id: nextId(), at: Date.now(), karaoke: createKaraokeState(), settled: false, interrupted: false, failed: null, committedText: "", work: [] };
+}
+
+/** Something the agent said before this device had the call: whole, and long since played. */
+function saidTurn(l: { text: string; at?: number }): AgentVoiceTurn {
+  const turn = newAgentTurn();
+  appendDisplayText(turn.karaoke, l.text);
+  return { ...turn, at: l.at, settled: true, committedText: commitDisplayText(turn.karaoke, false) };
+}
+
+/** A quick reply's karaoke, as its latest voice-quick says: that text, those timings, nothing of before. */
+function loadQuick(karaoke: KaraokeState, text: string, timings: { words: string[]; start: number[]; end: number[] }): void {
+  Object.assign(karaoke, createKaraokeState());
+  appendDisplayText(karaoke, text);
+  ingestWordTimings(karaoke, timings);
+}
 
 export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
   const [phase, setPhase] = useState<VoicePhase>("off");
@@ -297,6 +336,7 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
   const dropPreviews = useRef<string[]>([]);
   const [dropError, setDropError] = useState<string | null>(null);
   const [interrupted, setInterrupted] = useState(false);
+  const [moved, setMoved] = useState(false);
   /**
    * Kept in state (not just read from voicemode) because the call log is
    * built AFTER the mic is released, by which point `activeVoiceStreamId()`
@@ -304,6 +344,7 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
    */
   const [voiceStreamId, setVoiceStreamId] = useState<string | null>(null);
   const [working, setWorking] = useState<{ sec: number; steps: number } | null>(null);
+  const [waits, setWaits] = useState(false);
   const [link, setLink] = useState<"ok" | "reconnecting">("ok");
   const [floor, setFloor] = useState<FloorState>("open");
   /** When the socket went down under a live call; 0 while it is up. */
@@ -335,25 +376,66 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
   /** When the recognizer first heard words of the utterance in progress (ms epoch), 0 between utterances. */
   const utteranceHeardAt = useRef(0);
 
+  /**
+   * This turn's fast lines, a holding one and the talker's own reply (CALL_TALKER): each its own
+   * message, never the current one — they sit before the full reply and stay cuttable until their
+   * words have played. Cleared when a real turn starts.
+   */
+  const quicks = useRef<AgentVoiceTurn[]>([]);
+  /** What the next answers wrote while the one before them is still being spoken: shown when their turn comes, never added to it. */
+  const ahead = useRef<Array<{ of: string; text: string }>>([]);
+
   const beginAgentTurn = useCallback((): AgentVoiceTurn => {
     const existing = agentTurn.current;
     if (existing && !existing.settled) return existing;
-    const turn: AgentVoiceTurn = {
-      kind: "agent",
-      id: nextId(),
-      karaoke: createKaraokeState(),
-      settled: false,
-      interrupted: false,
-      failed: null,
-      committedText: "",
-      work: [],
-    };
+    const turn = newAgentTurn();
     agentTurn.current = turn;
     setTurns((prev) => [...prev, turn]);
     return turn;
   }, []);
 
+  const write = useCallback((text: string, of?: string) => {
+    const turn = beginAgentTurn();
+    turn.of ??= of;
+    if (!appendDisplayText(turn.karaoke, text)) return;
+    turn.committedText = "";
+    setTurns((prev) => [...prev]);
+  }, [beginAgentTurn]);
+
+  /**
+   * Close the quick lines: each cut at what he heard if he cut into it, whole once it
+   * has played. Played means playback passed the last word of its FINAL
+   * timings: an estimate can end before the audio does, and a reply closed on
+   * one could no longer be trimmed by a barge-in. Not played yet: it stays open.
+   */
+  const settleQuickTurn = useCallback((interrupted: boolean) => quicks.current.forEach((turn) => {
+    if (turn.settled) return;
+    const playedBy = (t: number | null) => turn.final === true && t !== null && isFullySpoken(turn.karaoke, t);
+    if (!interrupted && !playedBy(voiceStreamPosition())) return;
+    const cut = interrupted && !playedBy(interruptPosition());
+    if (cut) {
+      turn.interrupted = true;
+      if (!turn.final) {
+        // Its timings are a guess: none of its words is known to have played. It holds none, on screen
+        // or in the record, until the real ones come; the gateway sends them on the cut.
+        turn.cutAt = interruptPosition();
+        Object.assign(turn.karaoke, createKaraokeState());
+        turn.committedText = "";
+        turn.settled = true;
+        setTurns((prev) => [...prev]);
+        return;
+      }
+      truncateAtInterrupt(turn.karaoke, interruptPosition());
+    }
+    turn.committedText = commitDisplayText(turn.karaoke, cut);
+    turn.settled = true;
+    const empty = !turn.committedText;
+    setTurns((prev) => (empty ? prev.filter((t) => t !== turn) : [...prev]));
+  }), []);
+
   const settleAgentTurn = useCallback((interrupted: boolean) => {
+    // The quick reply before it closes with it (cut only if he cut into it).
+    settleQuickTurn(interrupted);
     const turn = agentTurn.current;
     if (!turn || turn.settled) return;
     if (interrupted) {
@@ -379,8 +461,8 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
     // its last word, or the queue drained) must leave its own audio playing:
     // the karaoke clock can run ahead of what is still queued — word timings
     // that end early, or an audio clock that jumps when the phone first
-    // routes call audio — and stopping here is what cut the owner's first reply
-    // after "Loud and clear" while the rest of its text appeared.
+    // routes call audio — and stopping here would cut a reply
+    // while the rest of its text appears.
     // The next turn's voice-tts-start, a real turn starting (voice-thinking)
     // and a confirmed barge-in each stop whatever is still queued.
     if (interrupted) resetVoiceTurnAudio("interrupted");
@@ -389,7 +471,11 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
     // transcript that never happened.
     const empty = turn.karaoke.words.length === 0 && turn.karaoke.displayText.length === 0;
     setTurns((prev) => (empty ? prev.filter((t) => t !== turn) : [...prev]));
-  }, []);
+    const next = ahead.current.shift();
+    // He cut in: what was waiting behind it was cut with it, or brings its words when it is spoken.
+    if (interrupted) ahead.current = [];
+    else if (next) write(next.text, next.of);
+  }, [settleQuickTurn, write]);
 
   /** CALL FAILED TO START, naming what failed — never "blocked" for a non-refusal. */
   const failToStart = useCallback(() => {
@@ -418,10 +504,13 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
     setSharing(false);
     setRecording(null);
     setInterrupted(false);
+    setMoved(false);
     setVoiceStreamId(null);
     setMuted(false);
     setVoiceUplinkMuted(false);
     setWorking(null);
+    setWaits(false);
+    ahead.current = [];
     setLink("ok");
     setFloor("open");
     linkDownAt.current = 0;
@@ -545,11 +634,12 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
      event, and that is not a stall either. */
   const lastEventAt = useRef(0);
   const lastPerceivedAt = useRef(0);
-  const liveness = useRef<{ at: number; sinceMs: number; tools: number } | null>(null);
+  const liveness = useRef<{ at: number; sinceMs: number; tools: number; waiting?: boolean } | null>(null);
   useEffect(() => {
     if (!active) return;
     if (phase !== "thinking" && phase !== "speaking") {
       setWorking(null);
+      setWaits(false);
       return;
     }
     const now = Date.now();
@@ -580,6 +670,8 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
         return;
       }
       const beat = liveness.current;
+      // It waits for him once the question has been heard to its end.
+      setWaits(!draining && !!beat?.waiting);
       const busy =
         !draining &&
         t - lastPerceivedAt.current >= voiceWatchdog.quietMs &&
@@ -633,7 +725,7 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
       if (PERCEIVED_EVENTS.has(ev.type)) lastPerceivedAt.current = now;
       switch (ev.type) {
         case "voice-connection-lost":
-          // The socket carrying this call is gone. Since always-on slice 1 the
+          // The socket carrying this call is gone. The
           // gateway PARKS the call for a grace window instead of ending it, so
           // a live call waits: the header says RECONNECTING, the watchdog
           // pauses, and the socket that comes back claims the call by id
@@ -659,6 +751,14 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
           // The socket is back: claim the same call by id. The gateway answers
           // `voice-started` with `resumed`, or `voice-error` if the call is gone.
           if (linkDownAt.current) resumeVoiceMode();
+          break;
+
+        case "voice-moved":
+          endReason.current = "moved";
+          stopAgentAudio("moved");
+          setMoved(true);
+          setTurns([]); // the record belongs to the device it went to
+          setPhase("ended");
           break;
 
         case "voice-floor":
@@ -690,7 +790,7 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
               next[i] = { ...t, tag: verdict };
               return next;
             }
-            return text ? [...prev, { kind: "user", id: nextId(), text, tag: verdict }] : prev;
+            return text ? [...prev, { kind: "user", id: nextId(), at: Date.now(), text, tag: verdict }] : prev;
           });
           break;
         }
@@ -717,7 +817,9 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
             at: now,
             sinceMs: typeof ev.sinceMs === "number" ? ev.sinceMs : 0,
             tools: typeof ev.tools === "number" ? ev.tools : 0,
+            waiting: ev.waiting === true,
           };
+          if (ev.waiting !== true) setWaits(false);
           break;
 
         case "voice-started":
@@ -737,6 +839,9 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
             // and the snapshot says where things stand — the turn in flight,
             // the floor, the mute. Whatever the gateway held is replayed
             // right behind this event.
+            // Taken from another device: the clock and what was said so far come along.
+            if (typeof ev.startedAt === "number") startedAt.current = ev.startedAt;
+            if (Array.isArray(ev.said)) setTurns((ev.said as Array<{ role: string; text: string; at?: number }>).map((l) => (l.role === "user" ? { kind: "user" as const, id: nextId(), at: l.at, text: l.text } : saidTurn(l))));
             const gap = linkDownAt.current ? now - linkDownAt.current : 0;
             linkDownAt.current = 0;
             setLink("ok");
@@ -795,13 +900,12 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
           setProvisional("");
           utteranceHeardAt.current = 0;
           if (!text) break;
-          // Part seven: a commit alone no longer touches the reply. It may be
-          // a backchannel the gateway answers with silence ("Awesome." at
-          // 18:33Z cut a 15-second reply here). `voice-thinking`, sent only
+          // A commit alone no longer touches the reply. It may be
+          // a backchannel the gateway answers with silence ("Awesome."). `voice-thinking`, sent only
           // when a real turn starts, settles and stops the old reply instead;
           // a confirmed barge-in has already cut it.
           // The provisional line rides up into history as a real bubble (3C).
-          setTurns((prev) => [...prev, { kind: "user", id: nextId(), text }]);
+          setTurns((prev) => [...prev, { kind: "user", id: nextId(), at: Date.now(), text }]);
           break;
         }
 
@@ -814,6 +918,10 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
           // keeps its full text; one still unsettled is cut at what was heard.
           settleAgentTurn(true);
           resetVoiceTurnAudio("user-turn");
+          // A quick reply sent again is this turn's or a new one: never an earlier turn's.
+          // One still waiting for real timings never got them: it holds nothing, so it goes.
+          if (quicks.current.some((q) => q.cutAt !== undefined)) setTurns((prev) => prev.filter((t) => t.kind !== "agent" || t.cutAt === undefined));
+          quicks.current = [];
           setPhase("thinking");
           break;
 
@@ -823,6 +931,8 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
           deferredListening.current = false;
           resetVoiceTurnAudio("next-turn");
           setPhase("speaking");
+          // The next answer is on the air: the one before it is over, even when its last word was not timed.
+          if (ahead.current.length) settleAgentTurn(false);
           beginAgentTurn();
           break;
 
@@ -836,6 +946,43 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
             });
             setTurns((prev) => [...prev]);
           }
+          break;
+        }
+
+        case "voice-quick": {
+          // A holding line, or the talker's own reply (CALL_TALKER): its own message, word by word on
+          // the turn's clock, marked. Sent again (exact timings, or cut short by the full reply): replaces it.
+          if (typeof ev.text !== "string" || !Array.isArray(ev.words) || !Array.isArray(ev.start) || !Array.isArray(ev.end)) break;
+          const timings = { words: ev.words as string[], start: ev.start as number[], end: ev.end as number[] };
+          const known = quicks.current.find((q) => !!q.hold === (ev.hold === true));
+          if (known?.interrupted) {
+            // He cut into it: it holds what he heard, and a late update (in flight at the cut) must not bring back the rest.
+            // Cut on a guess, it waits for real timings: these, cut where he cut it.
+            if (known.cutAt === undefined || ev.final !== true) break;
+            const cutAt = known.cutAt;
+            delete known.cutAt;
+            loadQuick(known.karaoke, ev.text, timings);
+            truncateAtInterrupt(known.karaoke, cutAt);
+            known.committedText = known.karaoke.committedText;
+            setTurns((prev) => (known.committedText ? [...prev] : prev.filter((t) => t !== known)));
+            break;
+          }
+          const turn: AgentVoiceTurn = known ?? { ...newAgentTurn(), quick: true, ...(ev.hold === true ? { hold: true as const } : {}) };
+          loadQuick(turn.karaoke, ev.text, timings);
+          turn.final = ev.final === true;
+          // Closed whole on earlier timings: open again, so playback (or a barge-in) decides on these.
+          turn.settled = false;
+          // Nothing of it was said (cut before its first word, or its render failed with nothing sure): no message.
+          const gone = !ev.text.trim();
+          if (!known) quicks.current.push(turn);
+          // New: before this turn's full reply if it has already opened (its text can lead the line's audio).
+          const reply = agentTurn.current;
+          setTurns((prev) => {
+            if (gone) return prev.filter((t) => t !== turn);
+            if (known) return [...prev];
+            const at = reply ? prev.indexOf(reply) : -1;
+            return at < 0 ? [...prev, turn] : [...prev.slice(0, at), turn, ...prev.slice(at)];
+          });
           break;
         }
 
@@ -857,11 +1004,14 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
             if (!agentTurn.current && isDisplayReemission(lastSettledAgentText.current, ev.chunk)) {
               break;
             }
-            const turn = beginAgentTurn();
-            if (appendDisplayText(turn.karaoke, ev.chunk)) {
-              turn.committedText = "";
-              setTurns((prev) => [...prev]);
+            const of = typeof ev.turn === "string" ? ev.turn : undefined, now = agentTurn.current;
+            if (of && now?.of && now.of !== of && !now.settled) {
+              const waiting = ahead.current.find((a) => a.of === of);
+              if (waiting) waiting.text += ev.chunk;
+              else ahead.current.push({ of, text: ev.chunk });
+              break;
             }
+            write(ev.chunk, of);
           }
           break;
 
@@ -954,7 +1104,7 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
           break;
       }
     });
-  }, [active, beginAgentTurn, settleAgentTurn, failCall]);
+  }, [active, beginAgentTurn, settleAgentTurn, write, failCall]);
 
   /* ── Playback clock: karaoke settle + deferred listening ───────────── */
   useEffect(() => {
@@ -973,12 +1123,14 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
         // word — audio is buffered ahead of synthesis, so either alone is early.
         if (deferredListening.current && last && t >= last.end) settleAgentTurn(false);
       }
+      // A quick reply closes, whole, once its words have played (settleQuickTurn checks).
+      settleQuickTurn(false);
 
       settleIfDrained();
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [active, settleAgentTurn, settleIfDrained]);
+  }, [active, settleAgentTurn, settleQuickTurn, settleIfDrained]);
 
   /* ── Local barge-in: the glow must flip on the same frame ──────────── */
   useEffect(() => {
@@ -1029,6 +1181,15 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
     // is void inside startScreenShare, and the gateway checks the id.
     void startScreenShare(bot, () => setSharing(false), activeVoiceStreamId()).then((ok) => setSharing(ok));
   }, [bot, sharing]);
+  const shareAndRecord = useCallback(() => {
+    const callId = activeVoiceStreamId();
+    if (sharing || !callId) return;
+    void startScreenShare(bot, () => setSharing(false), callId).then((ok) => {
+      setSharing(ok);
+      // The mark on screen waits for the gateway's word, as with the button.
+      if (ok) sendVoiceControl({ type: "screen-record", bot, on: true, voiceStreamId: callId });
+    });
+  }, [bot, sharing]);
 
   /**
    * Part six: an image goes up first through the save-only upload (the same
@@ -1047,13 +1208,13 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
         return;
       }
       if (drop.mediaId && !drop.image) {
-        setTurns((prev) => [...prev, { kind: "user", id: nextId(), text: drop.text, dropped: true, image: drop.preview }]);
+        setTurns((prev) => [...prev, { kind: "user", id: nextId(), at: Date.now(), text: drop.text, dropped: true, image: drop.preview }]);
         sendVoiceControl({ type: "call-drop", bot, text: drop.text, mediaId: drop.mediaId, voiceStreamId: callId });
         return;
       }
-      const preview = drop.image ? URL.createObjectURL(drop.image) : undefined;
+      const picture = drop.image?.type.startsWith("image/"), preview = picture ? URL.createObjectURL(drop.image!) : undefined;
       if (preview) dropPreviews.current.push(preview);
-      setTurns((prev) => [...prev, { kind: "user", id: nextId(), text: drop.text, dropped: true, image: preview }]);
+      setTurns((prev) => [...prev, { kind: "user", id: nextId(), at: Date.now(), text: drop.image && !picture ? `[file: ${drop.image.name}] ${drop.text}`.trim() : drop.text, dropped: true, image: preview }]);
       if (!drop.image) {
         sendVoiceControl({ type: "call-drop", bot, text: drop.text, voiceStreamId: callId });
         return;
@@ -1063,7 +1224,7 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
         .then((r) => {
           if (activeVoiceStreamId() !== callId) return; // that call is over
           if (!r.ok) {
-            setDropError(translate("voice.err.imageUpload", { error: r.error }));
+setDropError(translate(picture ? "voice.err.imageUpload" : "voice.err.fileUpload", { error: r.error, name: drop.image!.name }));
             return;
           }
           sendVoiceControl({ type: "call-drop", bot, text: drop.text, mediaId: r.mediaId, voiceStreamId: callId });
@@ -1086,9 +1247,11 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
 
   const end = useCallback(() => {
     endReason.current ??= "end-button";
+    // Ended while the quick reply plays: it keeps only what played, as a cut does.
+    settleQuickTurn(true);
     stopAgentAudio("end-call");
     setPhase("ended");
-  }, []);
+  }, [settleQuickTurn]);
 
   const retryMic = useCallback(() => {
     // RETRY is a tap: the same audio priming the call button does (iOS).
@@ -1121,15 +1284,18 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
       recording,
       canRecord: sharing,
       toggleRecord,
+      shareAndRecord,
       toggleStandby,
       sendDrop,
       dropBusy,
       dropError,
       interrupted,
+      moved,
       voiceStreamId,
       link,
       floor,
       working,
+      waits,
       toggleMute,
       end,
       retryMic,
@@ -1148,15 +1314,18 @@ export function useVoiceLayer(bot: string, active: boolean): VoiceLayerApi {
       toggleShare,
       recording,
       toggleRecord,
+      shareAndRecord,
       toggleStandby,
       sendDrop,
       dropBusy,
       dropError,
       interrupted,
+      moved,
       voiceStreamId,
       link,
       floor,
       working,
+      waits,
       toggleMute,
       end,
       retryMic,
@@ -1171,20 +1340,23 @@ export function countTurns(turns: VoiceTurn[]): number {
 }
 
 /** Compact transcript for the call log card. */
-export function buildTranscript(turns: VoiceTurn[]): { role: "user" | "agent"; text: string }[] {
+export function buildTranscript(turns: VoiceTurn[]): { role: "user" | "agent"; text: string; quick?: true; at?: number }[] {
   return turns
     // Asides are not kept (§6): they leave with the screen.
-    .filter((t): t is UserVoiceTurn | AgentVoiceTurn => t.kind !== "aside")
+    .filter((t): t is UserVoiceTurn | AgentVoiceTurn => t.kind !== "aside" && !(t.kind === "agent" && t.hold))
     .map((t) =>
       t.kind === "user"
         ? {
             role: "user" as const,
+            ...(t.at ? { at: t.at } : {}),
             text: t.dropped
               ? `(dropped in) ${[t.image ? "[image]" : "", sanitizeForTranscript(t.text)].filter(Boolean).join(" ")}`
               : sanitizeForTranscript(t.text),
           }
         : {
             role: "agent" as const,
+            ...(t.at ? { at: t.at } : {}),
+            ...(t.quick ? { quick: true as const } : {}),
             // Work lines were shown, not said; the record keeps them, marked.
             text: [
               t.committedText || t.karaoke.committedText || sanitizeForTranscript(t.karaoke.displayText),

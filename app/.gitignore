@@ -1,5 +1,7 @@
 node_modules
 dist
+# The last release's server, built by onboarding/scripts/stage-previous.cjs
+/previous/
 # Pre-deploy dist snapshots (dist.bak-<handoff>-<timestamp>) — rollback ballast,
 # never source. Machine-local by design.
 dist.bak-*
@@ -8,6 +10,7 @@ dist.bak-*
 .env.bak*
 config/users.json
 config/operating-costs.json
+config/categories.json
 *.log
 logs/*
 !logs/.gitkeep

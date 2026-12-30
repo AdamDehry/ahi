@@ -1,10 +1,10 @@
 /* ============================================================
-   address.ts — "was that for me?", the two cheapest rules (slice 1).
+   address.ts — "was that for me?", the two cheapest rules.
 
    ALWAYS-ON-VOICE.md §3 layer 3 grows the ack judge a third verdict, ASIDE:
    an utterance that reached the recognizer on an open floor but was not said
    to Michael — the other half of a conversation in the room. The full judge
-   (thread context, diarization, register) is slice 2. This file is the two
+   (thread context, diarization, register) is not here. This file is the two
    rules that need no model and no context, in order:
 
      1. starts with the name                       → ADDRESSED, always
@@ -90,8 +90,8 @@ export function secondSpeakerReason(text: string, names: string[] = roomNames())
  * The two rules, in order. `addressedByName` short-circuits everything: a
  * sentence that starts with his name is for him however it continues.
  */
-export function judgeAddress(text: string, names: string[] = roomNames(), env: NodeJS.ProcessEnv = process.env): AddressVerdict {
-  if (wakeNameAt(text) >= 0) return { addressed: true, reason: "name" };
+export function judgeAddress(text: string, bot = "michael", names: string[] = roomNames(), env: NodeJS.ProcessEnv = process.env): AddressVerdict {
+  if (wakeNameAt(text, bot) >= 0) return { addressed: true, reason: "name" };
   // CALL_ASIDE=off: every open-floor line is for Michael (lines of his were marked aside).
   const v = (env.CALL_ASIDE ?? "on").toLowerCase();
   if (v === "off" || v === "false" || v === "0") return { addressed: true, reason: "default" };

@@ -19,10 +19,15 @@
  * gateway state dir). Nothing else writes it — the same single-writer rule
  * as the message store.
  */
+import { isRecords, readState } from "../state-read.js";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { isAspect, isMediaFile, type Aspect, type StudioEngine } from "./engines.js";
+import { personName } from "../person-names.js";
+
+/** Where one person's jobs are kept, for whoever makes them, shows them or looks at them. */
+export const jobsOf = (root: string, userId: string): string => join(root, personName(userId));
 
 export const MAX_RUNNING = 3;
 /**
@@ -176,6 +181,7 @@ export class StudioJobs {
   private readonly jobs: StudioJob[] = [];
   /** Running at the last stop, marked lost at load; their cards still need settling. */
   private recoveredLost: StudioJob[] = [];
+  private unread = true;
   private readonly aborts = new Map<string, AbortController>();
   private readonly now: () => number;
   private readonly log: (line: string) => void;
@@ -192,10 +198,9 @@ export class StudioJobs {
 
   private load(): void {
     const p = this.deps.statePath;
-    if (!p || !existsSync(p)) return;
+    if (!p) return;
     try {
-      const saved = JSON.parse(readFileSync(p, "utf8")) as StudioJob[];
-      if (!Array.isArray(saved)) return;
+      const saved = readState<StudioJob[]>(p, (v) => (isRecords<StudioJob>(v)?.every((j) => typeof j.id === "string" && typeof j.status === "string") ? v : undefined)) ?? [];
       let lost = 0;
       for (const j of saved) {
         // A job that was running when the gateway stopped cannot finish now.
@@ -207,15 +212,17 @@ export class StudioJobs {
           lost++;
         }
         // Lost now, or ended but stopped before its card was updated.
-        if (j.pendingCard) this.recoveredLost.push(j);
-        this.jobs.push(j);
       }
+      // All of it, or none: only a list that came in whole is ever written back.
+      this.recoveredLost.push(...saved.filter((j) => j.pendingCard));
+      this.jobs.push(...saved);
+      this.unread = false;
       if (lost) {
         this.log(`${lost} job(s) were running at the last stop and are marked lost`);
         this.save();
       }
     } catch (err) {
-      this.log(`state unreadable, starting empty: ${(err as Error).message}`);
+      this.log(`the jobs from before cannot be read, and their list is left as it is: ${(err as Error).message}`);
     }
   }
 
@@ -231,6 +238,13 @@ export class StudioJobs {
     }
     const p = this.deps.statePath;
     if (!p) return;
+    // The jobs from before could not be read at the start: they come in now, or the file stays as it is.
+    if (this.unread) {
+      const mine = this.jobs.splice(0);
+      this.load();
+      this.jobs.push(...mine);
+      if (this.unread) return;
+    }
     try {
       mkdirSync(dirname(p), { recursive: true });
       const tmp = `${p}.tmp`;
@@ -294,7 +308,7 @@ export class StudioJobs {
     const id = `sj-${at.getTime().toString(36)}-${randomUUID().slice(0, 4)}`;
     const day = at.toISOString().slice(0, 10);
     const hms = at.toISOString().slice(11, 19).replace(/:/g, "");
-    const outDir = join(this.deps.root, userId, day, `${hms}-${slugify(spec.ask || spec.prompt)}-${id.slice(-4)}`);
+    const outDir = join(jobsOf(this.deps.root, userId), day, `${hms}-${slugify(spec.ask || spec.prompt)}-${id.slice(-4)}`);
     try {
       mkdirSync(outDir, { recursive: true });
       writeFileSync(join(outDir, "job.json"), JSON.stringify({ id, engine: spec.engine, n: spec.n, ask: spec.ask, labels: spec.labels, refs: spec.refs, aspect: spec.aspect, guide: spec.guide, step: spec.step, startedAt: at.toISOString() }, null, 1));
@@ -315,7 +329,7 @@ export class StudioJobs {
     return { ok: true, job };
   }
 
-  /** Stop a running job (the owner: "drop that one"). */
+  /** Stop a running job ("drop that one"). */
   cancel(id: string): boolean {
     const a = this.aborts.get(id);
     if (!a) return false;

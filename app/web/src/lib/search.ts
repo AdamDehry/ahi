@@ -1,5 +1,5 @@
 /* ============================================================
-   search.ts — inline search, the app half (10/21).
+   search.ts — inline search, the app half.
 
    The browser never holds the search key and never loads a result's
    picture from its own site (the CSP says img-src 'self'): every search

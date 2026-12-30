@@ -221,6 +221,8 @@ export function buildCallRecap(messages: MessageEvent[], opts: ThreadTailOptions
 /** " (sent files: a.mp3, b.pdf)" on a message an agent posted with files —
  *  so the agent remembers what it sent, by name, even with no caption. */
 function sentFiles(m: MessageEvent): string {
+  if (m.meta?.shown) return " (a file you put on the screen)";
+  if (m.meta?.page) return " (a web page you offered; it opens only if they tap it)";
   if (!m.meta?.agentFiles) return "";
   const files = m.mediaList?.length ? m.mediaList : m.media ? [m.media] : [];
   return files.length ? ` (sent files: ${files.map((f) => f.originalName).join(", ")})` : "";

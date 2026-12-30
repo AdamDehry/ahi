@@ -6,7 +6,7 @@
  *              the brief's own `tag:` header when it has one
  *   records    the gateway's foreman status timeline (plain sentences, rail-checked)
  *   review     the review desk's cards (waiting / decided / done)
- *   activity   mission-control/ACTIVITY_FEED.md headings ("## 2026-10-19 13:32 — AHI tech radar")
+ *   activity   mission-control/ACTIVITY_FEED.md headings ("## 2026-01-05 13:32 — Weekly review")
  *   decisions  decisions.jsonl (decisions.ts)
  *
  * The interface is what compose.ts sees; tests hand it fakes. A reader that
@@ -14,9 +14,10 @@
  * empty feed from an outage (an outage must not prune read marks).
  */
 import { existsSync, readFileSync, statSync } from "fs";
-import { homedir } from "os";
+import { osPath } from "../ai-root.js";
 import { join, resolve } from "path";
 import { readBuilds } from "../review/ledger.js";
+import { isRoundEnd } from "../foreman-messages/record.js";
 import type { TimelineEntry } from "../foreman-messages/timeline.js";
 import { wallTimeToUtc } from "../local-time.js";
 import { readDecisions, type Decision } from "./decisions.js";
@@ -117,7 +118,7 @@ export interface DefaultSourceOptions {
 
 export function defaultActivityPath(): string {
   const o = process.env.SCHEDULE_ACTIVITY_FEED;
-  return o ? resolve(o) : resolve(homedir(), "AHI/AHI_OS/mission-control/ACTIVITY_FEED.md");
+  return o ? resolve(o) : osPath("mission-control/ACTIVITY_FEED.md");
 }
 
 export function defaultSources(o: DefaultSourceOptions): ScheduleSources {
@@ -160,7 +161,7 @@ export function defaultSources(o: DefaultSourceOptions): ScheduleSources {
         const r = e.record;
         const at = new Date(r.at ?? e.ts);
         if (!Number.isFinite(at.getTime())) continue;
-        out.push({ id: r.id, at, kind: r.kind, title: r.title, finished: r.finished, now: r.now, question: r.question });
+        out.push({ id: r.id, at, kind: isRoundEnd(r) ? "progress" : r.kind, title: r.title, finished: r.finished, now: r.now, question: r.question });
       }
       return out.sort((a, b) => a.at.getTime() - b.at.getTime());
     },

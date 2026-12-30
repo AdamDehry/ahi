@@ -4,7 +4,7 @@ import { BOT_LABELS } from "../lib/types";
 import { renderMarkdown } from "../lib/markdown";
 import { DigestCard } from "./panel";
 import { splitBuildsBlock } from "./panel/digest";
-import { actions } from "../store";
+import { actions, type DeliveryStatus } from "../store";
 import { flushOutbox } from "../lib/outbox";
 import MediaAttachment from "./MediaAttachment";
 import SentGrid from "./SentGrid";
@@ -13,6 +13,19 @@ import SearchCard from "./search/SearchCard";
 import StudioCard from "./studio/StudioCard";
 import { useMessageActions } from "./useMessageActions";
 import { locale, t as translate, useT, type Key } from "../i18n";
+import { retryVoiceNote } from "../lib/voice-outbox";
+
+/** Where one of the user's own messages stands. "waiting"/"sending" = still on the device; "failed" = refused. */
+export type BubbleStatus = "waiting" | "sending" | "failed" | DeliveryStatus;
+
+const STATUS_KEY: Record<BubbleStatus, Key> = {
+  waiting: "chat.status.waiting",
+  sending: "chat.sendingCaps",
+  sent: "chat.status.sent",
+  received: "chat.status.received",
+  answering: "chat.status.answering",
+  failed: "chat.notSent",
+};
 
 function formatTime(ts: string): string {
   return new Date(ts).toLocaleTimeString(locale(), { hour: "numeric", minute: "2-digit" });
@@ -77,9 +90,11 @@ function SentText({ id, text }: { id: string; text: string }) {
  */
 const MessageBubble = memo(function MessageBubble({
   msg,
+  status,
   onOpenVoiceSession,
 }: {
   msg: LocalMessage;
+  status?: BubbleStatus;
   onOpenVoiceSession?: (record: VoiceSessionMeta) => void;
 }) {
   const t = useT();
@@ -136,24 +151,30 @@ const MessageBubble = memo(function MessageBubble({
   const cargo = msg.mediaList && msg.mediaList.length > 1 ? msg.mediaList : null;
 
   if (isUser) {
-    const status = msg.failed ? " failed" : msg.pending ? " pending" : "";
+    const failed = status === "failed" || !!msg.failed;
+    const stateClass = failed ? " failed" : msg.pending ? " pending" : "";
     // "The crossing" (lock v4): a bubble that has just formed around cargo
     // runs the seam around its border ONCE and then resolves to the standard
     // hairline. It is keyed to the pending window, so it cannot re-trigger on
     // a re-render after the send is reconciled.
     const crossing = cargo && msg.pending ? " crossing" : "";
     const retry = () => {
-      if (!msg.failed || !msg.localId) return;
-      actions.retrySend(msg.bot, msg.localId);
-      flushOutbox();
+      if (!failed) return;
+      // A voice note retries from its recording on the device; a typed message from the outbox.
+      const noteId = isVoice ? msg.localId ?? msg.meta?.clientMessageId : undefined;
+      if (noteId?.startsWith("voice-")) void retryVoiceNote(noteId);
+      else if (msg.localId) {
+        actions.retrySend(msg.bot, msg.localId);
+        flushOutbox();
+      }
     };
     return (
       <div className="row-user">
         <div
-          className={`bubble-user${status}${isVoice ? " has-voice" : ""}${cargo ? " has-cargo" : ""}${crossing}`}
-          onClick={msg.failed ? retry : undefined}
-          role={msg.failed ? "button" : undefined}
-          title={msg.failed ? t("chat.tapToRetry") : undefined}
+          className={`bubble-user${stateClass}${isVoice ? " has-voice" : ""}${cargo ? " has-cargo" : ""}${crossing}`}
+          onClick={failed ? retry : undefined}
+          role={failed ? "button" : undefined}
+          title={failed ? t("chat.tapToRetry") : undefined}
           {...actionProps}
         >
           {cargo ? (
@@ -169,8 +190,11 @@ const MessageBubble = memo(function MessageBubble({
         {/* Step 5 #2: the agent-time treatment under the owner's own bubble —
             text, voice, and media sends alike. Status spans stay. */}
         <span className="user-time mono-label">{formatTime(msg.timestamp)}</span>
-        {msg.pending && <span className="bubble-status mono-label">{t("chat.sendingCaps")}</span>}
-        {msg.failed && <span className="bubble-status failed mono-label">{t("chat.notSent")}</span>}
+        {(status || failed) && (
+          <span className={`bubble-status mono-label${failed ? " failed" : ""}`} data-status={failed ? "failed" : status}>
+            {failed && msg.meta?.transcriptFailed ? t("chat.status.noWords") : t(STATUS_KEY[failed ? "failed" : status!], { name: (BOT_LABELS[msg.bot] ?? msg.bot).toUpperCase() })}
+          </span>
+        )}
         {(msg.cancelled || msg.meta?.turnStatus === "cancelled") && <span className="bubble-status cancelled mono-label">{t("chat.messageCanceled")}</span>}
         {(msg.steered || msg.meta?.turnStatus === "steered") && <span className="bubble-status cancelled mono-label">{t("chat.responseSteered")}</span>}
         {menu}

@@ -8,6 +8,8 @@ import type { BotInstance } from "../../telegram.js";
 import type { UserConfig } from "../../users.js";
 import { userCanAccessAgent } from "../../users.js";
 import { resolveUser, tagDashboardMessageForBot } from "../../dashboard.js";
+import { prefsOf } from "../../app-next/prefs.js";
+import { heldTurn } from "../../app-next/turn.js";
 import { broadcastEvent, isVoiceModeEnabled, type VoiceSessionRecord } from "../../websocket.js";
 import { invokeAgent } from "../../claude-invoke.js";
 import { withBotSlot, ConcurrencyCapError } from "../../concurrency.js";
@@ -56,8 +58,8 @@ import {
    A call's card is written here through the SAME writer the native call
    uses (index.ts hands it in), so the thread, the call recap and the
    retrieval corpus see one kind of card — the moment the call is over, by
-   whichever signal comes first (10/22: the upstream close alone came
-   2.5–4.5 min after the app had lost the call):
+   whichever signal comes first (the upstream close alone can come
+   minutes after the app had lost the call):
      - the app says so (`ended` / `disconnected` client events);
      - ElevenLabs says so: while the upstream is quiet, the conversation API
        is asked every ELEVEN_STATUS_POLL_MS whether the call is still going;
@@ -201,7 +203,7 @@ export function installElevenTransport(app: Hono, deps: ElevenTransportDeps) {
     const body = (await c.req.json().catch(() => ({}))) as { bot?: unknown };
     const bot = typeof body.bot === "string" ? body.bot : "";
     if (!bot || !userCanAccessAgent(user, bot) || !isVoiceModeEnabled(bot)) return c.json({ transport: "native", reason: "not-allowed" }, 403);
-    if (callTransportFor(bot) !== "elevenlabs") return c.json({ transport: "native" });
+    if (callTransportFor(bot, process.env, prefsOf(user.userId).engine === "second") !== "elevenlabs") return c.json({ transport: "native" });
     sweep();
     const voiceStreamId = `eleven-${Date.now()}-${randomBytes(3).toString("hex")}`;
     try {
@@ -216,7 +218,7 @@ export function installElevenTransport(app: Hono, deps: ElevenTransportDeps) {
         warmGates.set(voiceStreamId, g);
       }
       console.log(`[eleven] ${voiceStreamId} token minted for ${bot} in ${Date.now() - t0}ms`);
-      // The owner's call: an opener on connect ("Yeah."), or nothing until he speaks.
+      // He decides: an opener on connect ("Yeah."), or nothing until he speaks.
       const firstMessage = (process.env.ELEVENLABS_FIRST_MESSAGE ?? "").trim().slice(0, 200);
       return c.json({ transport: "elevenlabs", conversationToken: token, conversationId, voiceStreamId, ...(firstMessage ? { firstMessage } : {}) });
     } catch (err) {
@@ -371,11 +373,13 @@ export function installElevenTransport(app: Hono, deps: ElevenTransportDeps) {
         }
         // The call lane: a live call's turn is never refused for chat or wake
         // work, and a superseded turn frees its slot the moment it is aborted.
+        const base: ReturnType<typeof voiceTurnInvokeOptions> & { extraSystemHint?: string } = talkLane ? callTurnInvokeOptions(instance.config, user, voiceStreamId) : voiceTurnInvokeOptions(instance.config, user, voiceStreamId);
         const result = await withBotSlot(bot, () =>
-          invokeAgent({
+          heldTurn(user, bot, base.extraSystemHint, (held) => invokeAgent({
             // Same brain, same memory, same session scope as a native call
             // (plus, with the talk lane, the talk-before-work rule).
-            ...(talkLane ? callTurnInvokeOptions(instance.config, user, voiceStreamId) : voiceTurnInvokeOptions(instance.config, user, voiceStreamId)),
+            ...base,
+            ...held,
             message: tagDashboardMessageForBot(screenPick ? `${message}\n\n${screenPick.note}` : message, bot, user),
             sessionMap: instance.sessionMap,
             config: deps.config,
@@ -385,11 +389,11 @@ export function installElevenTransport(app: Hono, deps: ElevenTransportDeps) {
               if (e.type === "stream-chunk" && e.chunk) onChunk(e.chunk);
               else if (e.type === "stream-tool-use") onToolUse();
             },
-          }),
+          })),
           { lane: "call", signal },
         );
         // Files and bills handed over on the call land in the chat, as in text.
-        result.response = takeSentinelFiles(result.response, { userId: user.userId, admin: user.admin, bot });
+        result.response = takeSentinelFiles(result.response, { userId: user.userId, admin: user.admin, bot, may: result.may });
         return { response: result.response, cost: result.cost, inputTokens: result.inputTokens, outputTokens: result.outputTokens };
       },
       talkLane,

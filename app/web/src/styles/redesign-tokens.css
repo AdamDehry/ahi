@@ -1,5 +1,5 @@
 /* ============================================================================
-   AHI REDESIGN — FINAL palette over the existing semantic tokens (slice 1).
+   AHI REDESIGN — FINAL palette over the existing semantic tokens.
    The app's components reference semantic tokens (--bg, --surface, --text-*,
    --accent-*, --agent-*), so remapping them here moves every existing view
    onto the FINAL design at once. Values are the prototype's final COMPUTED

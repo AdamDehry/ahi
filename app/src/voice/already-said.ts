@@ -1,14 +1,12 @@
 /* ============================================================
-   already-said.ts — an answer he already heard is not said again
-   (the owner, live call 10/27 15:14).
+   already-said.ts — an answer he already heard is not said again.
 
    The case: he asks, the answer is written, and he hears it only as he
    finishes adding to his question (ElevenLabs pays an owed answer on his next
    words). The add-on then started a fresh turn: a holding line ("that's a
    fair thing to untangle, pulling it together") and a second answer covering
-   the same ground. The 10/22 fix ("two paragraphs", 475a4d1) handled this as a
-   revision; 4c2a473 (10/23) made a grown line a FRESH line once its answer
-   had finished, and the repeat came back.
+   the same ground. Treating it as a revision is not enough:
+   once its answer had finished, a grown line is a fresh one.
 
    The rule now, in code:
      · the answer he just heard goes to the main turn as already said

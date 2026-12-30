@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * memory_fetch — H-034 memory loader.
+ * memory_fetch — memory loader.
  *
  * Lazy-load AHI memory addressed by (gate, root). Reads:
  *   - the canonical address book at

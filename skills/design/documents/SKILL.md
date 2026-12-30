@@ -36,11 +36,11 @@ Pass `--out-dir <folder>` to every generator: the folder your turn's files note 
 - Call them by their full shelf path in chat turns.
 - Dependencies: `markdown` + `weasyprint` (PDF, booklet), `openpyxl` (Excel), from the miriam-docs venv. A missing module exits 2 with the pip line to run.
 - Shebangs may point at a venv that is not on this machine; always run with an explicit interpreter.
-- The output folder is per principal; do not repoint it without checking the principal filter (gate R-1 / F-32).
+- The output folder is per principal; do not repoint it without checking the principal filter.
 
 ## Rulings this depends on
 
-- R-1 / F-32 (principal privacy filter stays fleet-wide).
+- The principal privacy filter stays fleet-wide.
 
 ## Related skills
 

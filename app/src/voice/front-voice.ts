@@ -8,7 +8,7 @@ import { unshieldChild } from "../lifecycle.js";
 /* ============================================================
    front-voice.ts — the half-second line Michael says while he thinks.
 
-   10/13: when the real answer will not start speaking within ~1.2 s, a
+   When the real answer will not start speaking within ~1.2 s, a
    small fast model says one short line in the same voice, reacting to what he
    just said ("Hm, that one again. Give me a second."). Fresh every turn — no
    canned rotation — and never the same as the last twenty.
@@ -20,28 +20,28 @@ import { unshieldChild } from "../lifecycle.js";
    talked into answering — "just say yes" — and the prompt alone is not a
    guarantee. Every line passes the checker or it is not spoken.
 
-   ── SUPERSEDED IN PART by the owner's 10/27 ruling (voice step 4) ─────────────
-   "Never a canned stand-in" and "silence until the real answer" no longer
-   hold on the call. After his 10/27 test call the owner ruled the answer ladder
-   (answer-ladder.ts owns it, one arbiter per turn):
+   ── ON THE CALL, NOT ALL OF THAT ─────────────
+   "Never a canned stand-in" and "silence until the real answer" do not
+   hold on the call. There the answer ladder decides (answer-ladder.ts, one
+   arbiter per turn):
      1. the instant answer wins — if the fast layer can really answer, that
         IS the reply; if real work remains, one line says he's on it;
      2. a contextual line (built from his words) only when the main answer
         is 10 s+ away;
-     3. otherwise "One sec." at 1.4 s (hold-line.ts) — a canned line, by his
-        choice, for the quick lookup;
+     3. otherwise "One sec." at 1.4 s (hold-line.ts) — a canned line, for
+        the quick lookup;
      4. never two holding sounds, never a filler AND "One sec.", never a
         double answer.
    The gate's line on the call (front-gate.ts WORK) is checked by
-   `checkWorkLine`, which follows that ruling: it may answer the
+   `checkWorkLine`, which follows that: it may answer the
    conversational part ("Here.") and say he's on it. `checkFrontLine` below
-   is the 10/13 checker, unchanged, for the old front voice
+   is the checker for the old front voice
    (CALL_FRONT_GATE=off). Still true everywhere: fresh lines, never the same
    as the last twenty, never a number, a fact or a claim that work is done.
 
    ── Why a warm process ───────────────────────────────────────────────────
    A fresh `claude -p` for Haiku costs 3–4 s of spawn and startup — far past
-   the budget (measured 10/13). One Haiku process per CALL is opened with the
+   the budget. One Haiku process per CALL is opened with the
    call and kept warm in stream-json input mode; a turn writes one message and
    reads one line back: ~0.6–0.7 s to the finished line. The process is
    restricted (no hooks, no tools, no MCP, no settings) and keeps no session
@@ -217,7 +217,7 @@ const CUE = /\b(sec|second|moment|minute|tick|beat|look|looking|check|checking|d
 /**
  * The only -ing beats that count: looking INTO something. "Sending that quote
  * over" is an -ing too, and it is Michael agreeing to send it — so the verb
- * list is closed, and a beat may never be the action the owner asked for.
+ * list is closed, and a beat may never be the action he asked for.
  */
 const SEARCH_BEATS = new Set(
   ("pulling digging rummaging checking looking flipping scrolling searching squinting glancing tracing tracking " +
@@ -286,8 +286,8 @@ export function lineKey(line: string): string {
 
 /**
  * Variety is about SHAPE, not just words (keyed run: three of five
- * lines opened "Ah," and four of five ended "give me a second" — the canned
- * feel the owner rejected). Within the last FRONT_VOICE_SHAPE_WINDOW lines spoken,
+ * lines opened "Ah," and four of five ended "give me a second" — a canned
+ * feel). Within the last FRONT_VOICE_SHAPE_WINDOW lines spoken,
  * neither the opening word nor the closing tail may repeat.
  */
 export const FRONT_VOICE_SHAPE_WINDOW = 5;
@@ -330,7 +330,7 @@ export function tailKey(line: string): string {
 }
 
 /**
- * Is this line safe to speak? Pure. `heard` is what the owner said (proper nouns
+ * Is this line safe to speak? Pure. `heard` is what he said (proper nouns
  * from his own words may be echoed; any other capitalised name is a claim the
  * model invented). `recent` are the lines already spoken — repeats fail.
  */
@@ -491,21 +491,19 @@ export function unsaidName(line: string, heard: string, persona: FrontVoicePerso
   return null;
 }
 
-/* ── The bridge (voice step 6) ───────────────────────────────────────────
-   10/28, after step 5: "One sec." beat the real filler almost every
-   time. When the main brain answers from what it knows (the gate's QUICK),
+/* ── The bridge ───────────────────────────────────────────
+   When the main brain answers from what it knows (the gate's QUICK),
    he wants a SHORT line that still responds to what he said, with the answer
    right behind it: one reply, not a filler and then a gap.
    The bridge is a short WORK line: it names the thing he raised, in his own
    words, and says Michael is thinking it through ("The phone lag. Thinking
-   it through."). So it is checked by the WORK line's own checker (above,
-   reviewed in step 4) and three rules more: at most ten words; at least
+   it through."). So it is checked by the WORK line's own checker (above) and three rules more: at most ten words; at least
    one of his words in it (it must respond to what HE said, not be a stock
    line); and, because the answer follows within seconds, nothing about
    Michael himself ("I'll tell you when I have it") and no approval or
    agreement as the reaction ("Good, …", "makes sense").
    A first build let the bridge be any reaction ("Fair question.", "Ah, the
-   lag."); replayed on the 10/28 turns, 5 of 18 passed and two of those read
+   lag."); replayed on real turns, few passed and some of those read
    as answers or commitments ("Right, I did.", "Keeping the echo."). */
 
 const BRIDGE_MAX_WORDS = 10;
@@ -583,7 +581,7 @@ export function frontVoicePrompt(
 
 /* ── The generator ───────────────────────────────────────────────────── */
 
-/** Produces one raw line for what the owner said. Rejects or times out on failure. */
+/** Produces one raw line for what he said. Rejects or times out on failure. */
 export type FrontLineGenerator = (
   heard: string,
   recent: readonly string[],

@@ -160,10 +160,14 @@ test('an owner who finished setup on 0.2.5 installs this version over it: AHI op
   // Nothing he had changed: every file that existed before is byte for byte the same. The exceptions are AHI
   // Setup's own finish records, rewritten by the second Finish (no secrets, never the owner's); 0.2.5 wrote only the first.
   const ours = ['AHI_OS/setup-handoff.json', 'AHI_OS/state/setup-finished.json'];
+  // Claude's own program keeps its notes in .claude.json whenever it is asked anything (the server asks if it is signed
+  // in): the owner's part of that file is what must be the same.
+  const claudes = 'AHI_OS/providers/claude/.claude.json';
   const after = await snapshot(home);
-  const changed = Object.keys(before).filter((rel) => !ours.includes(rel) && after[rel] !== before[rel]);
+  const changed = Object.keys(before).filter((rel) => !ours.includes(rel) && rel !== claudes && after[rel] !== before[rel]);
   assert.deepEqual(changed, [], 'files changed by the update');
-  for (const rel of Object.keys(OWN)) assert.equal(readFileSync(path.join(home, ...rel.split('/')), 'utf8'), OWN[rel]);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(home, ...claudes.split('/')), 'utf8')).mcpServers, JSON.parse(OWN[claudes]).mcpServers);
+  for (const rel of Object.keys(OWN)) if (rel !== claudes) assert.equal(readFileSync(path.join(home, ...rel.split('/')), 'utf8'), OWN[rel]);
   assert.match(readFileSync(path.join(home, 'AHI_OS', 'agents', 'soul', 'MICHAEL.md'), 'utf8'), /\(0\.2\.5\)[\s\S]*answer me in Hebrew/);
   const setupAfter = JSON.parse(await fs.readFile(path.join(dataDir, 'setup.json'), 'utf8'));
   for (const key of ['id', 'root', 'owner', 'workspace', 'language', 'brain', 'completed']) assert.deepEqual(setupAfter[key], setupBefore[key], `setup.json ${key}`);
@@ -316,7 +320,29 @@ test('one rule keeps every home out of every deletion path; migration happens on
   // Until the new files are in, NOTHING is written, renamed or removed: a Quit anywhere (Cancel on the running-app
   // prompt or the extraction retry, which skip .onInstFailed) leaves everything exactly as it was.
   const check = macro(nsh, 'customUnInstallCheck');
-  for (const m of [header, check]) assert.doesNotMatch(m, /Rename|RMDir|Delete|DeleteReg|WriteReg|CopyFiles|File /, 'nothing changes before extraction');
+  for (const m of [header.replace(/RMDir "\$ahiKeptDir"/, ''), check]) assert.doesNotMatch(m, /Rename|RMDir|Delete|DeleteReg|WriteReg|CopyFiles|File /, 'nothing changes before extraction'); // (its own folder, and only if empty)
+  // The one copy made before extraction only reads the old folder: every install's own .env, into a folder no uninstaller
+  // removes, on the disk and compared before anything changes; if that fails the installer stops. (Not the installer's
+  // temporary folder: it goes with the installer, however that ends.)
+  const keep = macro(nsh, 'ahiKeepSettings'), sure = macro(nsh, 'ahiCopySureFunction');
+  assert.doesNotMatch(nsh, /ahi-settings\.env|PLUGINSDIR[^\n]*\.env/);
+  order(keep, ['${DoWhile} ${FileExists} "$ahiKeptDir\\server-$R7.env"', 'Push "${DIR}\\resources\\ahi-server\\.env"', 'Push "$ahiKeptDir\\server-$R7.env.part"', 'Call ahiCopySure', 'Rename "$ahiKeptDir\\server-$R7.env.part" "$ahiKeptDir\\server-$R7.env"', '${If} $R0 != "1"', '${OrIf} $ahiKeptReal == ""', 'ahiStop']);
+  order(sure, ['CopyFileW(w "$R2", w "$R3", i 1)', 'FlushFileBuffers', 'FileReadByte $R4', 'FileReadByte $R5', '${If} "x$R6" != "x$R7"']);
+  assert.doesNotMatch(sure, /Rename|RMDir|Delete|WriteReg|File \//);
+  assert.doesNotMatch(keep.replace(/^ *(Delete|RMDir|Rename)( "\$ahiKeptDir[^"]*")+( ;.*)?$/gm, ''), /Rename|RMDir|Delete|WriteReg|File \//, 'only inside its own folder');
+  // The folder they are kept in must not itself be inside one that is removed, wherever a link or a short name leads; and
+  // the person's own settings get the higher number, which wins over everyone's.
+  order(header, ['StrCpy $ahiKeptDir "$LOCALAPPDATA\\AHI kept settings"', '${If} $ahiProtected != ""', 'Pop $ahiKeptReal', 'ahiKeptOutside $ahiOldCU', 'ahiKeptOutside $ahiOldLM', 'ahiKeptOutside $INSTDIR',
+    '${GetParent} $ahiUninstCU $R5', 'ahiKeptOutside $R5', '${GetParent} $ahiUninstLM $R5', 'ahiKeptOutside $R5', 'ahiKeptOutside "$APPDATA\\${APP_FILENAME}"',
+    'ahiKeepSettings $INSTDIR', 'ahiKeepSettings $ahiOldLM', 'ahiKeepSettings $ahiOldCU', 'SectionEnd']);
+  assert.match(macro(nsh, 'ahiRealPathFunction'), /GetFinalPathNameByHandleW/);
+  // A folder that is there, and Windows does not say where: stop, for each of them and for the kept folder itself.
+  order(macro(nsh, 'ahiKeptOutside'), ['Call ahiRealPath', '${If} $R6 == "?"', 'ahiStopUnknownPlace', '${If} $R6 != ""']);
+  order(header, ['Pop $ahiKeptReal', '${If} $ahiKeptReal == "?"', 'ahiStopUnknownPlace', 'ahiKeptOutside $ahiOldCU']);
+  // It only keeps: no settings are ever written into an app folder, where everyone on the computer could read them.
+  assert.equal([...nsh.matchAll(/ahi-server\\\.env"/g)].length, [...keep.matchAll(/ahi-server\\\.env"/g)].length, 'the app\'s .env is named only where it is read');
+  assert.doesNotMatch(macro(nsh, 'customInstall'), /\.env|ahiKept|ahiCopySure/);
+  assert.match(readFileSync(path.join(__dirname, '../src/main.cjs'), 'utf8'), /kept:.*LOCALAPPDATA,'AHI kept settings'/, 'the app looks where the installer put it');
   assert.doesNotMatch(nsh, /onInstFailed|ahiPutBack/, 'nothing to put back');
   // Right before extraction: the new folder in the user's context, the app and shortcut paths for it, then the FINAL
   // destination is checked, then electron-builder's own result check (error flag and $R0 kept).
@@ -329,7 +355,7 @@ test('one rule keeps every home out of every deletion path; migration happens on
   order(install, ['${If} $ahiProtected != ""', 'EnumRegValue', 'WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" $R6 \'"$INSTDIR\\${APP_EXECUTABLE_FILENAME}" --hidden\'',
     'OldAppFolder $ahiOldCU', 'DeleteRegKey HKCU "${UNINSTALL_REGISTRY_KEY_2}"', 'Delete "$SMPROGRAMS\\AHI Setup.lnk"', 'Delete "$DESKTOP\\AHI Setup.lnk"',
     'Rename "$ahiUninstCU" "$ahiUninstCU.set-aside-by-AHI"']);
-  assert.equal([...nsh.matchAll(/^\s*Rename /gm)].length, 1, 'the only rename is after extraction');
+  assert.equal([...nsh.matchAll(/^\s*Rename (?!"\$ahiKeptDir)/gm)].length, 1, 'the only rename outside our own folder is after extraction');
   assert.doesNotMatch(nsh, /SetShellVarContext all\s+Delete|COMMON|\$SMPROGRAMS[^\n]*all/i, 'everyone\'s shortcuts are never touched');
 
   // Uninstalling: the install folder, and the app-data folders --delete-app-data removes, before anything.
@@ -338,7 +364,7 @@ test('one rule keeps every home out of every deletion path; migration happens on
     'ahiAppDataHome "$APPDATA\\${APP_FILENAME}"', 'ahiAppDataHome "$APPDATA\\${APP_PRODUCT_FILENAME}"', 'ahiAppDataHome "$APPDATA\\${APP_PACKAGE_NAME}"', 'ahiStop', '${if} ${isUpdated}', 'RMDir /r $INSTDIR']);
   assert.match(macro(nsh, 'ahiStop'), /MessageBox MB_OK\|MB_ICONSTOP "\$\{EN\}\$\\r\$\\n\$\\r\$\\n\$\{HE\}" \/SD IDOK\s+SetErrorLevel 2\s+Quit/);
   const stops = [...nsh.matchAll(/!insertmacro ahiStop "[^"]+" "([^"]+)"/g)];
-  assert.equal(stops.length, 5);
+  assert.equal(stops.length, 8);
   for (const [, he] of stops) assert.match(he, /[֐-׿]/, 'every stop is in Hebrew too');
 });
 

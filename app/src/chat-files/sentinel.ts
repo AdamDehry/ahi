@@ -21,9 +21,11 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, resolve, sep } from "node:path";
 import { multiUserPaths } from "../multi-user-paths.js";
 import { sendAgentFiles, type ChatFilesDeps } from "./service.js";
-import { applyBillSentinels, BILL_SENTINEL_RE } from "../bills.js";
+import { applyBillOp, applyBillSentinels, billLines, billQuestion, billsAgents } from "../bills.js";
+import { lineMay, offerLine, withWord, type HeldLine, type LineOpts } from "../reply-lines.js";
 import { takeSearchLines } from "../search/sentinel.js";
-import { takeStudioLines } from "../studio/sentinel.js";
+import { studio, takeStudioLines } from "../studio/sentinel.js";
+import { isPerson } from "../person-names.js";
 
 export const SEND_FILE_RE = /^[ \t]*\[\[send_file:\s*([^\]\n]+?)\s*\]\][ \t]*$/gm;
 
@@ -118,7 +120,7 @@ export async function deliverFilesToApp(
   opts: { userId: string; admin?: boolean; bot: string; paths: string[] },
   deps: ChatFilesDeps | null = liveDeps,
 ): Promise<number> {
-  if (!deps || !opts.paths.length || !opts.userId || opts.userId === "unknown") return 0;
+  if (!deps || !opts.paths.length || !isPerson(opts.userId)) return 0;
   let sent = 0;
   for (const path of opts.paths) {
     if (!isAllowedSendPath(path, { userId: opts.userId, admin: opts.admin })) {
@@ -140,13 +142,34 @@ export async function deliverFilesToApp(
 }
 
 /**
- * `[[bill: {...}]]` lines (bills.ts): applied, in the background, to the bills
- * of the user this turn belongs to; returned text has them removed.
+ * `[[bill: {...}]]` lines (bills.ts): applied, in the background, to the bills of the user this turn belongs to, or
+ * held to what the conversation allows (reply-lines.ts). The returned text has them removed.
  */
-export function takeBillLines(response: string, opts: { userId: string; bot: string }): string {
-  if (!new RegExp(BILL_SENTINEL_RE.source, "m").test(response)) return response;
-  void applyBillSentinels(response, opts).catch((err) => console.warn(`[bills] apply failed: ${(err as Error).message}`));
-  return response.replace(new RegExp(`${BILL_SENTINEL_RE.source}\\r?\\n?`, "gm"), "").replace(/\n{3,}/g, "\n\n").trim();
+export function takeBillLines(response: string, opts: LineOpts): string {
+  const { ops, cleaned } = billLines(response);
+  if (!ops.length) return response;
+  const mine = isPerson(opts.userId) && billsAgents().includes(opts.bot), may = mine ? lineMay(opts) : "act";
+  if (may === "act") {
+    void applyBillSentinels(response, opts).catch((err) => console.warn(`[bills] apply failed: ${(err as Error).message}`));
+    return cleaned;
+  }
+  if (may === "look") return withWord(cleaned, "bill", "look", opts);
+  let asked = 0;
+  for (const raw of ops) {
+    try {
+      const q = billQuestion(opts.userId, raw);
+      if (q) asked++, offerLine(opts, q.title, q.detail, { kind: "bill", raw, ...(q.was ? { was: q.was } : {}) });
+    } catch (err) {
+      console.warn(`[bills] could not be asked: ${(err as Error).message}`);
+    }
+  }
+  const said = asked ? withWord(cleaned, "bill", "ask", opts) : cleaned;
+  return asked < ops.length ? withWord(said, "bill", "bad", opts) : said;
+}
+/** His yes to a line that was held: it happens now, or it says why not. */
+export async function runLine(userId: string, bot: string, line: HeldLine): Promise<void> {
+  const r = line.kind === "bill" ? await applyBillOp(userId, bot, line.raw, line.was) : (studio()?.startJob(userId, bot, JSON.parse(line.raw)) ?? { ok: false as const, error: "The Studio is off." });
+  if (!r.ok) throw new Error(r.error);
 }
 
 /**
@@ -155,10 +178,11 @@ export function takeBillLines(response: string, opts: { userId: string; bot: str
  */
 export function takeSentinelFiles(
   response: string,
-  opts: { userId: string; admin?: boolean; bot: string },
+  opts: LineOpts,
 ): string {
   // `[[search_images: …]]` / `[[search_web: …]]` (search/sentinel.ts): a results card, in the background.
   // `[[studio_job: {…}]]` / `[[studio_decision: {…}]]` (studio/sentinel.ts): Avi's live studio, in the background.
+  // What each of them may do in which setting: reply-lines.ts.
   const parsed = parseSendFileSentinels(takeStudioLines(takeSearchLines(takeBillLines(response, opts), opts), opts));
   if (parsed.rejected.length) console.warn(`[${opts.bot}] send_file sentinel ignored (not abs or missing): ${parsed.rejected.join(", ")}`);
   if (parsed.paths.length) void deliverFilesToApp({ ...opts, paths: parsed.paths });
@@ -178,7 +202,7 @@ export function agentFilesHint(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   if ((env.FILE_AGENTS ?? "miriam").split(",").map((s) => s.trim()).indexOf(bot) < 0) return "";
-  if (!userId || userId === "unknown") return "";
+  if (!isPerson(userId)) return "";
   const dir = resolve(ahiHome(env), "ai", `${userId}-docs`, "generated");
   return [
     `[FILES — making and sending files to ${userName} on this server]`,

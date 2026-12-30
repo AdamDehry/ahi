@@ -1,4 +1,6 @@
-import type { LocalMessage, UserPublic } from "./types";
+import { draftsRefused, forgetDrafts, openDrafts, readDrafts, writeDrafts } from "./draft-store";
+import { mayClear, outWaits, wentOut } from "./signed-out";
+import type { LocalMessage, MessageAbout, UserPublic } from "./types";
 
 // Instant-shell cache: the last-known user + tail of each thread persisted
 // to localStorage so a fresh load paints real content synchronously,
@@ -7,6 +9,9 @@ import type { LocalMessage, UserPublic } from "./types";
 
 const KEY = "ahi-web-snapshot-v1";
 const PER_BOT = 50;
+/** "Keep a copy of chats on this device": off keeps who is signed in and what he was writing, never the conversations. */
+export const KEEP_KEY = "ahi-keep-chats";
+const keepsChats = (): boolean => localStorage.getItem(KEEP_KEY) !== "0";
 const DEBOUNCE_MS = 500;
 
 export interface Snapshot {
@@ -17,6 +22,8 @@ export interface Snapshot {
   drafts?: Record<string, string>;
   /** Build questions quoted into those drafts (Answer in thread) — the link survives with the draft. */
   answerLinks?: Record<string, AnswerLink[]>;
+  /** What the next message to each agent is about (the chip in the message box). */
+  abouts?: Record<string, MessageAbout>;
 }
 
 /** One build question quoted into a composer: the run, the needs_operator record, and the quoted block. */
@@ -29,7 +36,7 @@ export interface AnswerLink {
 export function loadSnapshot(): Snapshot | null {
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return null;
+    if (!raw || outWaits()) return null; // signed out, and the server does not know yet
     const parsed = JSON.parse(raw) as Snapshot;
     if (!parsed || !parsed.user || typeof parsed.threads !== "object") return null;
     // The builder was renamed: a snapshot saved before the rename still opens on, and caches, its old id.
@@ -42,7 +49,9 @@ export function loadSnapshot(): Snapshot | null {
     for (const bot of Object.keys(parsed.threads)) {
       parsed.threads[bot] = (parsed.threads[bot] ?? []).filter((m) => !m.pending && !m.failed);
     }
-    return parsed;
+    // Drafts have records of their own (draft-store.ts). The ones in here are from before that, or for a version before it.
+    const own = openDrafts(parsed.user.userId);
+    return { ...parsed, drafts: { ...parsed.drafts, ...own.drafts }, answerLinks: { ...parsed.answerLinks, ...own.answerLinks }, abouts: { ...parsed.abouts, ...own.abouts } };
   } catch {
     return null;
   }
@@ -54,6 +63,7 @@ type PersistableState = {
   activeBot: string | null;
   drafts: Record<string, string>;
   answerLinks?: Record<string, AnswerLink[]>;
+  abouts?: Record<string, MessageAbout>;
 };
 
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -61,34 +71,39 @@ let latest: PersistableState | null = null;
 
 export function saveSnapshot(nextState: PersistableState): void {
   latest = nextState; // always keep the newest; the timer flushes it
-  if (timer) return;
-  timer = setTimeout(() => {
-    timer = null;
-    const state = latest;
-    if (!state) return;
-    try {
-      if (!state.user) {
-        localStorage.removeItem(KEY);
-        return;
-      }
-      const threads: Record<string, LocalMessage[]> = {};
-      for (const [bot, msgs] of Object.entries(state.threads)) {
-        threads[bot] = msgs.filter((m) => !m.pending && !m.failed).slice(-PER_BOT);
-      }
-      const drafts: Record<string, string> = {};
-      for (const [bot, text] of Object.entries(state.drafts)) {
-        if (text.trim()) drafts[bot] = text;
-      }
-      const answerLinks: Record<string, AnswerLink[]> = {};
-      for (const [bot, links] of Object.entries(state.answerLinks ?? {})) {
-        if (links.length && drafts[bot]) answerLinks[bot] = links;
-      }
-      const snap: Snapshot = { user: state.user, threads, activeBot: state.activeBot, drafts, answerLinks };
-      localStorage.setItem(KEY, JSON.stringify(snap));
+  // Signed out: what is kept here goes now. In half a second the app may be closed, or somebody else's.
+  if (!nextState.user) {
+    const all = mayClear();
+    if (all) try {
+      localStorage.removeItem(KEY);
     } catch {
-      /* quota or private mode — cache is best-effort */
+      /* nothing was kept there either */
     }
-  }, DEBOUNCE_MS);
+    forgetDrafts(all);
+    return;
+  }
+  timer ??= setTimeout(keep, DEBOUNCE_MS);
+}
+/** True while something he is writing would be lost with this page. What waits to be written is written first. */
+export function draftsOnlyHere(): boolean {
+  if (timer || draftsRefused()) keep();
+  return draftsRefused();
+}
+function keep(): void {
+  if (timer) clearTimeout(timer);
+  timer = null;
+  const state = latest;
+  if (!state?.user || wentOut()) return; // signed out on another tab meanwhile: nothing of theirs is kept again
+  writeDrafts(state.user.userId, state);
+  try {
+    const threads: Record<string, LocalMessage[]> = {};
+    if (keepsChats()) for (const [bot, msgs] of Object.entries(state.threads)) {
+      threads[bot] = msgs.filter((m) => !m.pending && !m.failed).slice(-PER_BOT);
+    }
+    localStorage.setItem(KEY, JSON.stringify({ user: state.user, threads, activeBot: state.activeBot, ...readDrafts(state.user.userId) } satisfies Snapshot));
+  } catch {
+    /* quota or private mode — cache is best-effort */
+  }
 }
 
 /** A small list of strings kept in localStorage (seen / dismissed keys). Storage that refuses

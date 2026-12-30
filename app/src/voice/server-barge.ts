@@ -1,16 +1,15 @@
 import { ECHO_AHEAD_S, ECHO_BACK_S, ECHO_SHARE, echoShare, echoWords } from "./echo-rule.js";
 
 /* ============================================================
-   server-barge.ts — "wait, stop" stops him, on the app as on the phone
-   (voice step 5, the owner's 10/27 test call).
+   server-barge.ts — "wait, stop" stops him, on the app as on the phone.
 
    On the phone the gateway decides a barge-in itself: real words heard while
    Michael is audible cut him (phone/stream.ts maybeBargeIn). The app left it
    to the client, which cuts only when a LIVE PREVIEW of his words arrives
    while Michael is audible. The OpenAI recognizer's preview needs 0.7 s of
    speech and a round trip, and is thrown away once the utterance closes — so
-   a short "wait, stop" never had one. On the 10/27 app call it ducked the
-   reply, the duck lifted 2 s later, and Michael talked on. Two rules now:
+   a short "wait, stop" never had one. It ducked the
+   reply, the duck lifted 2 s later, and Michael talked on. Two rules:
 
    1. THE APP BARGES LIKE THE PHONE. The gateway judges his words — each live
       preview and each closed utterance — while the call's mouth is audible:
@@ -23,9 +22,9 @@ import { ECHO_AHEAD_S, ECHO_BACK_S, ECHO_SHARE, echoShare, echoWords } from "./e
    2. A STOP IS NOT A TURN. A short utterance that is only a stop ("wait",
       "stop", "hold on", "hang on a sec", "okay stop") heard while Michael was
       audible, just after, or right after a barge-in, interrupts and is
-      consumed: shown and recorded, never answered. It reached the fast voice
-      as a turn on 10/27 and got "Go ahead whenever you're ready" — the
-      words of a man who did not hear "stop". CALL_STOP_INTERRUPT=off.
+      consumed: shown and recorded, never answered. As a turn it would get
+      "Go ahead whenever you're ready", the words of a man who did not hear
+      "stop". CALL_STOP_INTERRUPT=off.
 
    The recognizer heard "wait, stop" as French ("Oui, top.", "Oui, c'est.")
    on both doors; Michael's recognizer is pinned to English now

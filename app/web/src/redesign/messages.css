@@ -1,5 +1,5 @@
 /* ============================================================================
-   Messages (slice 2) — FINAL conversation layout over the existing thread,
+   Messages — FINAL conversation layout over the existing thread,
    bubbles and composer. Values from the prototype's computed styles at
    1440×900: 68px agent rail, 970px reading column (39px gutters → 892px),
    own bubble raised 15/15/3/15 at 12×17 padding, agent name 12/650 in the
@@ -120,7 +120,7 @@
 .rd-chat-header.phone .rd-chat-back { width: 32px; margin-inline-start: -4px; color: var(--text); }
 .rd-app.phone .day-divider { font-size: 9px; letter-spacing: .16em; color: var(--text-mute); padding-top: 16px; }
 
-/* Working folder control (slice 10) */
+/* Working folder control */
 .rd-folder-ctl { position: relative; display: flex; }
 .composer-icon.folder .rd-icon { width: 17px; height: 17px; }
 
@@ -180,3 +180,17 @@
 
 /* Squeezed narrow, "Message Michael…" broke onto a second line; the hint keeps one line. */
 .rd-app .composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Brain chip: which brain this chat thinks on, beside the agent's name. */
+.rd-chat-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rd-chat-name .dropdown-anchor { display: inline-flex; min-width: 0; }
+.rd-brain-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 220px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border, rgba(127,127,127,.25)); font: 500 11px/16px var(--font-mono, ui-monospace, monospace); color: var(--text-mute); background: transparent; white-space: nowrap; }
+.rd-brain-chip:not(:disabled) { cursor: pointer; }
+.rd-brain-chip:not(:disabled):hover { color: var(--text); background: var(--raised); }
+.rd-brain-chip:focus-visible { outline: 2px solid var(--accent, #4c8bf5); outline-offset: 2px; }
+.rd-brain-label { overflow: hidden; text-overflow: ellipsis; }
+.rd-brain-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: #c96442; }
+.rd-brain-chip.rt-codex .rd-brain-dot { background: #10a37f; }
+.rd-brain-chip.rt-gemini .rd-brain-dot { background: #4285f4; }
+.rd-brain-chip.switched { color: var(--text); border-color: currentColor; }
+.rd-brain-error { color: var(--negative, #d33); }

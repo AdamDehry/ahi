@@ -1,6 +1,6 @@
 /* ============================================================================
    Gmail — FINAL prototype gmail.css, verbatim except: the prototype's page-shell rules are dropped (the
-   page sits in our canvas) and its tokens are aliased to ours on .mail-app (walkthrough 11/03, line 11).
+   page sits in our canvas) and its tokens are aliased to ours on .mail-app.
    ========================================================================== */
 .mail-app { --ink: var(--text); --muted: var(--text-mute); --shadow: rgba(0, 0, 0, .25); --success: var(--positive, #a1c8b0); }
 /* Gmail lives inside the shared rounded canvas; only the service mark uses brand colors. */
@@ -227,3 +227,15 @@
 .mail-app .mail-brand img { width: 26px; height: 26px; }
 .mail-app .mail-attachment { display: flex; align-items: center; gap: 10px; }
 .connection-dialog a.rd-btn { text-decoration: none; }
+.connection-dialog .rd-btn:disabled { opacity: .5; cursor: not-allowed; } /* can't connect yet: looks it, not just is it */
+
+/* Michael's WhatsApp dialog: lists and small forms inside .connection-dialog. */
+.connection-dialog.mwa .connection-dialog-note strong{display:block;color:var(--text);font-weight:550;margin-bottom:4px}
+.mwa-list{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:10px}
+.mwa-list li{border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.mwa-num{color:var(--text-mute);font-variant-numeric:tabular-nums;margin-left:6px}
+.mwa-note{margin-top:4px}
+.mwa-actions{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.mwa-list form,.mwa-add{display:grid;gap:8px;margin-top:8px}
+.mwa-list input,.mwa-add input{font:inherit;font-size:12px;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--text)}
+.mwa-ok{font-size:11px;color:var(--positive,#30a46c);margin:10px 0 0}

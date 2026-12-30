@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Audio-to-mouth sync, measured on one delivered file.
 
-Combines the two September instruments from the David series:
+Combines two instruments:
   - sync_probe.py's voiced-speech envelope (autocorrelation f0 gate, so foley and
     ambience do not read as speech), and
   - mouth_probe.py's lower-face / brow motion ratio (camera push-ins cancel out).

@@ -1,7 +1,7 @@
 /* ============================================================
    phone-stream.test.ts — PhoneStream's own state machine, on a fake socket.
 
-   The review fixes that live inside one call (10/14): a barge-in leaves no
+   The review fixes that live inside one call: a barge-in leaves no
    stale mark behind, a line rendering across a barge-in is dropped, a turn
    whose closing mark never comes back stops counting as audible, and
    goodbye is terminal (a passphrase check that lands during it is void; the

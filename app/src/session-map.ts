@@ -1,5 +1,7 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
-import { dirname, resolve } from "path";
+import { readFileSync, existsSync } from "fs";
+import { resolve } from "path";
+import { atomicWriteJson } from "./multi-user-paths.js";
+import type { OtherRuntimeId } from "./runtimes/types.js";
 
 /* ── App-only principals (B6) ───────────────────────────────────
    A session is keyed `bot:chatId`. A user with a Telegram id uses it (all
@@ -27,11 +29,18 @@ export function isAppPrincipalChatId(chatId: number): boolean {
   return Number.isInteger(chatId) && chatId <= -(APP_PRINCIPAL_BASE + 1);
 }
 
+/** Brains other than Claude keep their own session ids (runtimes/). */
+type OtherRuntime = OtherRuntimeId;
+
 interface SessionEntry {
   chatId: number;
   claudeSessionId?: string;
   botName: string;
   lastActive: string;
+  /** Codex/Gemini session ids for this chat, resumed when that brain answers again. */
+  runtimeSessions?: Partial<Record<OtherRuntime, string>>;
+  /** The brain that answered last (absent = Claude): a change means the new brain needs the thread's tail. */
+  lastRuntime?: string;
 }
 
 type SessionStore = Record<string, SessionEntry>;
@@ -74,8 +83,7 @@ export class SessionMap {
     // ENOENT and took the whole first turn down with it. Caught by the
     // synthetic voice e2e: turn one died, turn two worked only because an
     // unrelated logger had since created the directory.
-    mkdirSync(dirname(this.filePath), { recursive: true });
-    writeFileSync(this.filePath, JSON.stringify(this.store, null, 2));
+    atomicWriteJson(this.filePath, this.store);
   }
 
   private key(chatId: number, botName: string): string {
@@ -87,11 +95,31 @@ export class SessionMap {
   }
 
   set(chatId: number, botName: string, claudeSessionId?: string): void {
+    const prev = this.get(chatId, botName);
     this.store[this.key(chatId, botName)] = {
       chatId,
       claudeSessionId,
       botName,
       lastActive: new Date().toISOString(),
+      ...(prev?.runtimeSessions ? { runtimeSessions: prev.runtimeSessions } : {}),
+      lastRuntime: "claude",
+    };
+    this.save();
+  }
+
+  /** Record a Codex/Gemini turn: its session id (kept for the next turn) and that it answered last. */
+  setRuntimeSession(chatId: number, botName: string, runtime: OtherRuntime, sessionId: string | undefined): void {
+    const prev = this.get(chatId, botName);
+    const runtimeSessions = { ...(prev?.runtimeSessions ?? {}) };
+    if (sessionId) runtimeSessions[runtime] = sessionId;
+    else delete runtimeSessions[runtime];
+    this.store[this.key(chatId, botName)] = {
+      chatId,
+      botName,
+      claudeSessionId: prev?.claudeSessionId,
+      lastActive: new Date().toISOString(),
+      runtimeSessions,
+      lastRuntime: runtime,
     };
     this.save();
   }

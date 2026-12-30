@@ -25,6 +25,8 @@ export interface ComposeInput {
   cfg: ScheduleConfig;
   slot: Slot;
   items: ReviewItem[];
+  /** Ids of cards he should have been told about and wasn't (motzei). */
+  owed?: Set<string>;
   builds: BuildSummary[];
   /** Start of the window this message reports on. */
   since: Date;
@@ -441,7 +443,8 @@ export function composeMotzei(input: ComposeInput): Composed {
 
   out.push(`**Done over ${label}**`);
   const green = items
-    .filter((i) => i.lane === "GREEN" && within(i.created, start, now))
+    // Also a card from before candle-lighting that never got told.
+    .filter((i) => i.lane === "GREEN" && (within(i.created, start, now) || input.owed?.has(i.id)))
     .sort((a, b) => a.created.localeCompare(b.created));
   const byDesk = new Map<string, ReviewItem[]>();
   for (const g of green) byDesk.set(g.desk, [...(byDesk.get(g.desk) ?? []), g]);

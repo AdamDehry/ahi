@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState, useCallback, useEffect } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { BOT_LABELS } from "../lib/types";
-import { actions, useAppState } from "../store";
-import MessageBubble from "./MessageBubble";
+import { actions, localMessageId, useAppState, type VoiceOutboxItem } from "../store";
+import type { LocalMessage, UserPublic } from "../lib/types";
+import MessageBubble, { type BubbleStatus } from "./MessageBubble";
 import type { VoiceSessionMeta } from "./voice/SessionRecordCard";
 import StreamingBubble from "./StreamingBubble";
 import { IconChevronDown } from "./icons";
@@ -26,6 +27,28 @@ function dayLabel(ts: string): string {
     return `${date.toLocaleDateString(locale(), { weekday: "long" }).toUpperCase()} · ${md}`;
   }
   return md;
+}
+
+/** A recorded note the gateway has not confirmed yet, as the bubble it will become: in the thread at once,
+ *  playable from the device. The gateway's own copy replaces it when it arrives (same id). */
+function localVoiceBubble(v: VoiceOutboxItem, user: UserPublic | null): LocalMessage {
+  return {
+    type: "message",
+    bot: v.bot,
+    direction: "in",
+    contentType: "voice",
+    text: "",
+    timestamp: new Date(v.createdAt).toISOString(),
+    chatId: 0,
+    userId: user?.userId ?? "",
+    senderName: user?.name ?? "",
+    source: "app",
+    localId: v.id,
+    pending: v.state !== "failed",
+    failed: v.state === "failed",
+    meta: { voiceDuration: v.durationSec },
+    media: { id: v.id, type: "voice", path: "", originalName: "voice-note", mime: "audio/webm", size: v.sizeBytes, durationSec: v.durationSec },
+  };
 }
 
 /**
@@ -59,7 +82,7 @@ const PIN_MS_MOUNT = 600;
 /** Part 4 (wheel bounce): virtuoso consults followOutput on EVERY items
  *  change — during streaming that's every token — and inside the
  *  atBottomThreshold zone it re-pinned "auto" against an active wheel:
- *  the bounce the owner felt. Any user input opens this window; while it's
+ *  a bounce. Any user input opens this window; while it's
  *  open, auto-follow and the micro-snap stand down. Auto-follow may only
  *  ever act when the user is NOT actively scrolling. Wheel events refresh
  *  the window continuously during a gesture, so 400ms only has to cover
@@ -77,7 +100,7 @@ export default function Thread({
 }) {
   // Subscribes to the language (useT's job): day dividers and labels re-render on a switch.
   const lang = useLang();
-  const { threads, streams, awaiting, reveal } = useAppState();
+  const { threads, streams, awaiting, reveal, voiceOutbox, delivery, connection, user } = useAppState();
   const [flashKey, setFlashKey] = useState<string | null>(null);
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const scrollerRef = useRef<HTMLElement | null>(null);
@@ -121,7 +144,7 @@ export default function Thread({
   }, []);
 
   // Stop the pin's rAF on unmount — it self-terminates anyway, but there is
-  // no reason to let it spin against a dead component (Michael, PR #15).
+  // no reason to let it spin against a dead component.
   useEffect(() => () => cancelAnimationFrame(pinRaf.current), []);
 
   const captureScroller = useCallback((el: HTMLElement | Window | null) => {
@@ -153,7 +176,24 @@ export default function Thread({
     if (gap > 0 && gap <= tolerance) el.scrollTop = el.scrollHeight;
   }, []);
 
-  const messages = threads[bot] ?? [];
+  const stored = threads[bot] ?? [];
+  const messages = useMemo(() => {
+    const waiting = voiceOutbox.filter((v) => v.bot === bot && !stored.some((m) => m.meta?.clientMessageId === v.id));
+    return waiting.length ? [...stored, ...waiting.map((v) => localVoiceBubble(v, user))] : stored;
+  }, [stored, voiceOutbox, bot, user]);
+
+  // The quiet line under each of his messages: waiting, sending, sent, with the agent, being answered.
+  const voiceState = useMemo(() => new Map(voiceOutbox.map((v) => [v.id, v.state])), [voiceOutbox]);
+  const statusFor = (m: LocalMessage): BubbleStatus | undefined => {
+    if (m.direction !== "in") return undefined;
+    const id = localMessageId(m);
+    const note = voiceState.get(id); // a voice note still in the outbox
+    // A note the gateway holds but could not transcribe can only be retried while its recording is still here.
+    if (m.failed || note === "failed") return "failed";
+    if (m.meta?.transcriptFailed) return undefined;
+    if (m.pending) return (note ? note === "sending" : connection === "open" && navigator.onLine !== false) ? "sending" : "waiting";
+    return delivery[id]?.status;
+  };
   const liveStreams = useMemo(
     () => Object.values(streams).filter((s) => s.bot === bot),
     [streams, bot],
@@ -338,10 +378,10 @@ export default function Thread({
             item.kind === "msg" ? (
               item.key === flashKey ? (
                 <div className="reveal-flash" data-reveal={item.msg.meta?.messageId}>
-                  <MessageBubble msg={item.msg} onOpenVoiceSession={onOpenVoiceSession} />
+                  <MessageBubble msg={item.msg} status={statusFor(item.msg)} onOpenVoiceSession={onOpenVoiceSession} />
                 </div>
               ) : (
-                <MessageBubble msg={item.msg} onOpenVoiceSession={onOpenVoiceSession} />
+                <MessageBubble msg={item.msg} status={statusFor(item.msg)} onOpenVoiceSession={onOpenVoiceSession} />
               )
             ) : item.kind === "stream" ? (
               <StreamingBubble stream={item.stream} />

@@ -1,5 +1,5 @@
 /* ============================================================================
-   Live call in the redesign (slice 3). The call host stays mounted above the
+   Live call in the redesign. The call host stays mounted above the
    whole app (so a width change or a page change never ends a call); this
    layer only places its full face INSIDE the canvas — rail and top bar stay
    usable (FINAL 05 §6) — and restyles it: chevron + name + state + timer,

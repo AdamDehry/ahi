@@ -1,7 +1,7 @@
 /**
- * Conversation header (slice 2): avatar, name, role with the live connection
- * dot and word (FP-005, kept from the old top bar), and Gallery (Media,
- * Files, Links — FP-061). On a phone: Back top-left leaves the conversation
+ * Conversation header: avatar, name, role with the live connection
+ * dot and word (kept from the old top bar), and Gallery (Media,
+ * Files, Links). On a phone: Back top-left leaves the conversation
  * (WhatsApp-style), and Search opens the full-width agent picker
  * (FINAL: no permanent agent strip on mobile).
  */
@@ -13,6 +13,7 @@ import { Icon } from "./icons";
 import { IconMedia } from "../components/icons";
 import { AgentAvatar } from "./AgentRail";
 import { leaveChat } from "./history";
+import BrainChip from "./BrainChip";
 
 export default function ChatHeader({ bot, phone = false }: { bot: string; phone?: boolean }) {
   const t = useT();
@@ -29,7 +30,10 @@ export default function ChatHeader({ bot, phone = false }: { bot: string; phone?
       <div className="rd-chat-identity">
         <AgentAvatar bot={bot} />
         <div>
-          <div className="rd-chat-name">{BOT_LABELS[bot] ?? bot}</div>
+          <div className="rd-chat-name">
+            {BOT_LABELS[bot] ?? bot}
+            <BrainChip bot={bot} />
+          </div>
           <div className="rd-chat-role">
             <span className={`rd-status-dot ${dot}`} aria-hidden="true" />
             {online ? botSubtitle(bot) || t("chat.agentFallbackRole") : <span className="rd-status-word">{label.toLowerCase()}</span>}

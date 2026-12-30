@@ -4,13 +4,14 @@
 // Needs a wine build: AHI_WINE_BIN=<dir>/bin/wine (WoW64 builds run the 32-bit installer without root).
 // Usage: AHI_WINE_BIN=... node scripts/installer-wine-e2e.cjs [--keep] [--only name,name] [--reuse]
 // --reuse takes the installers and base prefix an earlier --only run left, so scenarios can be split across processes.
+// AHI_NEW_INSTALLER=<exe> runs the checks on that installer in place of this branch's.
 // AHI_EARLIER_INSTALLER=<exe> also proves the update over that installer (a build handed out between releases).
 // Work folder: .tmp/wine-e2e (installers, prefixes; deleted per scenario unless --keep). Wine's HOME is a temp
 // folder there and winemenubuilder is off, so nothing reaches this machine's own desktop or menus.
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawnSync, execFileSync } = require('node:child_process');
+const { spawn, spawnSync, execFileSync } = require('node:child_process');
 
 const WINE = process.env.AHI_WINE_BIN;
 if (!WINE || !fs.existsSync(WINE)) { console.error('Set AHI_WINE_BIN to a wine binary.'); process.exit(2); }
@@ -29,8 +30,16 @@ fs.writeFileSync(wrapper, `#!/bin/sh\nexport WINEPREFIX="$AHI_E2E_PREFIX" HOME="
 const wineEnv = (prefix) => ({ ...process.env, AHI_E2E_PREFIX: prefix, AHI_E2E_HOME: path.join(path.dirname(prefix), 'home') });
 // A protected update walks every file of the old folder more than once: minutes on a busy machine.
 const wine = (prefix, args, timeout = 2700000) => spawnSync(wrapper, args, { env: wineEnv(prefix), encoding: 'utf8', timeout });
+/** The same, not waited for, in a process group of its own. */
+const wineStart = (prefix, args) => spawn(wrapper, args, { env: wineEnv(prefix), stdio: 'ignore', detached: true });
 // wineserver is its own program (not one wine runs): -w waits for the prefix to go idle, -k stops it.
 const wineserver = (prefix, flag) => spawnSync(path.join(path.dirname(WINE), 'wineserver'), [flag], { env: { ...wineEnv(prefix), WINEPREFIX: prefix }, timeout: 120000 });
+
+/** Build a small Windows program with electron-builder's own NSIS. */
+function makensis(script) {
+  const nsis = execFileSync('find', [path.join(process.env.HOME, '.cache', 'electron-builder'), '-path', '*/linux/makensis', '-type', 'f'], { encoding: 'utf8' }).split('\n')[0];
+  execFileSync(nsis, ['-V1', script], { env: { ...process.env, NSISDIR: path.dirname(path.dirname(nsis)) } });
+}
 
 /** A stand-in for powershell.exe that answers exactly what electron-builder's installer asks it:
  *  "is Get-CimInstance there" and "is the policy Restricted" (yes, no: exit 0), and "is a process running whose
@@ -39,8 +48,6 @@ const wineserver = (prefix, flag) => spawnSync(path.join(path.dirname(WINE), 'wi
 function fakePowerShell() {
   const exe = path.join(work, 'powershell.exe');
   if (fs.existsSync(exe)) return exe;
-  const cache = path.join(process.env.HOME, '.cache', 'electron-builder');
-  const nsis = execFileSync('find', [cache, '-path', '*/linux/makensis', '-type', 'f'], { encoding: 'utf8' }).split('\n')[0];
   fs.writeFileSync(path.join(work, 'powershell.nsi'), [
     'Unicode true', 'SilentInstall silent', 'RequestExecutionLevel user', `OutFile "${exe}"`,
     '!include LogicLib.nsh', '!include FileFunc.nsh', '!include WordFunc.nsh',
@@ -74,7 +81,7 @@ function fakePowerShell() {
     '  ${EndIf}',
     '  SetErrorLevel 0',
     'SectionEnd', ''].join('\n'));
-  execFileSync(nsis, ['-V1', path.join(work, 'powershell.nsi')], { env: { ...process.env, NSISDIR: path.dirname(path.dirname(nsis)) } });
+  makensis(path.join(work, 'powershell.nsi'));
   return exe;
 }
 
@@ -165,9 +172,10 @@ const results = [];
 function check(name, ok, detail = '') { results.push({ name, ok }); log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`); }
 
 const BASE = path.join(work, 'base', 'prefix');
-let base = null;
-function scenario(name, fn) {
-  if (only && !only.includes(name)) return;
+let base = null, last = Promise.resolve();
+/** One after another, in the order they are written here. */
+function scenario(name, fn) { if (!only || only.includes(name)) last = last.then(() => play(name, fn)); }
+async function play(name, fn) {
   const dir = path.join(work, `s-${name}`);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
@@ -175,14 +183,14 @@ function scenario(name, fn) {
   execFileSync('cp', ['-a', base, path.join(dir, 'prefix')]);
   fs.mkdirSync(path.join(dir, 'home'), { recursive: true });
   log(`--- ${name}`);
-  try { fn(machine(path.join(dir, 'prefix'))); } catch (e) { check(`${name}: ran`, false, e.message); }
+  try { await fn(machine(path.join(dir, 'prefix'))); } catch (e) { check(`${name}: ran`, false, e.message); }
   wineserver(path.join(dir, 'prefix'), '-k');
   if (!keep) fs.rmSync(dir, { recursive: true, force: true });
 }
 
 const OLD = buildInstaller(release025Project(), '0.2.5', { released: true });
 const VERSION = require('../package.json').version;
-const NEW = buildInstaller(onboarding, VERSION);
+const NEW = process.env.AHI_NEW_INSTALLER || buildInstaller(onboarding, VERSION); // AHI_NEW_INSTALLER: the same checks on another build
 const EARLIER = process.env.AHI_EARLIER_INSTALLER;
 log('installers:', path.basename(OLD), path.basename(NEW));
 
@@ -204,6 +212,22 @@ function legacy(m, folder, homeRel) {
   const intact = makeHome(homeDir);
   wine(m.prefix, ['reg', 'add', RUN, '/v', 'electron.app.AHI', '/d', `"${folder}\\AHI.exe" --hidden`, '/f']);
   return intact;
+}
+/** The .env an owner made in the installed server's folder (up to 0.2.7 the only place for settings): is it in FOLDER? */
+function ownSettings(m, folder, body = 'MADE_UP=\'א # b\'\r\n') {
+  const file = (dir) => path.join(m.linux(dir), 'resources', 'ahi-server', '.env');
+  fs.mkdirSync(path.dirname(file(folder)), { recursive: true });
+  fs.writeFileSync(file(folder), body);
+  return (dir) => fs.existsSync(file(dir)) && fs.readFileSync(file(dir), 'utf8') === body;
+}
+/** The folder in the owner's profile where the installer keeps their settings while it works. */
+const keptFolder = (m) => path.join(m.linux(`${m.profile}\\AppData\\Local`), 'AHI kept settings');
+const keptCopies = (m) => { try { return fs.readdirSync(keptFolder(m)).sort().map((n) => fs.readFileSync(path.join(keptFolder(m), n), 'utf8')); } catch { return []; } };
+/** The installer keeps the owner's settings for the app to take in; it never writes them into an app folder, where everyone
+ *  on the computer could read them. SETTINGS = ownSettings' check. */
+function keptOnly(m, name, settings, folder) {
+  check(`${name}: the owner's settings are kept, byte for byte, in their own profile`, keptCopies(m).length === 1 && keptCopies(m)[0] === 'MADE_UP=\'א # b\'\r\n', JSON.stringify(keptCopies(m)));
+  check(`${name}: and were not written into the app's folder`, !settings(folder) && !fs.existsSync(path.join(m.linux(folder), 'resources', 'ahi-server', '.env')));
 }
 /** After this version installed over a LEGACY folder: nothing there deleted, this version in its own folder. */
 function expectSetAside(m, name, folder, intact, newFolder = `${m.profile}\\AppData\\Local\\Programs\\AHI`) {
@@ -231,11 +255,134 @@ scenario('normal-update', (m) => {
   const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
   fs.writeFileSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt'), 'old');
   const intact = makeHome(m.linux(`${m.profile}\\Desktop\\My AI\\AHI`));
+  const settings = ownSettings(m, folder);
   installs(m, 'normal');
+  keptOnly(m, 'normal', settings, folder);
   check('normal: home outside the app is untouched', intact().length === 0, intact().join(', '));
   check('normal: the old version was uninstalled as before (its files are gone)', !fs.existsSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt')));
   check('normal: the new version is in the same folder', fs.existsSync(path.join(m.linux(folder), 'AHI.exe')));
   check('normal: one registration', ahiEntries(m).length === 1);
+});
+
+scenario('settings-no-safe-copy-stops', (m) => {
+  // The copy cannot be made (a file sits where its folder goes): the installer must stop before the old app is removed.
+  if (m.run(OLD, ['/S']) !== 0) throw Error('0.2.5 did not install');
+  const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
+  fs.writeFileSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt'), 'old');
+  const settings = ownSettings(m, folder);
+  fs.writeFileSync(keptFolder(m), 'in the way');
+  const code = m.run(NEW, ['/S']);
+  check('no safe copy: the installer stops', code === 2, `exit ${code}`);
+  check('no safe copy: the old app and its settings are untouched', settings(folder) && fs.existsSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt')) && ahiEntries(m).length === 1);
+});
+
+scenario('settings-kept-inside-the-old-app-stops', (m) => {
+  // The profile's Local folder was moved to inside the app's folder: a copy kept there would go with the old app.
+  const folder = 'C:\\apps\\AHI', body = 'MADE_UP=1\r\n';
+  if (m.run(OLD, ['/S', `/D=${folder}`]) !== 0) throw Error('0.2.5 did not install');
+  fs.writeFileSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt'), 'old');
+  const settings = ownSettings(m, folder, body);
+  const local = `${folder}\\data\\Local`;
+  fs.mkdirSync(m.linux(local), { recursive: true });
+  for (const k of ['Shell Folders', 'User Shell Folders']) wine(m.prefix, ['reg', 'add', `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\${k}`, '/v', 'Local AppData', '/d', local, '/f']);
+  wineserver(m.prefix, '-w');
+  const code = m.run(NEW, ['/S']);
+  check('kept inside the old app: the installer stops', code === 2, `exit ${code}`);
+  check('kept inside the old app: the old app and its settings are untouched', settings(folder) && fs.existsSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt')) && ahiEntries(m).length === 1);
+  check('kept inside the old app: nothing of ours is left there', !fs.existsSync(path.join(m.linux(local), 'AHI kept settings')));
+});
+
+scenario('settings-of-one-person-never-reach-everyone', (m) => {
+  // One person's own AHI with a token in its .env, and an install for everyone: the shared folder never gets the token.
+  // Both installs' settings are kept, the person's own last, so theirs win when the app takes them in.
+  const own = `${m.profile}\\AppData\\Local\\Programs\\AHI`, shared = 'C:\\Program Files\\AHI';
+  if (m.run(OLD, ['/S', '/allusers', `/D=${shared}`]) !== 0) throw Error('0.2.5 did not install for everyone');
+  if (m.run(OLD, ['/S', '/currentuser', `/D=${own}`]) !== 0) throw Error('0.2.5 did not install'); // second: an install for everyone removes the person's own
+  if (![own, shared].every((f) => fs.existsSync(path.join(m.linux(f), 'AHI.exe')))) throw Error('both installs should be there');
+  ownSettings(m, own, 'MY_TOKEN=mine\r\n');
+  ownSettings(m, shared, 'SHARED=everyone\r\n');
+  const code = m.run(NEW, ['/S', '/allusers']);
+  check('for everyone: installs', code === 0, `exit ${code}`);
+  const holding = [];
+  const look = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); if (e.isDirectory()) look(p); else if (e.name.endsWith('.env') && /MY_TOKEN/.test(fs.readFileSync(p, 'utf8'))) holding.push(p); } };
+  for (const top of ['Program Files', 'Program Files (x86)', 'ProgramData', 'users/Public']) if (fs.existsSync(path.join(m.drive, top))) look(path.join(m.drive, top));
+  check('for everyone: no shared folder holds one person\'s settings', holding.length === 0, holding.join(', '));
+  check('for everyone: everyone\'s are kept first, the person\'s own last', JSON.stringify(keptCopies(m)) === JSON.stringify(['SHARED=everyone\r\n', 'MY_TOKEN=mine\r\n']), JSON.stringify(keptCopies(m)));
+});
+
+scenario('settings-installer-killed', (m) => {
+  // Everything dies the moment the old app's settings are gone: the copy outside every temporary folder is whole.
+  if (m.run(OLD, ['/S']) !== 0) throw Error('0.2.5 did not install');
+  const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`, env = path.join(m.linux(folder), 'resources', 'ahi-server', '.env');
+  ownSettings(m, folder);
+  const body = fs.readFileSync(env);
+  const going = wineStart(m.prefix, [NEW, '/S']), until = Date.now() + 120000;
+  while (fs.existsSync(env) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  wineserver(m.prefix, '-k9');
+  try { process.kill(-going.pid, 'SIGKILL'); } catch {}
+  const copies = fs.existsSync(keptFolder(m)) ? fs.readdirSync(keptFolder(m)) : [];
+  check('killed: the old settings file was already gone', !fs.existsSync(env));
+  check('killed: the kept copy is byte for byte the owner\'s file', copies.length === 1 && fs.readFileSync(path.join(keptFolder(m), copies[0])).equals(body), copies.join(', '));
+  installs(m, 'killed, then run again');
+  check('killed, then run again: the kept copy is still there for the app to take in', fs.existsSync(path.join(keptFolder(m), copies[0] || 'none')));
+});
+
+/** 0.2.5 with a settings file so long that checking its copy takes seconds, and this version started over it: resolves to
+ *  what is in the kept folder the moment a copy shows up there. */
+function whileChecking(m) {
+  if (m.run(OLD, ['/S']) !== 0) throw Error('0.2.5 did not install');
+  const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`, body = `MADE_UP=1\r\n#${'x'.repeat(100000)}\r\n`;
+  const settings = ownSettings(m, folder, body), names = () => { try { return fs.readdirSync(keptFolder(m)); } catch { return []; } };
+  const going = wineStart(m.prefix, [NEW, '/S']), over = new Promise((r) => going.once('exit', r)), until = Date.now() + 120000;
+  while (!names().length && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+  return { folder, body, settings, names, over, going, seen: names() };
+}
+const READ_BY_THE_APP = /^server-\d+\.env$/; // home-update.cjs keptCopies
+
+scenario('settings-copy-spoiled-stops', async (m) => {
+  // The copy goes wrong (a failing disk): it is found out, removed, and the installer stops before the old app is touched.
+  const w = whileChecking(m);
+  check('spoiled copy: it has no name the app reads while it is being checked', w.seen.length === 1 && !w.seen.some((n) => READ_BY_THE_APP.test(n)), w.seen.join(', '));
+  fs.truncateSync(path.join(keptFolder(m), w.seen[0]), 5);
+  const code = await w.over;
+  check('spoiled copy: the installer stops', code === 2, `exit ${code}`);
+  check('spoiled copy: nothing of it is left for the app to take in', w.names().length === 0, w.names().join(', '));
+  check('spoiled copy: the old app and its settings are untouched', w.settings(w.folder) && ahiEntries(m).length === 1);
+});
+
+scenario('settings-copy-killed-while-checked', async (m) => {
+  const w = whileChecking(m);
+  wineserver(m.prefix, '-k9');
+  try { process.kill(-w.going.pid, 'SIGKILL'); } catch {}
+  await w.over;
+  check('killed while checking: the app finds no copy that was not checked', w.names().length === 1 && !w.names().some((n) => READ_BY_THE_APP.test(n)), w.names().join(', '));
+  installs(m, 'killed while checking, then run again');
+  check('killed while checking, then run again: one whole copy, and nothing of the first try', w.names().join() === 'server-1.env' && keptCopies(m)[0] === w.body, w.names().join(', '));
+});
+
+scenario('settings-kept-folder-unknown-stops', (m) => {
+  // The folder that keeps settings is there (from an earlier try) but cannot be opened: where it really is cannot be known.
+  if (m.run(OLD, ['/S']) !== 0) throw Error('0.2.5 did not install');
+  const folder = `${m.profile}\\AppData\\Local\\Programs\\AHI`;
+  fs.writeFileSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt'), 'old');
+  fs.mkdirSync(keptFolder(m)); fs.writeFileSync(path.join(keptFolder(m), 'server-1.env'), 'EARLIER=1\r\n'); fs.chmodSync(keptFolder(m), 0);
+  const code = m.run(NEW, ['/S']);
+  fs.chmodSync(keptFolder(m), 0o700);
+  check('kept folder unknown: the installer stops', code === 2, `exit ${code}`);
+  check('kept folder unknown: the old app is untouched, and the earlier copy is there', fs.existsSync(path.join(m.linux(folder), 'resources', 'only-in-0.2.5.txt')) && keptCopies(m).join() === 'EARLIER=1\r\n');
+});
+
+scenario('where-a-folder-really-is', (m) => {
+  // The installer's own function, alone (AHI_NEW_NSH: of another build): not there, and there but not known, are not the same.
+  const nsh = fs.readFileSync(process.env.AHI_NEW_NSH || path.join(onboarding, 'build', 'installer.nsh'), 'utf8'), at = nsh.indexOf('!macro ahiRealPathFunction');
+  const dir = path.dirname(m.prefix), exe = path.join(dir, 'where.exe'), places = { there: 'C:\\windows', absent: 'C:\\not-there\\x', unknown: 'C:\\locked' };
+  fs.writeFileSync(path.join(dir, 'where.nsi'), ['Unicode true', 'SilentInstall silent', 'RequestExecutionLevel user', `OutFile "${exe}"`, '!include LogicLib.nsh', nsh.slice(at, nsh.indexOf('!macroend', at) + 9), '!insertmacro ahiRealPathFunction',
+    'Section', 'FileOpen $0 "C:\\where.txt" w', ...Object.entries(places).flatMap(([name, p]) => [`Push "${p}"`, 'Call ahiRealPath', 'Pop $1', `FileWrite $0 "${name}=$1$\\n"`]), 'FileClose $0', 'SectionEnd', ''].join('\n'));
+  makensis(path.join(dir, 'where.nsi'));
+  fs.mkdirSync(path.join(m.drive, 'locked'), { mode: 0 });
+  m.run(exe, []);
+  const said = fs.readFileSync(path.join(m.drive, 'where.txt'), 'utf8').trim();
+  check('where a folder is: found, not there, or not known', said === 'there=\\\\?\\C:\\windows\nabsent=\nunknown=?', JSON.stringify(said));
 });
 
 /** This version over EARLIER, installed with ARGS into FOLDER: same folder, one registration, no old file, home intact. */
@@ -257,9 +404,10 @@ if (EARLIER) {
 
 scenario('legacy-home-is-the-install-folder', (m) => {
   const folder = `${m.profile}\\Desktop\\My AI\\AHI`;
-  const intact = legacy(m, folder, '');
+  const intact = legacy(m, folder, ''), settings = ownSettings(m, folder);
   installs(m, 'home=install');
   expectSetAside(m, 'home=install', folder, intact);
+  keptOnly(m, 'home=install', settings, `${m.profile}\\AppData\\Local\\Programs\\AHI`);
 });
 
 scenario('legacy-home-8-deep', (m) => {
@@ -369,11 +517,8 @@ scenario('uninstall-refuses-a-link-inside', (m) => {
 function runOldApp(m, folder) {
   const exe = path.join(work, 'sleeper.exe');
   if (!fs.existsSync(exe)) {
-    const cache = path.join(process.env.HOME, '.cache', 'electron-builder');
-    const nsis = execFileSync('find', [cache, '-path', '*/linux/makensis', '-type', 'f'], { encoding: 'utf8' }).split('\n')[0];
-    const root = path.dirname(path.dirname(nsis));
     fs.writeFileSync(path.join(work, 'sleeper.nsi'), `Unicode true\nSilentInstall silent\nRequestExecutionLevel user\nOutFile "${exe}"\nSection\n  Sleep 600000\nSectionEnd\n`);
-    execFileSync(nsis, ['-V1', path.join(work, 'sleeper.nsi')], { env: { ...process.env, NSISDIR: root } });
+    makensis(path.join(work, 'sleeper.nsi'));
   }
   fs.copyFileSync(exe, path.join(m.linux(folder), 'AHI.exe'));
   const { spawn } = require('node:child_process');
@@ -422,7 +567,9 @@ scenario('uninstall-normal', (m) => {
   check('normal uninstall: removes the app as before', code === 0 && !fs.existsSync(path.join(m.linux(folder), 'resources')) && ahiEntries(m).length === 0, `exit ${code}`);
 });
 
-const failed = results.filter((r) => !r.ok);
-log(`${results.length - failed.length}/${results.length} checks passed`);
-if (!keep && !only) fs.rmSync(path.join(work, 'base'), { recursive: true, force: true });
-process.exit(failed.length ? 1 : 0);
+last.then(() => {
+  const failed = results.filter((r) => !r.ok);
+  log(`${results.length - failed.length}/${results.length} checks passed`);
+  if (!keep && !only) fs.rmSync(path.join(work, 'base'), { recursive: true, force: true });
+  process.exit(failed.length ? 1 : 0);
+});

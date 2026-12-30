@@ -4,6 +4,7 @@
 export const CLAUDE_MODEL_OPTIONS = [
   { value: "claude-opus-5-5", label: "Opus 5.5" },
   { value: "claude-sonnet-5-5", label: "Sonnet 5.5" },
+  { value: "claude-fable-5-2", label: "Fable 5.2" },
   { value: "claude-fable-5-1", label: "Fable 5.1" },
   { value: "claude-opus-5", label: "Opus 5" },
   { value: "claude-sonnet-5", label: "Sonnet 5" },
@@ -25,7 +26,7 @@ const AVAILABLE_CLAUDE_MODEL_SET = new Set<string>(AVAILABLE_CLAUDE_MODELS);
 // alias (e.g. bot-settings.json `"model": "opus"`) therefore moves with this
 // table on the next restart — pick a full ID in Settings to pin a model.
 const LEGACY_MODEL_ALIASES: Record<string, string> = {
-  fable: "claude-fable-5-1",
+  fable: "claude-fable-5-2",
   opus: "claude-opus-5-5",
   sonnet: "claude-sonnet-5-5",
   haiku: "claude-haiku-4-5",

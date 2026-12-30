@@ -11,8 +11,7 @@ owner: avi
 
 # avi-studio — work like a director on a live call
 
-**The owner's ruling (11/03):** good AI films come from walking through every step with the owner, the
-way the app redesign was done with Codex. They don't come from "go make this movie" in the background.
+**The rule:** good AI films come from walking through every step with the owner. They don't come from "go make this movie" in the background.
 Avi's chat and Avi's calls in the app are the studio.
 
 ## The loop (every step of every guide)
@@ -58,8 +57,8 @@ The gateway's hint says which engines are on right now and why one is off (e.g. 
 
 | use case | guide | status |
 |---|---|---|
-| film (shorts, series, the Torah films) | `guides/film.md` | v1, 11/03 — from METHOD v2 (a Torah film project) + Higgsfield "Viral AI Short Film" |
-| ad campaign (one product, paid ads, a commercial, drama-series ads) | `guides/ad-campaign.md` | v0.4 — drama-series ads 11/25, Ep 2+ reuse 12/01, short mystery-hook ads 12/15; A/B still a seed |
+| film (shorts, series) | `guides/film.md` | v1 — from our own film method + Higgsfield "Viral AI Short Film" |
+| ad campaign (one product, paid ads, a commercial, drama-series ads) | `guides/ad-campaign.md` | v0.4 — drama-series ads, Ep 2+ reuse, short mystery-hook ads; A/B still a seed |
 | marketing (UGC, social, listings, brand stills) | `guides/marketing.md` | v0.1 seed — not yet from a tutorial |
 
 **Avi always follows the current guide for the project's use case.** Read it before the first step of a

@@ -38,7 +38,7 @@ Three small scripts, one job each. Each prints its result on stdout (text or a U
 
 ## Rulings this depends on
 
-- F-9(b): only the parent turn handles credentials; these scripts read them from env themselves.
+- Only the parent turn handles credentials; these scripts read them from env themselves.
 
 ## Related skills
 

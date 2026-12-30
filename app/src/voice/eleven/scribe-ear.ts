@@ -1,26 +1,24 @@
 /* ============================================================
    scribe-ear.ts — the side ear's recognizer: ElevenLabs Scribe, realtime.
 
-   The side ear paints his words while he speaks (side.ts). Through 10/22 it
+   The side ear paints his words while he speaks (side.ts). It
    rode the voice-mode recognizer, which since the Cartesia credits ran out is
    OpenAI's: a batch model whose "partials" are the utterance-so-far
    re-transcribed every 900 ms, a round trip behind. A short phrase is over
-   before its first partial lands, so the line appeared a breath at a time
-   (10/23 12:4x AM: "one breath-chunk at a time… like it used to").
+   before its first partial lands, so the line appeared a breath at a time.
 
    Scribe realtime streams: `partial_transcript` grows with the words (about
-   one a second, measured 10/23), `committed_transcript` closes a segment at
+   one a second), `committed_transcript` closes a segment at
    its own pause. The same 16 kHz PCM the ear already gets goes straight in.
 
    Display only, like the ear: partials → `onPartial`, commits → `onTurnEnd`.
    ElevenLabs' own final is still the line Michael answers; nothing here
    reaches a turn. The native call keeps its own recognizer (stt-select.ts).
 
-   NO AUDIO IS NOT SILENCE (10/23 PM). ElevenLabs closes a realtime socket
+   NO AUDIO IS NOT SILENCE. ElevenLabs closes a realtime socket
    that stops receiving audio (`insufficient_audio_activity`, then a 1000
    close). MUTE stops every frame — the app sends none, side.ts drops any in
-   flight — so the first mute of a call killed the ear for the rest of it
-   (the owner's call at 16:44Z: lost 1.8 minutes in, ten minutes of nothing after).
+   flight — so the first mute of a call killed the ear for the rest of it.
    Their own `keepalive_interval_ms` only holds while audio streams. So once
    no frame has come for GAP_FILL_MS, the stream is fed zeroed frames of the
    size the app sends, at its cadence, until frames come again: silence,
@@ -63,6 +61,14 @@ export interface EarStt {
   close(agent?: string): Promise<{ audioSec: number; credits: number; turns: number } | null>;
 }
 
+/** An ear that closes a segment when told to, not at its own pause (echo/live.ts). */
+export interface ManualEarStt extends EarStt {
+  /** The words since the last commit, "" when there were none. ~60 ms. */
+  commit(): Promise<string>;
+}
+/** A commit that never comes back is a dead ear. */
+const COMMIT_TIMEOUT_MS = 2_500;
+
 /** Test seam: the socket constructor. */
 type SocketCtor = new (url: string, opts: { headers: Record<string, string> }) => WebSocket;
 let Socket: SocketCtor = WebSocket as unknown as SocketCtor;
@@ -74,14 +80,18 @@ export function __setScribeSocketForTests(s: SocketCtor | null): void {
  * Open a Scribe stream. Resolves once the session has started; rejects (and
  * the ear falls back) when the key is missing or the service refuses.
  */
-export function openScribeEar(cb: VoiceSttCallbacks, apiKey = process.env.ELEVENLABS_API_KEY): Promise<EarStt> {
+export function openScribeEar(cb: VoiceSttCallbacks, apiKey?: string): Promise<EarStt>;
+export function openScribeEar(cb: VoiceSttCallbacks, apiKey: string | undefined, commits: "manual"): Promise<ManualEarStt>;
+export function openScribeEar(cb: VoiceSttCallbacks, apiKey = process.env.ELEVENLABS_API_KEY, commitBy: "vad" | "manual" = "vad"): Promise<EarStt> {
   if (!apiKey) return Promise.reject(new Error("no ElevenLabs key"));
   const q = new URLSearchParams({
     model_id: MODEL,
     audio_format: `pcm_${SAMPLE_RATE}`,
-    commit_strategy: "vad",
-    vad_silence_threshold_secs: String(VAD_SILENCE_SECS),
-    language_code: "en",
+    commit_strategy: commitBy,
+    ...(commitBy === "vad" ? { vad_silence_threshold_secs: String(VAD_SILENCE_SECS) } : {}),
+    // Told Hebrew, it hears both languages, English word for word as before; told English, nothing at all in a
+    // Hebrew question; left to guess, Hebrew comes back half Arabic (28 English clips and 5 Hebrew).
+    language_code: commitBy === "vad" ? "en" : "he",
     keepalive_interval_ms: String(KEEPALIVE_INTERVAL_MS),
   });
   const ws = new Socket(`${URL_BASE}?${q}`, { headers: { "xi-api-key": apiKey } });
@@ -94,10 +104,16 @@ export function openScribeEar(cb: VoiceSttCallbacks, apiKey = process.env.ELEVEN
   let lastFedAt = 0;
   let frameBytes = FRAME_BYTES;
   const seen = new Set<string>();
+  /** Commits waiting for their words, oldest first. */
+  const asked: Array<{ done(text: string): void; fail(err: Error): void }> = [];
+  /** No commit waits for words that will not come, or takes a later one's. */
+  const failAsked = (why: string): void => {
+    for (const { fail } of asked.splice(0)) fail(new Error(why));
+  };
 
-  const sendChunk = (frame: Buffer): void => {
+  const sendChunk = (frame: Buffer, commit = false): void => {
     bytes += frame.length;
-    ws.send(JSON.stringify({ message_type: "input_audio_chunk", audio_base_64: frame.toString("base64"), commit: false, sample_rate: SAMPLE_RATE }));
+    ws.send(JSON.stringify({ message_type: "input_audio_chunk", audio_base_64: frame.toString("base64"), commit, sample_rate: SAMPLE_RATE }));
   };
   // The gap filler: from the open on, every frame-time with no frame for
   // GAP_FILL_MS gets one frame of zeros. Stopped by any close, ours or theirs.
@@ -125,8 +141,22 @@ export function openScribeEar(cb: VoiceSttCallbacks, apiKey = process.env.ELEVEN
     }, OPEN_TIMEOUT_MS);
     timer.unref?.();
 
-    const stt: EarStt = {
+    const stt: ManualEarStt = {
       provider: "scribe",
+      commit() {
+        return new Promise<string>((done, fail) => {
+          if (!open || closing || ws.readyState !== WebSocket.OPEN) return fail(new Error("the ear is closed"));
+          const late = setTimeout(() => {
+            failAsked("no words back from a commit");
+            void stt.close();
+          }, COMMIT_TIMEOUT_MS);
+          asked.push({
+            done: (text) => (clearTimeout(late), done(text)),
+            fail: (err) => (clearTimeout(late), fail(err)),
+          });
+          sendChunk(Buffer.alloc(640), true);
+        });
+      },
       supportsPartials: true,
       get silentSec() {
         return silentBytes / (SAMPLE_RATE * 2);
@@ -140,6 +170,7 @@ export function openScribeEar(cb: VoiceSttCallbacks, apiKey = process.env.ELEVEN
       async close() {
         closing = true;
         stopFiller();
+        failAsked("the ear is closed");
         try {
           ws.close();
         } catch {
@@ -183,6 +214,7 @@ export function openScribeEar(cb: VoiceSttCallbacks, apiKey = process.env.ELEVEN
         case "committed_transcript": {
           lastPartial = "";
           const text = (d.text ?? "").trim();
+          asked.shift()?.done(SPOKEN.test(text) ? text : "");
           if (!SPOKEN.test(text)) return;
           commits++;
           cb.onTurnEnd?.(text, { sttMs: 0, turnDurMs: 0 } as never);
@@ -214,6 +246,7 @@ export function openScribeEar(cb: VoiceSttCallbacks, apiKey = process.env.ELEVEN
     ws.on("close", (code) => {
       clearTimeout(timer);
       stopFiller();
+      failAsked("the ear is closed");
       if (!open) {
         reject(new Error(`scribe closed before it started (${code})`));
         return;

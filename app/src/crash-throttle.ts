@@ -22,6 +22,7 @@
  * trail you can `tail` to diagnose.
  */
 
+import { AI_ROOT } from "./ai-root.js";
 import { appendFileSync, readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import { dirname, resolve } from "path";
 import { singletonLockPath } from "./singleton.js";
@@ -90,9 +91,9 @@ export function recordStartupAndCheckThrottle(): {
           ...recent.map((t) => `  ${new Date(t).toISOString()}`),
           ``,
           `This file is a signal — delete it after investigating. Do NOT just restart`,
-          `the gateway. Look at ~/ai/logs/gateway.err.log and find the root cause.`,
+          `the gateway. Look at ${AI_ROOT}/logs/gateway.err.log and find the root cause.`,
           ``,
-          `See ~/ai/mission-control/INCIDENTS.md for the protocol.`,
+          `See ${AI_ROOT}/mission-control/INCIDENTS.md for the protocol.`,
           ``,
         ].join("\n"),
       );

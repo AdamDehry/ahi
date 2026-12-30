@@ -22,11 +22,12 @@
  * strips the line, and the tab updates live. Only agents in BILLS_AGENTS
  * (default: miriam) may; anyone else's lines are stripped and ignored.
  * ============================================================ */
-import { existsSync, readFileSync } from "node:fs";
+import { isRecords, readState, shaped, showState } from "./state-read.js";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { atomicWriteJson, multiUserPaths } from "./multi-user-paths.js";
+import { isPerson } from "./person-names.js";
 
 export type BillRecurrence = "monthly" | "yearly" | "weekly" | "once";
 
@@ -43,6 +44,8 @@ export interface Bill {
   link: string | null;
   notes: string | null;
   active: boolean;
+  /** The due date he says he has paid; the next one is not paid by it. */
+  paidFor?: string | null;
   createdAt: string;
   updatedAt: string;
   /** "user" or "agent:<name>" — who last changed it. */
@@ -69,26 +72,47 @@ export function billsPath(userId: string): string {
   return join(multiUserPaths(userId).businessRoot, "bills.json");
 }
 
-export function readBills(userId: string): BillsFile {
-  const p = billsPath(userId);
-  if (!existsSync(p)) return { schema_version: 1, bills: [], settings: { ...DEFAULT_SETTINGS } };
-  try {
-    const raw = JSON.parse(readFileSync(p, "utf8")) as Partial<BillsFile>;
-    return {
-      schema_version: 1,
-      bills: Array.isArray(raw.bills) ? raw.bills : [],
-      settings: { ...DEFAULT_SETTINGS, ...(raw.settings ?? {}) },
-    };
-  } catch (err) {
-    console.warn(`[bills] unreadable bills file for ${userId}: ${(err as Error).message}`);
-    return { schema_version: 1, bills: [], settings: { ...DEFAULT_SETTINGS } };
-  }
-}
+const asBills = (raw: any): BillsFile | undefined => (isRecords<Bill>(raw?.bills)?.every((b) => typeof b.id === "string") && shaped(raw, { settings: {} }) ? { schema_version: 1, bills: raw.bills, settings: { ...DEFAULT_SETTINGS, ...(raw.settings ?? {}) } } : undefined);
+const noBills = (): BillsFile => ({ schema_version: 1, bills: [], settings: { ...DEFAULT_SETTINGS } });
+/** For a page or a reminder that only shows them. */
+export const readBills = (userId: string): BillsFile => showState(billsPath(userId), asBills) ?? noBills();
+/** For a change, and for his own list of them: one that cannot be read is never an empty one. */
+export const billsToChange = (userId: string): BillsFile => readState(billsPath(userId), asBills) ?? noBills();
 
 function writeBills(userId: string, file: BillsFile): void {
   const p = billsPath(userId);
   mkdirSync(dirname(p), { recursive: true });
   atomicWriteJson(p, file);
+}
+
+/** The next day a bill falls on, from its own date or its day of the month. */
+export function nextDue(b: { dueDate: string | null; dueDay: number | null; recurring: string }, today: string): string | null {
+  if (b.dueDate && b.dueDate >= today) return b.dueDate;
+  const [y, m, d] = today.split("-").map(Number);
+  if (b.recurring === "monthly" && (b.dueDay || b.dueDate)) {
+    const day = b.dueDay ?? Number(b.dueDate!.slice(8)), next = day >= d ? 0 : 1, last = new Date(Date.UTC(y, m + next, 0)).getUTCDate();
+    return new Date(Date.UTC(y, m - 1 + next, Math.min(day, last))).toISOString().slice(0, 10);
+  }
+  if (b.recurring === "yearly" && b.dueDate) return [y, y + 1].map((n) => `${n}${b.dueDate!.slice(4)}`).find((x) => x >= today)!;
+  if (b.recurring === "weekly" && b.dueDate) {
+    const t = Date.parse(b.dueDate), w = Math.ceil((Date.parse(today) - t) / (7 * 86_400_000));
+    return new Date(t + w * 7 * 86_400_000).toISOString().slice(0, 10);
+  }
+  return null;
+}
+
+/** The day a bill row stands for: the next one, and for a bill that comes once its own day, also after it. */
+export const shownDue = (b: Pick<Bill, "dueDate" | "dueDay" | "recurring">, today: string): string | null => nextDue(b, today) ?? b.dueDate;
+
+/** Is it paid, as things stand today? Without a due date there is no day to compare: then it is paid for good, or for this week, month or year. */
+export function paidNow(b: Pick<Bill, "dueDate" | "dueDay" | "recurring" | "paidFor">, today: string): boolean {
+  if (!b.paidFor) return false;
+  const due = shownDue(b, today);
+  if (due) return b.paidFor === due;
+  if (b.recurring === "once") return true;
+  if (b.recurring === "weekly") return Date.parse(today) - Date.parse(b.paidFor) < 7 * 86_400_000;
+  const same = b.recurring === "yearly" ? 4 : 7;
+  return b.paidFor.slice(0, same) === today.slice(0, same);
 }
 
 /* ── Validation ──────────────────────────────────────────────────────── */
@@ -147,6 +171,11 @@ export function checkBillInput(input: Record<string, unknown>, full: boolean): C
     if (l && !/^https?:\/\//i.test(l)) return { ok: false, error: "Link must start with http:// or https://" };
     out.link = l;
   }
+  if ("paidFor" in input) {
+    const d = str(input.paidFor, 10);
+    if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) return { ok: false, error: "The paid date must be YYYY-MM-DD" };
+    out.paidFor = d;
+  }
   if ("notes" in input) out.notes = str(input.notes, 2000);
   return { ok: true, value: out };
 }
@@ -192,7 +221,7 @@ export function addBill(userId: string, input: Record<string, unknown>, by = "us
   return serial(userId, () => {
     const c = checkBillInput(input, true);
     if (!c.ok) return { ok: false as const, status: 400 as const, error: c.error };
-    const file = readBills(userId);
+    const file = billsToChange(userId);
     if (file.bills.length >= MAX_BILLS) return { ok: false as const, status: 409 as const, error: `At most ${MAX_BILLS} bills` };
     const now = new Date().toISOString();
     const bill: Bill = {
@@ -206,6 +235,7 @@ export function addBill(userId: string, input: Record<string, unknown>, by = "us
       link: c.value.link ?? null,
       notes: c.value.notes ?? null,
       active: c.value.active ?? true,
+      ...(c.value.paidFor ? { paidFor: c.value.paidFor } : {}),
       createdAt: now,
       updatedAt: now,
       updatedBy: by,
@@ -221,7 +251,7 @@ export function updateBill(userId: string, id: string, input: Record<string, unk
   return serial(userId, () => {
     const c = checkBillInput(input, false);
     if (!c.ok) return { ok: false as const, status: 400 as const, error: c.error };
-    const file = readBills(userId);
+    const file = billsToChange(userId);
     const bill = file.bills.find((b) => b.id === id);
     if (!bill) return { ok: false as const, status: 404 as const, error: "No such bill" };
     Object.assign(bill, c.value, { updatedAt: new Date().toISOString(), updatedBy: by });
@@ -233,7 +263,7 @@ export function updateBill(userId: string, id: string, input: Record<string, unk
 
 export function deleteBill(userId: string, id: string): Promise<BillsResult> {
   return serial(userId, () => {
-    const file = readBills(userId);
+    const file = billsToChange(userId);
     const i = file.bills.findIndex((b) => b.id === id);
     if (i < 0) return { ok: false as const, status: 404 as const, error: "No such bill" };
     file.bills.splice(i, 1);
@@ -247,7 +277,7 @@ export function saveBillSettings(userId: string, input: Record<string, unknown>)
   return serial(userId, () => {
     const c = checkSettings(input);
     if (!c.ok) return { ok: false as const, status: 400 as const, error: c.error };
-    const file = readBills(userId);
+    const file = billsToChange(userId);
     file.settings = { ...file.settings, ...c.value };
     writeBills(userId, file);
     onChange?.(userId, file);
@@ -263,6 +293,41 @@ export function billsAgents(env: NodeJS.ProcessEnv = process.env): string[] {
   return (env.BILLS_AGENTS ?? "miriam").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
 }
 
+/** The changes in an agent's reply, as written, and the reply without them. */
+export function billLines(response: string): { cleaned: string; ops: string[] } {
+  const ops = [...response.matchAll(new RegExp(BILL_SENTINEL_RE.source, "gm"))].map((m) => m[1]);
+  return { ops, cleaned: ops.length ? response.replace(new RegExp(`${BILL_SENTINEL_RE.source}\\r?\\n?`, "gm"), "").replace(/\n{3,}/g, "\n\n").trim() : response };
+}
+function readOp(raw: string): { kind: "add" | "update" | "delete"; id: string; fields: Record<string, unknown> } | null {
+  try {
+    const { op, id, ...fields } = JSON.parse(raw) as Record<string, unknown>, kind = String(op ?? "").toLowerCase();
+    return kind === "add" || ((kind === "update" || kind === "delete") && typeof id === "string") ? { kind: kind as "add", id: String(id ?? ""), fields } : null;
+  } catch {
+    return null;
+  }
+}
+/** `was`: the bill as it stood when he was asked. */
+export async function applyBillOp(userId: string, bot: string, raw: string, was?: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const op = readOp(raw), by = `agent:${bot}`;
+  if (!op) return { ok: false, error: `unknown op: ${raw.slice(0, 200)}` };
+  if (was !== undefined && JSON.stringify(billsToChange(userId).bills.find((b) => b.id === op.id)) !== was) return { ok: false, error: "That bill has changed since this was asked, so nothing was done." };
+  const r = op.kind === "add" ? await addBill(userId, op.fields, by) : op.kind === "update" ? await updateBill(userId, op.id, op.fields, by) : await deleteBill(userId, op.id);
+  return r.ok ? { ok: true } : { ok: false, error: r.error };
+}
+const FIELDS: Array<[keyof Bill, string]> = [["name", "Name"], ["amount", "Amount"], ["dueDay", "Due day"], ["dueDate", "Due date"], ["recurring", "Repeats"], ["autopay", "Pays itself"], ["link", "Link"], ["notes", "Notes"], ["active", "Active"], ["paidFor", "Paid for"]];
+/** One change in words he can say yes or no to; null when it cannot be read or could not be made. */
+export function billQuestion(userId: string, raw: string): { title: string; detail: string; was?: string } | null {
+  const op = readOp(raw), c = op && op.kind !== "delete" ? checkBillInput(op.fields, op.kind === "add") : null;
+  if (!op || (c && !c.ok)) return null;
+  const file = billsToChange(userId), bill = file.bills.find((b) => b.id === op.id), to = (c?.ok ? c.value : {}) as Partial<Bill>;
+  if (op.kind !== "add" && !bill) return null;
+  const say = (k: keyof Bill, v: unknown) => (v === null || v === undefined || v === "" ? "none" : k === "amount" ? `${file.settings.currency} ${v}` : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
+  if (op.kind === "add") return { title: `Add the bill “${to.name}”`, detail: FIELDS.filter(([k]) => k in to).map(([k, l]) => `${l}: ${say(k, to[k])}`).join("\n") };
+  const was = JSON.stringify(bill);
+  if (op.kind === "delete") return { title: `Remove the bill “${bill!.name}”`, detail: FIELDS.filter(([k]) => bill![k] !== null && bill![k] !== undefined).map(([k, l]) => `${l}: ${say(k, bill![k])}`).join("\n"), was };
+  return { title: `Change the bill “${bill!.name}”`, detail: FIELDS.filter(([k]) => k in to && to[k] !== bill![k]).map(([k, l]) => `${l}: ${say(k, bill![k])} → ${say(k, to[k])}`).join("\n") || "Nothing in it changes.", was };
+}
+
 /**
  * Applies every `[[bill: {...}]]` line in an agent reply to the bills of the
  * user this turn belongs to, and returns the reply without those lines.
@@ -271,40 +336,19 @@ export async function applyBillSentinels(
   response: string,
   opts: { userId: string | null | undefined; bot: string },
 ): Promise<{ cleaned: string; applied: number; failed: string[] }> {
-  const re = new RegExp(BILL_SENTINEL_RE.source, "gm");
-  const ops: string[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(response)) !== null) ops.push(m[1]);
-  if (!ops.length) return { cleaned: response, applied: 0, failed: [] };
-  const cleaned = response.replace(new RegExp(`${BILL_SENTINEL_RE.source}\\r?\\n?`, "gm"), "").replace(/\n{3,}/g, "\n\n").trim();
+  const { ops, cleaned } = billLines(response);
+  if (!ops.length) return { cleaned, applied: 0, failed: [] };
   const userId = opts.userId;
-  if (!userId || userId === "unknown" || !billsAgents().includes(opts.bot)) {
+  if (!isPerson(userId) || !billsAgents().includes(opts.bot)) {
     console.warn(`[bills] ${ops.length} bill line(s) from ${opts.bot} ignored (user ${userId ?? "none"} or agent not allowed)`);
     return { cleaned, applied: 0, failed: ops };
   }
   let applied = 0;
   const failed: string[] = [];
   for (const raw of ops) {
-    let op: Record<string, unknown>;
-    try {
-      op = JSON.parse(raw) as Record<string, unknown>;
-    } catch {
-      failed.push(raw);
-      continue;
-    }
-    const by = `agent:${opts.bot}`;
-    const kind = String(op.op ?? "").toLowerCase();
-    const { op: _o, id, ...fields } = op;
-    const r =
-      kind === "add"
-        ? await addBill(userId, fields, by)
-        : kind === "update" && typeof id === "string"
-          ? await updateBill(userId, id, fields, by)
-          : kind === "delete" && typeof id === "string"
-            ? await deleteBill(userId, id)
-            : ({ ok: false, status: 400, error: "unknown op" } as const);
+    const r = await applyBillOp(userId, opts.bot, raw);
     if (r.ok) applied++;
-    else failed.push(`${kind}: ${r.error}`);
+    else failed.push(r.error);
   }
   console.log(`[bills] ${opts.bot} → ${userId}: ${applied} applied${failed.length ? `, ${failed.length} failed (${failed.join("; ")})` : ""}`);
   return { cleaned, applied, failed };
@@ -312,8 +356,15 @@ export async function applyBillSentinels(
 
 /** What the agent is told each turn: how to edit, and the user's current list. */
 export function billsAgentHint(bot: string, userId: string | null | undefined, userName: string): string {
-  if (!userId || userId === "unknown" || !billsAgents().includes(bot)) return "";
-  const file = readBills(userId);
+  if (!isPerson(userId) || !billsAgents().includes(bot)) return "";
+  let file: BillsFile;
+  try {
+    file = billsToChange(userId);
+  } catch (err) {
+    // The conversation goes on. It is not told of an empty list: it would write one.
+    console.error(`[bills] ${(err as Error).message}`);
+    return `[BILLS: ${userName}'s list of bills cannot be read right now. Change nothing in it, and say so if they ask about a bill.]`;
+  }
   const list = file.bills.slice(0, 60).map((b) => {
     const due = b.dueDate ? `due ${b.dueDate}` : b.dueDay ? `due day ${b.dueDay}` : "no due date";
     const amt = b.amount === null ? "amount unknown" : `${file.settings.currency} ${b.amount}`;

@@ -1,15 +1,14 @@
 import type { GateClaim } from "./front-gate.js";
 
 /* ============================================================
-   answer-ladder.ts — one arbiter per turn decides what he hears first
-   (voice step 4, the owner's ruling after his 10/27 test call).
+   answer-ladder.ts — one arbiter per turn decides what he hears first.
 
    The ladder, top rung first:
      1. answer  the fast layer can really answer (front-gate.ts FULL): it
                 speaks at once and that IS the reply. Nothing after it — the
                 main turn is cancelled by the caller.
      2. filler  the main answer is 10 s+ away (front-gate.ts WORK): ONE line
-                built from what he said ("The Buick renders. Digging in.").
+                built from what he said ("The garden plan. Digging in.").
      3. hold    nothing above has claimed the turn: "One sec." at 1.4 s after
                 his speech ended (hold-line.ts), for the quick lookup.
    Never two holding sounds on one turn, never a filler AND "One sec.", never a
@@ -17,7 +16,7 @@ import type { GateClaim } from "./front-gate.js";
    the main answer, when it starts, ends every rung below it.
 
    ── Why a claim, not a race ──────────────────────────────────────────────
-   On his test call the gate took 0.8–2.8 s (p50 ≈ 1.9 s) to finish its line,
+   On a test call the gate took 0.8–2.8 s (p50 ≈ 1.9 s) to finish its line,
    later than the 1.4 s hold — a bare timer would have said "One sec." over
    most of the gate's lines. So the hold ASKS first: the gate's tag is its
    first streamed word (~0.5 s), and a gate that has written FULL or WORK
@@ -42,9 +41,9 @@ import type { GateClaim } from "./front-gate.js";
    The arbiter owns the decision; the turn's sequencer (turn-audio.ts) still
    enforces the audio order (one filler, the answer cuts it).
 
-   ── Voice step 5 (the owner's step-4 test calls, 10/27) ───────────────────────
-   "One sec." still beat the instant answer, and on the phone it was said at
-   every mid-thought pause. Three rules:
+   ── What comes in the way ───────────────────────
+   So that "One sec." neither beats the instant answer nor falls into every
+   mid-thought pause, three rules:
      · ONE HOLDING SOUND PER THOUGHT. A turn that continues a thought whose
        earlier piece already played "One sec." or a WORK line (the piece was
        superseded or barged before any answer) plays neither (`thoughtHeld`;
@@ -56,11 +55,10 @@ import type { GateClaim } from "./front-gate.js";
        when the gate (or its draft) was asked, not only from his speech end:
        a late final no longer leaves the gate 250 ms to speak.
 
-   ── Voice step 6 (the owner's phone call, 10/28) ──────────────────────────────
-   "One sec." still opened 9 of his 12 turns, and he barely heard a real
-   filler. Most turns were QUICK (the answer a few seconds away), and QUICK
-   had no line, so "One sec." was all there was. A new rung, between the
-   filler and the hold:
+   ── The bridge ──────────────────────────────
+   Most turns are QUICK (the answer a few seconds away), so without a line of its
+   own "One sec." would be all there is. One more rung, between the filler
+   and the hold:
      · BRIDGE. The gate's QUICK now carries a short line that reacts to what
        he said ("Ah, the phone lag."). It is the reply's first words, so it
        waits for the answer: it goes on air when the answer's first sentence
@@ -117,7 +115,7 @@ export interface AnswerLadderOptions {
   /**
    * The ask window's floor after the gate (or its draft) was asked: a gate
    * in flight gets at least this long for its first word, however late the
-   * final came (voice step 5). 0 = no floor.
+   * final came . 0 = no floor.
    */
   askFloorMs?: number;
   /**
@@ -125,7 +123,7 @@ export interface AnswerLadderOptions {
    * plays alone (voice step 6). 0 = it plays the moment it is ready.
    */
   bridgeWaitMs?: number;
-  /** Is he talking right now? A hold that comes due then waits until he stops (voice step 5). */
+  /** Is he talking right now? A hold that comes due then waits until he stops . */
   talking?: () => boolean;
   /**
    * An earlier piece of this thought already played a holding sound (voice
@@ -143,11 +141,10 @@ export interface AnswerLadderOptions {
 }
 
 /**
- * Default: the hold's claim window. Step 4: 3 s (the owner: "if it can answer
- * within ~3 s, it cancels the One sec."). Step 6: 4.5 s — on later calls
- * a claimed line was on air 3.4 s after he stopped (median), so at 3 s
- * "One sec." beat 13 of the gate's real lines; at 4.5 s, 4 (replayed).
- * CALL_CLAIM_MS=3000 is step 5.
+ * Default: the hold's claim window. An answer
+ * within it cancels the "One sec.". 4.5 s: a claimed line is usually on air
+ * 3 to 4 s after he stopped, so at 3 s "One sec." comes before too many of the
+ * gate's real lines. CALL_CLAIM_MS sets another.
  */
 export const LADDER_CLAIM_MS_DEFAULT = 4_500;
 /** Default head start after the turn starts, before an overdue hold fires. */
@@ -380,7 +377,7 @@ export class AnswerLadder implements LadderGate {
     if (this.stopped) return false;
     // A bridge opens the answer: it may go on air once the answer is on its way, never once it is audible.
     if (kind === "bridge" ? this.o.seq.answerStarted : this.answerUnderway()) return false;
-    // Nothing of this turn goes on air over him: he went on, and his words will most likely supersede it (Codex, step 5).
+    // Nothing of this turn goes on air over him: he went on, and his words will most likely supersede it.
     if (this.o.talking?.()) return false;
     // An answer after "One sec." is the reply, not a second holding sound.
     if (kind === "answer") return this.onAir !== "answer" && this.onAir !== "filler";
@@ -422,7 +419,7 @@ export class AnswerLadder implements LadderGate {
 /* ── The main brain's own stall (rule 5, enforced in code) ────────────────
    Michael's main turn often opens with "Let me check the calendar." before
    its first tool call. After "One sec." or the gate's WORK line, that is a
-   SECOND holding sound on one turn — exactly what the owner ruled out. So the
+   SECOND holding sound on one turn — exactly what is never to happen. So the
    answer's FIRST spoken sentence is dropped from the voice (it still shows on
    screen) when a holding sound already played this turn and the sentence is
    only a stall: it opens with one ("Let me", "Checking", "One sec" — never

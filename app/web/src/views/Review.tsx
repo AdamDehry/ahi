@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { actions, useAppState } from "../store";
 import { renderMarkdown } from "../lib/markdown";
-import {
+import { REVIEW_HELD,
   ackAlert,
   approveWithFingerprint,
   decide,
@@ -13,6 +13,7 @@ import {
   type ReviewView,
   type SystemAlert,
 } from "../lib/review";
+import { readHeld } from "../lib/held";
 import { IconBack, IconCheck, IconFingerprint } from "../components/icons";
 import { ageLabel } from "../components/panel/format";
 import { locale, t, useT, type Key } from "../i18n";
@@ -197,8 +198,7 @@ export function ReviewList() {
     // The first look of a visit advances "since last time"; refreshes don't.
     const mark = !marked.current;
     marked.current = true;
-    void fetchReview(mark).then((v) => {
-      if (!v) return;
+    readHeld(REVIEW_HELD, () => fetchReview(mark), (v) => {
       setView(v);
       actions.setReviewWaiting(v.waiting.length);
     });

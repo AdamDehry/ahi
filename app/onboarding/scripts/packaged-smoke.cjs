@@ -13,7 +13,7 @@ async function main(){
  try{
   for(let i=0;i<100;i++){try{const r=await fetch('http://127.0.0.1:4194/json/version');if(r.ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}
   browser=await chromium.connectOverCDP('http://127.0.0.1:4194');
-  const context=browser.contexts()[0],page=context.pages()[0];await page.waitForSelector('#owner',{timeout:15000});
+  const context=browser.contexts()[0],page=context.pages()[0];await page.waitForSelector('#su-owner',{timeout:15000});
   const check=await page.evaluate(()=>({node:typeof require,bridge:typeof window.ahi.invoke,preview:!document.querySelector('#preview-banner').hidden}));assert.deepEqual(check,{node:'undefined',bridge:'function',preview:false});
   const node=await run(path.join(output,'resources/runtime/node'),['--version'],{home:root});assert.equal(node.code,0);assert.equal(node.out.trim(),'v22.22.2');
   await page.screenshot({path:path.resolve(__dirname,'../evidence/screenshots/12-packaged-desktop.png'),fullPage:true});

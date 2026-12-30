@@ -1,33 +1,40 @@
+import { pageHeaders } from "./page-headers.js";
 import { Hono } from "hono";
+import { backupCosts } from "./operating-costs.js";
 import { dropMessage, dropSummary } from "./voice/call-drop.js";
 import { asksToLook, estimateImageTokens, framePolicy, type ScreenFrame } from "./voice/screen-frame.js";
 import { formatPick, type WatchPick } from "./voice/screen-watch.js";
 import { serve } from "@hono/node-server";
 import { loadConfig } from "./config.js";
 import { migrateLegacyAgentHome } from "./agent-rename.js";
+import { folderRefused } from "./agent-scripts.js";
 import { AI_ROOT } from "./ai-root.js";
 import { createBot, setupWebhook, startPolling, type BotInstance } from "./telegram.js";
-import { appChatId, createDashboard, resolveUser, tagDashboardMessageForBot } from "./dashboard.js";
+import { appChatId, createDashboard, decoded, resolveUser, sentAs, tagDashboardMessageForBot, WRONG_USER } from "./dashboard.js";
 import { takeSentinelFiles } from "./chat-files/sentinel.js";
-import { installReviewDesk } from "./review/index.js";
+import { activeFeed, installReviewDesk } from "./review/index.js";
+import { smallJob } from "./small-model.js";
+import { cardCopy, shortLine } from "./voice/call-record.js";
+import { registerCallRecordRoutes } from "./voice/call-record-routes.js";
 import { installSchedule } from "./schedule/index.js";
 import { installVault } from "./vault/index.js";
 import { installCodexLive } from "./codex-live/index.js";
 import { installForemanMessages } from "./foreman-messages/index.js";
 import { installChatFiles } from "./chat-files/index.js";
-import { installSearch } from "./search/index.js";
+import { installSearch, searchService } from "./search/index.js";
 import { registerFolderRoutes } from "./working-folders.js";
 import { registerDocTreeRoutes } from "./doc-tree.js";
 import { registerGmailRoutes } from "./gmail/gmail.js";
 import { gatewayStateRoot } from "./multi-user-paths.js";
-import { installStudio } from "./studio/index.js";
+import { keepPersonNames } from "./person-names.js";
+import { installStudio, studioService } from "./studio/index.js";
 import { workerMessage } from "./studio/engines.js";
 import { installPhone } from "./phone/install.js";
 import { markVoiceCallEnded, voiceCallEnded } from "./voice/ended-calls.js";
 import { beginWorkingTurn, describeWork, turnsInFlight, type WorkingTurn } from "./voice/turn-liveness.js";
 import { backchannel, classifyWhileWorking, queuesWhileWorking, statusLine } from "./voice/work-gate.js";
-import { BARGE_NOTE, MERGE_NOTE, QUEUED_NOTE, TurnBook, bargeNote, cutNoteMs, formatRoute, joinPieces, type RunningTurn } from "./voice/turn-taking.js";
-import { CallCuts } from "./voice/heard-cut.js";
+import { BARGE_NOTE, CARRY_NOTE, MERGE_NOTE, QUEUED_NOTE, TurnBook, bargeCarryOn, bargeNote, cutNoteMs, formatRoute, joinPieces, ms, type RunningTurn } from "./voice/turn-taking.js";
+import { CallCuts, keptText } from "./voice/heard-cut.js";
 import {
   handleUpgrade,
   setVoiceTurnHandler,
@@ -40,40 +47,60 @@ import {
   setVoiceSessionRecordHandler,
   setVoiceModeEnabled,
   recordVoiceAgentTurn,
+  reserveVoiceAgentTurn,
   recentVoiceLines,
   callTalking,
   trimVoiceAgentTurn,
   lastVoiceAgentLine,
+  voiceAgentLineAt,
   voiceAgentTurnEnded,
   setVoiceCommandHandler,
   broadcast,
+  broadcastUpdate,
   announceRestart,
+  broadcastEvent,
   liveCallCount,
   restoreLiveCalls,
+  liveAppCall,
   liveCallFor,
+  callUnanswered,
+  setCallUnanswered,
+  type MessageEvent,
   type VoiceSessionRecord,
+  joinDevice,
+  signedInOn,
 } from "./websocket.js";
-import type { UserConfig } from "./users.js";
-import { voiceLanguageFor } from "./users.js";
+import { newCode } from "./devices.js";
+import { loadUsers, lookupByUserId, ownerUserId, voiceLanguageFor, type UserConfig } from "./users.js";
+import { getFullThreadForUser, upsertMessageById } from "./message-store.js";
 import { installElevenTransport } from "./voice/eleven/install.js";
-import { elevenTransportOn, staleTransportNote } from "./voice/eleven/config.js";
+import { elevenEngineConfigured, elevenTransportOn, staleTransportNote } from "./voice/eleven/config.js";
 import { execFileSync } from "child_process";
 import { createHash } from "crypto";
 import { resolve as resolvePath } from "path";
 import { applySavedSettings } from "./bot-settings.js";
+import { claudeWorks, installBrains } from "./setup/brains.js";
+import { sacredTimeOn } from "./review/sacred-time.js";
+import { installSetup, partsFor, type Capability as SetupPart, type SetupDeps } from "./setup/index.js";
+import { VaultCipher } from "./vault/crypto.js";
+import { providerFromEnv as vaultProviderFromEnv } from "./vault/providers/index.js";
+import { applyLiveEnv } from "./setup/live-env.js";
 import { logClaudeBinAtStartup } from "./claude-bin.js";
 import { watchMissionControl } from "./mission-control.js";
-import { transcribeAudio } from "./voice-in.js";
-import { invokeAgent } from "./claude-invoke.js";
+import { invokeAgent, prepareClaudeSettings } from "./claude-invoke.js";
 import { registerGlassesRoutes } from "./glasses.js";
 import { getDegradedStates, getLiveDiskFreeGb, getSelfHealedEvents } from "./degraded-notifier.js";
 import { withBotSlot, ConcurrencyCapError } from "./concurrency.js";
 import { synthesizeSpeech } from "./voice-out.js";
-import { SpokenTextFeed, type CallTtsStream } from "./voice-tts-stream.js";
+import { SpokenTextFeed, type CallTtsStream, type WordTimestamps } from "./voice-tts-stream.js";
 import { callTtsProviderFor, createCallTtsStream, fillerSampleRate, renderFillerPcm, streamFillerPcm, type CallTtsProvider } from "./voice/call-tts.js";
 import { agentDisplayName, frontLineFor, rememberFrontLine, RacedFrontVoice, FRONT_VOICE_MODEL_DEFAULT } from "./voice/front-voice.js";
 import { userEffectiveZone } from "./time-context.js";
-import { FrontGate, bareBeat, bridgeOn, frontGateFor, gateClockLine, gateLine, fastAnswersNote, type GateClaim, type GateLine } from "./voice/front-gate.js";
+import { FrontGate, bareBeat, bridgeOn, frontGateFor, gateClockLine, gateLine, fastAnswersNote, readStyleCard, type CallLine, type GateClaim, type GateLine, type GateVerdict } from "./voice/front-gate.js";
+import { TALKER_PRIME, caller, talkerOn, talkerSystemPrompt, talkerTurn } from "./voice/talker.js";
+import { lookupRequestFor, talkerLookup } from "./voice/talker-lookup.js";
+import { NOTHING_NEW, QuickHistory, isNothingNew, restates, talkerHold } from "./voice/restate.js";
+import { workAsk, type WorkAsk } from "./voice/work-ask.js";
 import { HoldLineBank, holdLines, holdMs } from "./voice/hold-line.js";
 import {
   AnswerLadder,
@@ -93,17 +120,27 @@ import {
 import { GateDrafts, draftIsGuess, draftOneLane, gateDraftOn, type GateDraft } from "./voice/gate-draft.js";
 import { loopWatch, startLoopWatch } from "./voice/loop-watch.js";
 import { createAckClassifier, decideAck, echoProtection, looksLikeEcho, silentAcksEnabled } from "./voice/ack-gate.js";
-import { cutPlayout, forgetPlayout, heardDuringPlayout } from "./voice/echo-window.js";
+import { playoutEndsAt, cutPlayout, forgetPlayout, heardDuringPlayout } from "./voice/echo-window.js";
+import { SpokenAsks } from "./voice/spoken-ask.js";
 import { mouthFor } from "./voice/mouth.js";
-import { ECHO_SHARE, echoShare, echoWindow, echoWords, formatEchoVerdict, oldEchoRules } from "./voice/echo-rule.js";
+import { ECHO_SHARE, echoShare, echoWindow, echoWords, formatEchoVerdict, isVerbatimEcho, oldEchoRules } from "./voice/echo-rule.js";
 import type { CallTransport } from "./voice/call-transport.js";
 import { TurnIntake } from "./voice/turn-intake.js";
-import { TurnAudioSequencer, fillerOptions, runFrontVoiceTurn, type FrontVoiceTurnResult } from "./voice/turn-audio.js";
+import { TurnAudioSequencer, fillerOptions, quickTimings, runFrontVoiceTurn, type FrontVoiceTurnResult } from "./voice/turn-audio.js";
 import { voiceTurnInvokeOptions } from "./voice/voice-invoke.js";
 import { recordStartupAndCheckThrottle } from "./crash-throttle.js";
 import { acquireSingletonLockOrExit } from "./singleton.js";
 import { installShutdownGuard } from "./turn-journal.js";
 import { installTurnResume } from "./turn-resume-install.js";
+import { installAppNext } from "./app-next/index.js";
+import { isOwner } from "./app-next/kit.js";
+import { Live } from "./browser/live.js";
+import { APP_URL } from "./app-url.js";
+import { previewRoad } from "./browser/preview.js";
+import { healthFor, voiceUpload } from "./open-doors.js";
+import { aloneTurn, heldTurn } from "./app-next/turn.js";
+import type { LineOpts } from "./reply-lines.js";
+import { pushConfigured } from "./push.js";
 import { installLifecycle } from "./lifecycle.js";
 import {
   abortSpeculativeTurn,
@@ -117,7 +154,16 @@ import { isRuntimeSpeculationEnabled, logTurn } from "./turn-logger.js";
 import { makeTurnGate, type TurnGate } from "./voice/turn-gate.js";
 import { setVoiceSttProvider } from "./voice/stt-select.js";
 import { desktopProof } from "./desktop-proof.js";
+import { APP_VERSION, refuseHomeNotReadyOrExit, updateGate, updateOpened, updateWaiting } from "./update-gate.js";
 import { nonEnglishLanguageName } from "./ui-prefs.js";
+
+// ── A folder no command can name ─────────────────────────────────────────────
+// Only on Windows, and before anything is written. AHI Setup knows this line (ahi-runtime.cjs exitReason).
+const unfit = folderRefused([import.meta.dirname, AI_ROOT]);
+if (unfit) {
+  console.error(`[start] THIS FOLDER CANNOT BE USED: ${unfit}`);
+  process.exit(1);
+}
 
 // ── OS-level singleton ───────────────────────────────────────────────────────
 // BEFORE anything else: enforce that only one gateway process exists. The
@@ -126,6 +172,10 @@ import { nonEnglishLanguageName } from "./ui-prefs.js";
 // Lockfile at ~/ai/logs/gateway.pid. Exits(1) loudly if another live gateway
 // owns the lock; reaps stale PIDs from crashed predecessors. See singleton.ts.
 acquireSingletonLockOrExit();
+// The home is ours. One in the middle of an update, or a newer AHI's, is not ours to open (update-gate.ts).
+refuseHomeNotReadyOrExit();
+keepPersonNames();
+prepareClaudeSettings();
 // Right after the lock (whose SIGTERM/SIGINT handlers do the exiting): say how
 // the last process died, start this one's heartbeat, shield it from the OOM
 // killer's coin toss (lifecycle.ts).
@@ -147,7 +197,20 @@ process.prependListener("SIGTERM", () => {
 });
 // AHI Setup runs this server as its child over an IPC channel and stops it with a message: on Windows a kill is
 // TerminateProcess, which skips the exit handlers above and leaves a stale lock. A stop is a quit, not a restart.
-if (process.send) process.on("message", (m) => { if (m === "ahi:stop") process.emit("SIGINT"); });
+// It also says when a voice key was saved there, or a brain signed in (src/setup/). It is answered once the change is in
+// force; without an answer Setup starts the server again at the next open.
+type SetupMessage = { type?: string; id?: number; env?: unknown; signedIn?: string; /** ahi:new-code: for the browser Setup opens itself. */ opens?: boolean };
+let setupChanged: ((m: SetupMessage) => void) | null = null; // until the parts below are up
+if (process.send) process.on("message", (m) => {
+  if (m === "ahi:stop") process.emit("SIGINT");
+  else if ((m as SetupMessage | null)?.type === "ahi:setup" && setupChanged) {
+    setupChanged(m as SetupMessage);
+    process.send?.({ type: "ahi:setup-applied", id: (m as SetupMessage).id });
+  } else if ((m as SetupMessage | null)?.type === "ahi:new-code" && setupChanged) {
+    // Setup on the owner's own server lets a device in. Asked here and not over the port, so the owner's key goes nowhere.
+    process.send?.({ type: "ahi:new-code", id: (m as SetupMessage).id, ...newCode(ownerUserId(), Date.now(), (m as SetupMessage).opens === true) });
+  }
+});
 
 // ── Crash-loop throttle ──────────────────────────────────────────────────────
 // First thing we do at startup: record the timestamp and check if we've been
@@ -157,7 +220,7 @@ const throttle = recordStartupAndCheckThrottle();
 if (throttle.crashLoop) {
   console.error(
     `[gateway] CRASH LOOP DETECTED — ${throttle.recentCount} startups in last ${throttle.windowMs / 60000}min. ` +
-    `See ~/ai/logs/gateway.CRASHED-REPEATEDLY. Continuing boot but flagging loudly.`,
+    `See ${AI_ROOT}/logs/gateway.CRASHED-REPEATEDLY. Continuing boot but flagging loudly.`,
   );
 }
 
@@ -167,7 +230,7 @@ if (throttle.crashLoop) {
 // down. The LaunchAgent then restarted us, the same pending update was
 // redelivered, and we'd crash again — an infinite crash-loop that wedged all
 // five bots. Catch async errors at the process boundary so one bad reply
-// never takes the gateway offline. (See H-019 Step 7 post-mortem.)
+// never takes the gateway offline.
 process.on("uncaughtException", (err) => {
   console.error("[gateway] uncaughtException:", err);
 });
@@ -216,36 +279,20 @@ console.log(`[voice] app call transport: ${elevenTransportOn() ? "elevenlabs (VO
 }
 
 const app = new Hono();
-/** ElevenLabs' client SDK reaches their API from the app — allowed only while that transport is on. */
-const ELEVEN_CSP_CONNECT = elevenTransportOn()
+/** ElevenLabs' client SDK reaches their API from the app — allowed only where that engine is set up. */
+const ELEVEN_CSP_CONNECT = elevenEngineConfigured()
   ? " https://api.elevenlabs.io https://*.elevenlabs.io https://*.livekit.cloud"
   : "";
 
+app.use("*", updateGate);
+app.use("*", previewRoad(config.port));
+// The new app says with every request who it believes is signed in. When that is not so any more nothing is read or done.
 app.use("*", async (c, next) => {
+  const as = c.req.header("x-ahi-as"), user = as ? resolveUser(c) : null;
+  if (user && !sentAs(user, as) && !sentAs(user, decoded(as!))) return c.json(WRONG_USER, 412);
   await next();
-  c.header("X-Content-Type-Options", "nosniff");
-  c.header("X-Frame-Options", "DENY");
-  c.header("Referrer-Policy", "strict-origin-when-cross-origin");
-  c.header("Permissions-Policy", "camera=(), geolocation=(), payment=(), usb=()");
-  c.header(
-    "Content-Security-Policy",
-    [
-      "default-src 'self'",
-      // Plaid Link (vault connect) loads its script from cdn.plaid.com and opens an iframe from there.
-      "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdn.plaid.com",
-      "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data: blob:",
-      "media-src 'self' blob:",
-      "connect-src 'self' ws: wss: https://cdn.plaid.com https://production.plaid.com" + ELEVEN_CSP_CONNECT,
-      "frame-src 'self' https://cdn.plaid.com",
-      "font-src 'self' data:",
-      "object-src 'none'",
-      "base-uri 'self'",
-      "frame-ancestors 'none'",
-      "form-action 'self'",
-    ].join("; "),
-  );
 });
+app.use("*", pageHeaders(ELEVEN_CSP_CONNECT));
 
 // Create a bot instance for each configured bot
 const instances: BotInstance[] = config.bots.map((botCfg) => createBot(botCfg, config));
@@ -283,6 +330,7 @@ function voiceTurnGateFor(voiceStreamId: string): TurnGate<[() => Promise<void>]
       // talked over, arriving on top of the new one. Same call the barge-in
       // handler makes, for the same reason.
       voiceTtsStreams.get(voiceStreamId)?.cancel();
+      nextSpeechGen(voiceStreamId);
       cutPlayout(voiceStreamId);
       activeFrontVoice.get(voiceStreamId)?.abort();
       abortSpeculativeTurn(voiceStreamId, "user_bargein");
@@ -317,50 +365,8 @@ app.route("/", dashboard);
 // POST /api/glasses/ask · bearer GLASSES_TOKEN · see src/glasses.ts.
 registerGlassesRoutes(app, instances, config);
 
-// Voice upload relay — accepts base64-encoded audio from Tasker wake words
-// POST /voice-upload?bot=<agent>&chat_id=<telegram chat id>
-app.post("/voice-upload", async (c) => {
-  const botName = c.req.query("bot");
-  const chatId = c.req.query("chat_id");
-
-  if (!botName || !chatId) {
-    return c.json({ error: "Missing bot or chat_id query param" }, 400);
-  }
-
-  const instance = instances.find((i) => i.config.name === botName);
-  if (!instance) {
-    return c.json({ error: `Unknown bot: ${botName}` }, 404);
-  }
-
-  try {
-    const b64 = await c.req.text();
-    if (!b64 || b64.length < 100) {
-      return c.json({ error: "Body too short — expected base64 audio" }, 400);
-    }
-
-    const audioBuffer = Buffer.from(b64.trim(), "base64");
-
-    // Upload to Telegram sendVoice via multipart
-    const form = new FormData();
-    form.append("chat_id", chatId);
-    form.append("voice", new Blob([audioBuffer], { type: "audio/ogg" }), "wake_audio.3gpp");
-
-    const tgUrl = `https://api.telegram.org/bot${instance.config.token}/sendVoice`;
-    const res = await fetch(tgUrl, { method: "POST", body: form });
-    const result = await res.json();
-
-    if (!result.ok) {
-      console.error(`[voice-upload] Telegram error:`, result);
-      return c.json({ error: "Telegram rejected the upload", detail: result }, 502);
-    }
-
-    console.log(`[voice-upload] Sent wake audio to ${botName} for chat ${chatId}`);
-    return c.json({ ok: true, message_id: result.result?.message_id });
-  } catch (err) {
-    console.error(`[voice-upload] Error:`, err);
-    return c.json({ error: "Internal error" }, 500);
-  }
-});
+// POST /voice-upload?bot=<agent> · a recording from a phone's shortcut, to the sender's own Telegram chat (open-doors.ts).
+app.post("/voice-upload", (c) => voiceUpload(c, resolveUser(c), instances));
 
 /** The build this process runs: its git sha, read once at boot (a ship confirms "back on <sha>" against it). */
 const BUILD_IDENTITY = (() => {
@@ -394,8 +400,12 @@ function healthPayload() {
   return {
     ok,
     status: ok ? "ok" : "degraded",
+    // The release this server is: AHI Setup never leaves an older one serving a home it has updated.
+    version: APP_VERSION,
     build: BUILD_IDENTITY,
     home: HOME_ID,
+    // The first start after an update, not let go yet (update-gate.ts).
+    ...(updateWaiting() ? { waiting: true } : {}),
     // Calls live right now — a ship's restart waits for zero (ship-restart.sh), the app says "a call is on".
     // App calls and phone legs register in websocket.ts; ElevenLabs calls live in their own transport and
     // count too, or a check-in could ring the owner mid-call.
@@ -416,38 +426,30 @@ function healthPayload() {
   };
 }
 
-// Health check
-app.get("/health", (c) => {
-  const proof = desktopProof(c.req.query("challenge"));
-  return c.json(proof ? { ...healthPayload(), proof } : healthPayload());
-});
-
-app.get("/api/health", (c) => {
-  return c.json(healthPayload());
-});
+// Health check: what it says depends on who asks (open-doors.ts).
+for (const path of ["/health", "/api/health"]) app.get(path, (c) => c.json(healthFor(c, resolveUser(c), healthPayload, () => desktopProof(c.req.query("challenge")) ?? null)));
 
 // ── Review desk — approvals (RED by fingerprint), digest, day-close, tracks ──
 // /app/review/* = the owner's existing user auth · /api/review/* = REVIEW_DESK_TOKEN.
-// See src/review/ and builds/review-desk/REPORT.md. Never throws at boot.
+// See src/review/. Never throws at boot.
 const reviewDesk = installReviewDesk(app, instances, resolveUser);
 
 // ── Vault — the owner's financial picture, read-only, behind his fingerprint ──
 // /app/vault/* = the owner's existing user auth (404 for anyone else) · /api/vault/* = VAULT_SERVICE_TOKEN
-// (scripts/vault.mjs). RED actions reuse the review desk's passkeys. See src/vault/ and
-// builds/finance-vault/REPORT.md. Never throws at boot.
+// (scripts/vault.mjs). RED actions reuse the review desk's passkeys. See src/vault/. Never throws at boot.
 installVault(app, resolveUser, reviewDesk);
 
 // ── Foreman messages — structured build status rendered in code ──
 // POST /foreman/status (record → timeline; needs_operator/closed/failed → the owner's chat, once)
 // POST /foreman/wake (Michael's supervision turn, off the owner's chat) · GET /foreman/{builds,timeline/:id}.
-// See src/foreman-messages/ and builds/foreman-messages/REPORT.md. Never throws at boot.
+// See src/foreman-messages/. Never throws at boot.
 const foremanDesk = installForemanMessages(app, instances, config, resolveUser);
 
 // ── Schedule — the owner's week, live: the calendar icon in the app header ──
 // /app/schedule/* (admin) — blocks, the current block's briefs, the background
 // lane, and the unread badge. Week + tags are files Michael edits; decisions via
 // scripts/schedule.mjs. Overrule wakes Michael on the review desk's path. Never throws.
-installSchedule(app, resolveUser, {
+const schedule = installSchedule(app, resolveUser, {
   reviewItems: reviewDesk ? (owner) => reviewDesk.store.all().filter((it) => it.owner === owner) : null,
   wake: reviewDesk ? (owner, text) => reviewDesk.wakeMichael(owner, text) : null,
 });
@@ -472,7 +474,26 @@ registerFolderRoutes(app, { resolveUser, bots: () => instances.map((i) => i.conf
 // Documents → the real AHI folder tree: owner only, read-only but for "add a folder".
 registerDocTreeRoutes(app, { resolveUser });
 // Gmail: every connected Gmail account, read + search + drafts; Google sign-in in the browser.
-registerGmailRoutes(app, { resolveUser, stateDir: gatewayStateRoot() });
+const gmail = registerGmailRoutes(app, { resolveUser, stateDir: gatewayStateRoot(), changed: (userId) => broadcastEvent({ type: "app-update", what: "gmail", userId }) });
+
+// Calls, whole: "In short", then every turn with its time. See src/voice/call-record-routes.ts.
+const inShort = smallJob(process.env.CALL_IN_SHORT, process.env.CALL_IN_SHORT_MODEL);
+const callRecords = registerCallRecordRoutes(app, {
+  resolveUser,
+  get ask() { return inShort(); },
+  agentLabel: agentDisplayName,
+  userName: (userId) => lookupByUserId(userId)?.name ?? "You",
+  thread: getFullThreadForUser,
+  linkCard: (bot, userId, messageId, recordId) => {
+    const m = getFullThreadForUser(bot, userId).find((x) => x.meta?.messageId === messageId);
+    if (m?.meta?.voiceSession) upsertMessageById({ ...m, meta: { ...m.meta, voiceSession: { ...m.meta.voiceSession, recordId } } });
+  },
+  notify: (userId, recordId) => broadcastEvent({ type: "call-record", userId, recordId }),
+  landed: (call) => {
+    const card = getFullThreadForUser(call.bot, call.userId).filter((m) => m.meta?.voiceSession?.recordId === call.id).pop();
+    if (card) broadcastUpdate({ ...card, meta: { ...card.meta, quiet: true, voiceSession: { ...card.meta!.voiceSession!, short: shortLine(call) } } });
+  },
+});
 
 // ── Live studio — Avi's background generations + decision cards ──
 // `[[studio_job: {…}]]` / `[[studio_decision: {…}]]` in Avi's replies (chat or
@@ -489,7 +510,13 @@ installStudio(app, resolveUser, {
     const instance = instances.find((i) => i.config.name === job.bot);
     if (!instance) throw new Error(`${job.bot} is not running on this gateway`);
     const tools = (process.env.STUDIO_WORKER_TOOLS ?? "mcp__claude_ai_Higgsfield,Bash,Edit").split(",").map((t) => t.trim()).filter(Boolean);
+    // It works by itself, so the check stands in front of it as for a routine: money, a message and publishing ask.
+    const open = aloneTurn(job.userId, job.bot);
     const r = await invokeAgent({
+      settings: open.settings,
+      childEnv: open.childEnv,
+      // On another AI than Claude the same check goes in front of it; where it does not hold, it can only read.
+      ...(claudeWorks() ? { apps: open.apps, claudeOnly: "a Studio job's check before each step" } : { toolHook: open.hook }),
       botName: job.bot,
       chatId: 0,
       message: workerMessage(job),
@@ -501,7 +528,7 @@ installStudio(app, resolveUser, {
       abortSignal: ctx.signal,
       extraAllowedTools: tools,
       extraAddDirs: [job.outDir],
-    });
+    }).finally(() => open.close());
     return { text: r.response };
   },
   announce: (userId, bot, text) => {
@@ -511,6 +538,27 @@ installStudio(app, resolveUser, {
     return true;
   },
 });
+
+// ── What is set up here — GET /app/setup, the one answer behind every menu (src/setup/, CAPABILITIES.md) ──
+let addForApp: ReturnType<typeof installAppNext>["forApp"] | null = null;
+const setupDeps: SetupDeps = {
+  brains: installBrains(),
+  bots: () => instances.map((i) => i.config),
+  version: APP_VERSION,
+  mail: gmail,
+  vault: { locked: () => new VaultCipher().locked, banks: () => vaultProviderFromEnv().configured() },
+  has: { review: !!reviewDesk, phone: !!phone, search: () => !!searchService()?.enabled(), studio: () => !!studioService()?.jobs && Object.values(studioService()!.jobs.engines()).some((e) => e.kind !== "fixture" && e.unavailable() === null), push: pushConfigured },
+  openSetup: process.send && process.env.AHI_SETUP_WINDOW === "1" ? (screen) => void process.send!({ type: "ahi:open-setup", screen }) : null,
+  forApp: (user, base) => addForApp?.(user, base) ?? base,
+};
+const setup = installSetup(app, { ...setupDeps, resolveUser, users: loadUsers, tell: broadcastEvent });
+setupChanged = ({ env, signedIn }) => {
+  const names = applyLiveEnv(env, { bots: instances.map((i) => i.config), loadConfig, applySavedSettings, setVoiceSttProvider });
+  if (names.length) console.log(`[setup] voice settings changed in Setup: ${names.join(", ")}`);
+  setup.tellChanges();
+  if (signedIn === "claude") installBrains().turnWorked(); // Setup just ran a turn on it; a voice key says nothing about Claude
+  void installBrains().refresh();
+};
 
 // An approval in Review STARTS the work: each one wakes Michael
 // once, in his own quiet turn — the same in-process path /foreman/wake (and so
@@ -529,6 +577,63 @@ if (reviewDesk && foremanDesk) {
   });
 }
 
+// The costs list has a copy for each day it was full (operating-costs.ts): on start, then as the days go by.
+const keepCosts = () => {
+  try {
+    if (backupCosts()) console.log("[costs] copied for today");
+  } catch (err) {
+    console.error("[costs] no copy today:", err);
+  }
+};
+keepCosts();
+setInterval(keepCosts, 3 * 3_600_000).unref();
+
+// ── The new app's server side: what is set up here, speed and permissions per conversation, the
+// questions a turn asks, what a message is about. See src/app-next/. Before turn resume: a resumed turn
+// runs in its conversation's mode.
+const ready = (part: SetupPart) => (u: UserConfig) => partsFor(setupDeps, u)[part].state === "ready";
+/** The names in these addresses. */
+const hostsOf = (...urls: Array<string | undefined>) => urls.flatMap((u) => { try { return [new URL(u!).hostname]; } catch { return []; } });
+const live = new Live({
+  may: (u) => isOwner(u), user: lookupByUserId, who: signedInOn, join: joinDevice,
+  // Every name this AHI goes by, and all under each. More at will: APP_BROWSER_NOT="a.example,b.example".
+  names: [...hostsOf(APP_URL, process.env.PHONE_PUBLIC_URL, process.env.PUBLIC_URL, process.env.REVIEW_APP_URL, process.env.WEBHOOK_URL, process.env.APP_CONNECT_ORIGIN, ...(process.env.REVIEW_WEBAUTHN_ORIGINS ?? "").split(",")), ...(process.env.APP_BROWSER_NOT ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean)],
+});
+const appNext = installAppNext(app, {
+  instances,
+  live,
+  config,
+  resolveUser,
+  review: reviewDesk,
+  feed: activeFeed(),
+  schedule,
+  gmail,
+  aloud: {
+    // Only on a call in the app, which its owner is signed in to: a phone line asks on the screen as before.
+    // And only on the call the work came from: what a routine or a typed message asks is not for whoever talks just then.
+    ask: (userId, bot, ask, from) => {
+      const call = liveAppCall(userId), on = call?.bot === bot && call.voiceStreamId === from ? liveCallFor(userId, bot) : null;
+      if (call && on && on.voiceStreamId === call.voiceStreamId) spokenAsksFor(call.voiceStreamId, bot, userId, on.transport).add(ask);
+    },
+    over: (id) => callAsks.forEach((c) => c.settled(id)),
+  },
+  can: {
+    ...Object.fromEntries((["review", "builds", "calendar", "money", "vault", "banks", "files", "allFiles", "search", "studio", "push", "fingerprint", "calls"] as const).map((p) => [p, ready(p)])),
+    // Connecting a mailbox starts on this app's own page, so the page is there once it can be connected at all.
+    mail: (u) => gmail.configured() && ready("review")(u),
+    tree: ready("builds"),
+    ideas: ready("builds"),
+    restDays: () => sacredTimeOn(),
+    ring: (u) => !!phone && isOwner(u),
+    routines: (u) => isOwner(u),
+    browser: (u) => isOwner(u),
+    realweb: (u) => live.has(u),
+    previews: (u) => isOwner(u) && ready("builds")(u),
+    terminal: (u) => isOwner(u) && ready("builds")(u),
+  },
+});
+addForApp = appNext.forApp;
+
 // ── Turn resume — no reply is ever lost to a restart ──
 // Chat turns leave an in-flight marker until their reply is in the thread
 // (turn-journal.ts). At boot, markers the previous process left are re-run as
@@ -539,7 +644,7 @@ const turnResumer = installTurnResume(instances, config);
 // Status page
 app.get("/", (c) => {
   const lines = [
-    "AHI Gateway v0.3.0",
+    `AHI Gateway v${APP_VERSION ?? "?"}`,
     `Mode: ${config.mode}`,
     `Bots: ${instances.map((i) => i.config.name).join(", ")}`,
     `Uptime: ${Math.floor(process.uptime())}s`,
@@ -589,10 +694,13 @@ setVoiceTentativeHandler((opts) => {
   if (opts.turnIndex < 1) return;
   if (isBluetoothRoute(opts.audioRoute) && !opts.forceSpeculationOnBluetooth) return;
   if (getSpeculativeTurn(opts.voiceStreamId)) return;
+  // What he says now may be the answer to a question the running turn waits on.
+  if (callAsks.get(opts.voiceStreamId)?.waiting) return;
 
   const controller = new AbortController();
   const invokePromise = withBotSlot(opts.botName, () =>
-    invokeAgent({
+    heldTurn(opts.user, opts.botName, undefined, (held) => invokeAgent({
+      ...held,
       // The SAME options as the cold path (voiceTurnInvokeOptions): model,
       // effort, principal, thread. A speculated turn answering as a different
       // agent than the turn it replaces would be visible the moment it commits.
@@ -602,7 +710,7 @@ setVoiceTentativeHandler((opts) => {
       sessionMap: instance.sessionMap,
       config,
       abortSignal: controller.signal,
-    }),
+    }), opts.voiceStreamId),
   );
   const turn = startSpeculativeTurn({
     voiceStreamId: opts.voiceStreamId,
@@ -682,11 +790,12 @@ function callFrontGateOn(env: NodeJS.ProcessEnv = process.env): boolean {
  */
 const holdBanks = new Map<string, HoldLineBank>();
 function holdBankFor(bot: BotInstance["config"], provider: CallTtsProvider, model: string | undefined): HoldLineBank {
-  const lines = holdLines();
-  const key = `${bot.name}:${provider}:${model ?? ""}:${lines.join("|")}`;
+  const talker = talkerOn(process.env, bot.name);
+  const lines = holdLines(process.env, talker);
+  const key = `${bot.name}:${provider}:${model ?? ""}:${talker ? "lru" : "alt"}:${lines.join("|")}`;
   let bank = holdBanks.get(key);
   if (!bank) {
-    bank = new HoldLineBank((text) => renderFillerPcm(bot, provider, text, model), lines, (l) => console.warn(l));
+    bank = new HoldLineBank((text) => renderFillerPcm(bot, provider, text, model), lines, (l) => console.warn(l), talker);
     holdBanks.set(key, bank);
   }
   bank.warm();
@@ -699,8 +808,91 @@ const FRONT_FULL = "front-full";
 /** Each call's gate drafts (voice/gate-draft.ts), and the do-not-repeat key its turns use (set by the first draft). */
 const callGateDrafts = new Map<string, GateDrafts>();
 const callUserKeys = new Map<string, string>();
-/** Each call's user, for the gate's clock (his zone). */
-const callUserIds = new Map<string, string>();
+/** Each call's user: the gate's clock (their zone); the talker's principal and, for an admin on Michael's call, the builds list. */
+const callUsers = new Map<string, { userId: string; admin: boolean }>();
+/**
+ * Where the main brain's last reply sits in each call's record: the talker's
+ * "last report" (talker.ts). Read when needed, so a barge-in that trimmed the
+ * line to what he heard is what the talker gets; never words he did not hear.
+ */
+const callThinkerLast = new Map<string, number>();
+
+/**
+ * What the main brain is told on a talker call: what its fast
+ * voice already said (heard, word for word), and on a work ask how to take it.
+ * The repeat rule is also enforced on what it says (voice/restate.ts).
+ */
+function talkerNote(said: readonly string[], work: WorkAsk, user: string): string {
+  const heard = said.map((l) => `"${l.slice(0, 400)}"`).join(" then ");
+  const { He, him } = caller(user);
+  return (
+    (heard
+      ? `\n\n(${He} has already heard your fast voice say, word for word: ${heard}. Your reply is the next line of the same speaker after a pause: never restate any of it, say only what is new, and if it said you would do something, do it. If it already said everything worth saying, reply with exactly "${NOTHING_NEW}" and any work lines (»).)`
+      : "") + (work ? `\n\n${work === "start" ? `(${He} asked for this to start, and your fast voice told ${him} it's starting. Start the work now; say in a line what you're doing.)` : WORK_ASK_MAYBE}` : "")
+  );
+}
+
+/** The A/B call on a work ask: the main brain makes it, every time. */
+const WORK_ASK_MAYBE =
+  "(This sounds like a request for work, or an idea still forming. If it is explicit and complete, start it now and say so. If it is big or still forming (a large build or new idea poured out at once, a paused thought, obvious missing pieces), don't build from the rough draft: take in the whole idea, name the one or two pieces that are missing, and ask if there's more before you build. Harmless prep, like drafting the brief, may start in the background. Serious or dry, in your own words; never a canned line.)";
+
+/**
+ * Each call's speech generation: bumped when its speech is cancelled (a
+ * barge-in, a supersede) and when a new spoken turn begins. A turn whose
+ * generation has passed says, shows and ends nothing more (held text
+ * released after a barge-in reached the next turn's voice).
+ */
+const callSpeechGen = new Map<string, number>();
+const nextSpeechGen = (voiceStreamId: string): number => {
+  const g = (callSpeechGen.get(voiceStreamId) ?? 0) + 1;
+  callSpeechGen.set(voiceStreamId, g);
+  return g;
+};
+
+/** The talker lines he has heard on each call since the main brain's last full reply: its repeat check (voice/restate.ts). */
+const callQuickSaid = new Map<string, QuickHistory>();
+/** A key for a talker line the record did not take (no slot): never cut, still heard. */
+let quickNoSlot = 0;
+
+/** How long the main brain waits for the talker's verdict before it starts anyway (CALL_TALKER_MAIN_WAIT_MS). */
+const talkerMainWaitMs = (env: NodeJS.ProcessEnv = process.env): number => ms(env.CALL_TALKER_MAIN_WAIT_MS, 4_000);
+
+/**
+ * One talker turn on a call (talker.ts): the context gather in the lookup
+ * worker (talker-lookup.ts), then the talker's lanes, as the call's agent.
+ */
+function talkerVerdictFor(
+  voiceStreamId: string,
+  botName: string,
+  /** The caller: the principal filter's key; an admin on Michael's call also gets the builds list. */
+  user: { userId: string; admin: boolean },
+  gate: FrontGate,
+  ask: NonNullable<Parameters<typeof frontGateFor>[7]>,
+  heard: string,
+  recentCall: readonly CallLine[],
+  signal: AbortSignal,
+  onClaim: (c: GateClaim) => void,
+): Promise<GateVerdict> {
+  const work = workAsk(heard);
+  const lastAgent = [...recentCall].reverse().find((l) => l.role === "agent")?.text ?? "";
+  return talkerTurn(
+    ask,
+    {
+      heard,
+      recentCall,
+      clock: gateClockFor(user.userId),
+      system: gate.system,
+      persona: gate.persona,
+      onClaim,
+      work,
+      gather: async (sig) => {
+        const r = await talkerLookup().gather(lookupRequestFor(botName, user, heard, lastAgent, Date.now()), undefined, sig);
+        return { address: r?.address ?? "", memory: r?.memory ?? "", board: r?.board ?? null, last: voiceAgentLineAt(voiceStreamId, callThinkerLast.get(voiceStreamId) ?? -1) ?? "", ms: r?.ms ?? 0 };
+      },
+    },
+    signal,
+  );
+}
 
 /** The gate's "Now:" line for this user (voice step 5, front-gate.ts): his day, date and time in his zone. */
 function gateClockFor(userId: string | undefined): string {
@@ -716,7 +908,7 @@ function gateClockFor(userId: string | undefined): string {
    step 4), so it waits for a side-effect-free mode — step 4 REPORT.       */
 setVoiceDraftHandler((opts) => {
   callUserKeys.set(opts.voiceStreamId, `${opts.botName}:${opts.user.userId}`);
-  callUserIds.set(opts.voiceStreamId, opts.user.userId);
+  callUsers.set(opts.voiceStreamId, { userId: opts.user.userId, admin: opts.user.admin });
   if (gateDraftOn()) callGateDrafts.get(opts.voiceStreamId)?.draft(opts.text, opts.why);
 });
 
@@ -744,7 +936,7 @@ function frontVoiceDeadlineMs(): number {
 
 function connectCallTts(voiceStreamId: string, bot: BotInstance["config"], provider: CallTtsProvider): void {
   // The caller is read per turn: their Settings language is Cartesia's fallback when a reply has no letters.
-  const stream = createCallTtsStream(bot, provider, voiceStreamId, () => voiceLanguageFor(callUserIds.get(voiceStreamId)));
+  const stream = createCallTtsStream(bot, provider, voiceStreamId, () => voiceLanguageFor(callUsers.get(voiceStreamId)?.userId));
   voiceTtsStreams.set(voiceStreamId, stream);
   stream.on({
     onError: (err) => console.warn(`[voice-tts] ${voiceStreamId}:`, err.message),
@@ -776,7 +968,7 @@ const SYNTH_SETTLE_TIMEOUT_MS = 5_000;
 setVoiceSessionOpenHandler(({ botName, voiceStreamId, userName, userId }) => {
   const instance = instances.find((i) => i.config.name === botName);
   if (!instance) return;
-  if (userId) callUserIds.set(voiceStreamId, userId);
+  if (userId && !callUsers.has(voiceStreamId)) callUsers.set(voiceStreamId, { userId, admin: lookupByUserId(userId)?.admin === true });
   if (voiceTtsStreams.has(voiceStreamId)) return;
 
   // Same voice as the voice notes (call-tts.ts), separate plumbing.
@@ -797,15 +989,20 @@ setVoiceSessionOpenHandler(({ botName, voiceStreamId, userName, userId }) => {
     if (callFrontGateOn()) {
       // The same lanes the front voice held, now with the gate's prompt: no more processes per call.
       // The native calls' gate gives QUICK a bridge (voice step 6); the ElevenLabs call's gate does not.
-      const gate = new FrontGate(model, persona, laneCount, undefined, { bridge: bridgeOn() });
+      // CALL_TALKER=on, every agent's calls: the lanes are the talker's instead (voice/talker.ts).
+      const talker = talkerOn(process.env, botName);
+      const gate = new FrontGate(model, persona, laneCount, undefined, talker ? { talker: { system: talkerSystemPrompt(persona, readStyleCard(persona)), prime: TALKER_PRIME } } : { bridge: bridgeOn() });
       gate.warm();
+      if (talker) talkerLookup().warm();
       callFrontVoices.set(voiceStreamId, { gate });
       // The gate drafts at each pause while he talks (voice/gate-draft.ts); the turn takes the draft with its words.
       callGateDrafts.set(
         voiceStreamId,
         new GateDrafts(
           (text, signal, onClaim, why) =>
-            frontGateFor(
+            gate.talker
+              ? talkerVerdictFor(voiceStreamId, botName, callUsers.get(voiceStreamId) ?? { userId: "", admin: false }, gate, draftOneLane() && draftIsGuess(why) ? gate.askOne : gate.askEach, text, recentVoiceLines(voiceStreamId, 12), signal, onClaim)
+              : frontGateFor(
               gate.ask,
               callUserKeys.get(voiceStreamId) ?? botName,
               text,
@@ -815,7 +1012,7 @@ setVoiceSessionOpenHandler(({ botName, voiceStreamId, userName, userId }) => {
               gate.persona,
               // A guess on his partial words takes one lane: the turn's real ask finds the other free (voice step 6).
               draftOneLane() && draftIsGuess(why) ? gate.askOne : gate.askEach,
-              { onClaim, clock: gateClockFor(callUserIds.get(voiceStreamId)), language: nonEnglishLanguageName(callUserIds.get(voiceStreamId)), bridge: gate.bridge },
+              { onClaim, clock: gateClockFor(callUsers.get(voiceStreamId)?.userId), language: nonEnglishLanguageName(callUsers.get(voiceStreamId)?.userId), bridge: gate.bridge },
             ),
           Date.now,
           (l) => console.log(`${l.replace("]", `] ${voiceStreamId}`)}`),
@@ -850,7 +1047,7 @@ setVoiceSessionOpenHandler(({ botName, voiceStreamId, userName, userId }) => {
  */
 setVoiceSessionRecordHandler((opts) => writeCallCard(opts));
 
-function writeCallCard({ botName, user, record }: { botName: string; user: UserConfig; record: VoiceSessionRecord }): void {
+function writeCallCard({ botName, user, record, card: had }: { botName: string; user: UserConfig; record: VoiceSessionRecord; card?: MessageEvent }): void {
   const instance = instances.find((i) => i.config.name === botName);
   if (!instance) return;
   // A phone call's card says so (and which way it went); an app call's is unchanged.
@@ -858,18 +1055,35 @@ function writeCallCard({ botName, user, record }: { botName: string; user: UserC
     record.channel === "phone"
       ? `PHONE CALL${record.direction === "outbound" ? " · MICHAEL CALLED" : record.direction === "inbound" ? " · YOU CALLED" : ""}`
       : "ENTERED VOICE MODE";
+  // The whole call goes in its own file; the card carries the end of it (voice/call-record.ts).
+  const { cut, callId, transcript, ...facts } = record;
+  let card = record;
+  try {
+    const kept = callRecords.keep({ ...facts, bot: botName, userId: user.userId, transcript, ...(cut ? { cut } : {}), ...(had?.meta?.voiceSession?.recordId ? { id: had.meta.voiceSession.recordId } : {}) });
+    card = { ...facts, ...(callId ? { callId } : {}), ...(cut ? { cut } : {}), ...cardCopy(transcript), recordId: kept.id, short: shortLine(kept) };
+  } catch (err) {
+    // The card still carries everything: a full disk must not lose the call.
+    console.error(`[calls] the record of a call was not saved: ${(err as Error).message}`);
+  }
+  const text = `${title} · ${formatCallDuration(record.durationSec)} · ${record.turns} turn${record.turns === 1 ? "" : "s"}`;
+  // The app's copy of a call that was carded without it: the same card and the same record, whole now.
+  if (had) {
+    broadcastUpdate({ ...had, text, meta: { ...had.meta, quiet: true, voiceSession: card } });
+    if (card.recordId) broadcastEvent({ type: "call-record", userId: user.userId, recordId: card.recordId });
+    return;
+  }
   broadcast({
     type: "message",
     bot: botName,
     direction: "in",
     contentType: "text",
-    text: `${title} · ${formatCallDuration(record.durationSec)} · ${record.turns} turn${record.turns === 1 ? "" : "s"}`,
+    text,
     timestamp: new Date().toISOString(),
     chatId: appChatId(user),
     userId: user.userId,
     senderName: user.name,
     source: "app",
-    meta: { voiceSession: record },
+    meta: { voiceSession: card },
   });
 }
 
@@ -880,9 +1094,13 @@ function formatCallDuration(sec: number): string {
 }
 
 setVoiceSessionCloseHandler(({ voiceStreamId }) => {
+  callAsks.get(voiceStreamId)?.close();
+  callAsks.delete(voiceStreamId);
+  callVoiceAgain.delete(voiceStreamId);
   callSayers.delete(voiceStreamId);
   callTurnBooks.delete(voiceStreamId);
   callCuts.delete(voiceStreamId);
+  callQuickSaid.delete(voiceStreamId);
   callSequencers.get(voiceStreamId)?.stopFiller();
   callSequencers.delete(voiceStreamId);
   lastBackchannels.delete(voiceStreamId);
@@ -892,7 +1110,8 @@ setVoiceSessionCloseHandler(({ voiceStreamId }) => {
   callGateDrafts.get(voiceStreamId)?.drop();
   callGateDrafts.delete(voiceStreamId);
   callUserKeys.delete(voiceStreamId);
-  callUserIds.delete(voiceStreamId);
+  callUsers.delete(voiceStreamId);
+  callThinkerLast.delete(voiceStreamId);
   callFastNotes.delete(voiceStreamId);
   callAckGates.get(voiceStreamId)?.close();
   callAckGates.delete(voiceStreamId);
@@ -905,7 +1124,13 @@ setVoiceSessionCloseHandler(({ voiceStreamId }) => {
   stream.close();
 });
 
-setVoiceInterruptHandler(({ voiceStreamId, reason, heardSec }) => {
+setVoiceInterruptHandler(({ voiceStreamId, reason, heardSec, stop }) => {
+  // The work waits for his answer (voice/spoken-ask.ts): talking over the question stops the voice, never the work.
+  const asks = reason !== "hangup" && !stop ? callAsks.get(voiceStreamId) : undefined, onlyVoice = !!asks?.waiting;
+  if (onlyVoice) {
+    mouthFor(voiceStreamId)?.cutHeard(heardSec);
+    asks!.cut();
+  }
   // The call is over: queued turns must not start either (voice/ended-calls.ts).
   if (reason === "hangup") {
     markVoiceCallEnded(voiceStreamId);
@@ -915,7 +1140,7 @@ setVoiceInterruptHandler(({ voiceStreamId, reason, heardSec }) => {
   // A confirmed barge-in against the running turn (voice/turn-taking.ts): his
   // words that commit next go straight to supersede, never the work gate —
   // the aborted turn is still "in flight" until its process exits.
-  if (reason !== "hangup") callTurnBooks.get(voiceStreamId)?.barge();
+  if (reason !== "hangup" && !onlyVoice) callTurnBooks.get(voiceStreamId)?.barge();
   // What he actually heard of the reply he cut (voice-streaming-bargein): the
   // record keeps only that, and his next turn tells the model so. Works the
   // same whether the reply was still generating or long finished — the app
@@ -927,23 +1152,46 @@ setVoiceInterruptHandler(({ voiceStreamId, reason, heardSec }) => {
   // already talked over — cancelling the context is what stops the reply from
   // continuing to arrive after they interrupted it.
   voiceTtsStreams.get(voiceStreamId)?.cancel();
-  // A paced filler stops sending words he has already cut off (turn-audio.ts).
-  callSequencers.get(voiceStreamId)?.stopFiller();
+  nextSpeechGen(voiceStreamId);
+  // A paced filler stops sending words he has already cut off (turn-audio.ts); a talker line still
+  // timed by a guess is sent again by the words he heard of it.
+  callSequencers.get(voiceStreamId)?.stopFiller(reason === "hangup" ? undefined : heardSec);
   // The app cut its speaker: nothing after now can be our echo (B2).
   cutPlayout(voiceStreamId);
   // A filler that has not played yet must not play after he started talking.
   activeFrontVoice.get(voiceStreamId)?.abort();
+  if (onlyVoice) return callVoiceAgain.get(voiceStreamId)?.();
   activeVoiceControllers.get(voiceStreamId)?.abort(reason === "hangup" ? "call_ended" : "user_bargein");
 });
 
-// ── Always-on, slice 1: fixed lines and the work gate ───────────────────────
+// ── Fixed lines and the work gate ───────────────────────
 
 /**
  * The live spoken turn of each call, as "say one line into it" — set while a
  * turn runs with a voice, cleared with it. A status answer or a queued-ack
  * rides the running turn's own downlink, no model call (work-gate.ts).
  */
-const callSayers = new Map<string, (text: string) => boolean>();
+const callSayers = new Map<string, (text: string, ask?: number) => boolean>();
+
+/** The question each call is asking out loud (voice/spoken-ask.ts). */
+const callAsks = new Map<string, SpokenAsks>();
+/** Gives the running turn a voice again after only its voice was cut. */
+const callVoiceAgain = new Map<string, () => void>();
+function spokenAsksFor(voiceStreamId: string, bot: string, userId: string, transport: CallTransport): SpokenAsks {
+  let asks = callAsks.get(voiceStreamId);
+  if (!asks) {
+    asks = new SpokenAsks({
+      say: (line, id) => void sayOnCall(voiceStreamId, bot, transport, line, id),
+      playedUntil: () => playoutEndsAt(voiceStreamId),
+      heard: (id, by, some) => mouthFor(voiceStreamId)?.lineHeard(id, by, some) ?? null,
+      answer: (id, answer, words) => appNext.answer(userId, id, answer, words),
+      release: (id, why) => appNext.release(userId, id, why),
+      log: (l) => console.log(`${l.replace("[ask]", `[ask] ${voiceStreamId}`)}`),
+    });
+    callAsks.set(voiceStreamId, asks);
+  }
+  return asks;
+}
 
 /** Each call's last backchannel for a queued remark ("Mm-hm."): the next is never the same. */
 const lastBackchannels = new Map<string, string>();
@@ -957,6 +1205,17 @@ function turnBookFor(voiceStreamId: string): TurnBook {
   let book = callTurnBooks.get(voiceStreamId);
   if (!book) {
     book = new TurnBook();
+    // What he said and was never answered outlives a gateway restart in the call's checkpoint.
+    const owed = callUnanswered(voiceStreamId);
+    if (owed.length) {
+      book.restore(owed);
+      console.log(`[turn] ${voiceStreamId} unanswered restored pieces=${owed.length}`);
+    }
+    const mine = book;
+    // A book left over from a closed session never writes over a newer one's.
+    book.onChange = (ledger) => {
+      if (callTurnBooks.get(voiceStreamId) === mine) setCallUnanswered(voiceStreamId, ledger);
+    };
     callTurnBooks.set(voiceStreamId, book);
   }
   return book;
@@ -981,8 +1240,13 @@ const callSequencers = new Map<string, TurnAudioSequencer>();
 
 /** A barge-in cut the last spoken turn at `heardSec` on its clock. */
 function noteCut(voiceStreamId: string, heardSec: number): void {
-  const { heard, action } = callCutsFor(voiceStreamId).cut(heardSec);
+  const { heard, action, quick } = callCutsFor(voiceStreamId).cut(heardSec);
   if (heard === null) return;
+  if (quick) {
+    trimVoiceAgentTurn(voiceStreamId, quick.at, quick.text);
+    // The repeat check goes by what he heard of it, too.
+    callQuickSaid.get(voiceStreamId)?.cut(quick.at, quick.heard);
+  }
   if (action.kind === "trim") trimVoiceAgentTurn(voiceStreamId, action.at, action.text);
   else if (action.kind === "record") callCutsFor(voiceStreamId).recordedCut(recordVoiceAgentTurn(voiceStreamId, action.text));
   // `while=finished`: the reply was done generating when he cut it — the case
@@ -1014,7 +1278,7 @@ let voiceTurnSeq = 0;
  * the call's own downlink. Runs through the call's turn gate so it never
  * overlaps a reply — queued behind the running turn, never cutting it.
  */
-function speakFixedLine(voiceStreamId: string, botName: string, transport: CallTransport, text: string): Promise<void> {
+function speakFixedLine(voiceStreamId: string, botName: string, transport: CallTransport, text: string, ask?: number): Promise<void> {
   const instance = instances.find((i) => i.config.name === botName);
   if (!instance) return Promise.resolve();
   const run = async (): Promise<void> => {
@@ -1023,19 +1287,22 @@ function speakFixedLine(voiceStreamId: string, botName: string, transport: CallT
     const sampleRate = fillerSampleRate(instance.config, provider);
     transport.event({ type: "stream-chunk", streamId: voiceStreamId, botName, userId: "", chunk: `${text} `, voiceCall: voiceStreamId });
     recordVoiceAgentTurn(voiceStreamId, text);
-    // No word timings on a fixed line: a cut on it must not trim the reply before it.
+    // A cut on a fixed line must not trim the reply before it.
     callCutsFor(voiceStreamId).spoken(null);
     let pcm: Buffer;
     try {
       pcm = await renderFillerPcm(instance.config, provider, text, voiceTtsStreams.get(voiceStreamId)?.activeModel);
     } catch (err) {
-      console.warn(`[voice-line] ${voiceStreamId} could not render "${text}": ${(err as Error).message}`);
+      console.warn(`[voice-line] ${voiceStreamId} could not render a line of ${text.length} characters: ${(err as Error).message}`);
       transport.event({ type: "voice-tts", voiceStreamId, bot: botName, audioBase64: "", mimeType: "", text });
       return;
     }
     // A lane of the call's mouth (voice/mouth.ts): on air when nothing else is audible.
-    const out = transport.audioOut({ voiceStreamId, bot: botName, turnId: `line:${++fixedLineSeq}`, priority: "line", label: "fixed-line", text });
+    const out = transport.audioOut({ voiceStreamId, bot: botName, turnId: `line:${++fixedLineSeq}`, priority: "line", label: "fixed-line" });
+    if (ask !== undefined) out.ask?.(ask, text);
     out.start(sampleRate);
+    // Lit up word by word like any reply (its words spread over its own length).
+    out.words(quickTimings(text, 0, pcm.length / 2 / sampleRate));
     const step = (sampleRate * 2) / 10; // 100 ms frames
     for (let off = 0; off < pcm.length; off += step) out.frame(pcm.subarray(off, Math.min(pcm.length, off + step)));
     out.done();
@@ -1051,17 +1318,18 @@ function speakFixedLine(voiceStreamId: string, botName: string, transport: CallT
  * Say one line into the call now. Through the running turn's voice if there is
  * one (the only way to speak INTO work without stopping it); otherwise as a
  * fixed line behind whatever is queued. Returns whether it was spoken live.
+ * `ask`: the line is that question (voice/spoken-ask.ts).
  */
-function sayOnCall(voiceStreamId: string, botName: string, transport: CallTransport, text: string): boolean {
+function sayOnCall(voiceStreamId: string, botName: string, transport: CallTransport, text: string, ask?: number): boolean {
   const live = callSayers.get(voiceStreamId);
-  if (live && live(text)) return true;
+  if (live && live(text, ask)) return true;
   if (turnsInFlight(voiceStreamId) > 0) {
     // Work is running without a live voice (degraded path, or before its
     // first sentence): the screen carries the line, not spoken.
     transport.event({ type: "voice-work", voiceStreamId, bot: botName, text, voiceCall: voiceStreamId });
     return false;
   }
-  void speakFixedLine(voiceStreamId, botName, transport, text);
+  void speakFixedLine(voiceStreamId, botName, transport, text, ask);
   return false;
 }
 
@@ -1069,7 +1337,7 @@ setVoiceCommandHandler(({ botName, voiceStreamId, command, transport }) => {
   void speakFixedLine(voiceStreamId, botName, transport, COMMAND_LINES[command]);
 });
 
-// ── Voice Mode turn handler (H-026 Phase 7 + H-040 B1) ──────────────────────
+// ── Voice Mode turn handler ──────────────────────
 type VoiceTurnArgs = Parameters<Parameters<typeof setVoiceTurnHandler>[0]>[0];
 
 /**
@@ -1095,7 +1363,7 @@ function turnIntakeFor(voiceStreamId: string): TurnIntake<VoiceTurnArgs> {
     // turn — never an ack, never echo.
     immediate: (args) => Boolean(args.drops?.length),
     // Michael's own voice coming back through the mic — the one echo rule
-    // (voice/echo-rule.ts, voice step 3): most of his words are words that
+    // (voice/echo-rule.ts): most of his words are words that
     // were PLAYING while he spoke. The old rule (B2: began during
     // playout, ≥80% of the whole last reply, never a question or directive)
     // is the CALL_ECHO_RULE=old lever, and is logged where the two disagree.
@@ -1107,24 +1375,30 @@ function turnIntakeFor(voiceStreamId: string): TurnIntake<VoiceTurnArgs> {
       if (!mouth || oldEchoRules() || args.utteranceStartedAt == null) return old;
       const spokeSec = args.speechEndedAt ? Math.max(0, args.speechEndedAt - args.utteranceStartedAt) / 1000 : 0;
       const w = echoWindow(spokeSec);
-      const played =
-        mouth.playedNear(args.utteranceStartedAt, w.backSec, w.aheadSec) +
-        (mouth.untimedSpeechNear(args.utteranceStartedAt, w.backSec, w.aheadSec) ? ` ${lastVoiceAgentLine(voiceStreamId) ?? ""}` : "");
+      const played = mouth.echoText(args.utteranceStartedAt, w.backSec, w.aheadSec, () => lastVoiceAgentLine(voiceStreamId) ?? "");
       const share = echoShare(args.transcript, played);
       // Dropping a whole turn costs more than declining a barge-in, so the intake
       // keeps two guards around the one rule (Codex, step 3): his speech began
       // while Michael was audible, and a question, a directive or an answer to
-      // an offer is never echo.
+      // an offer is never echo — unless it is a long stretch of her own words, in her order.
       const one =
         share >= ECHO_SHARE &&
         heardDuringPlayout(voiceStreamId, args.utteranceStartedAt) &&
-        echoProtection(args.transcript, lastVoiceAgentLine(voiceStreamId)) === null;
+        (echoProtection(args.transcript, lastVoiceAgentLine(voiceStreamId)) === null || isVerbatimEcho(args.transcript, played));
       if (one || old) console.log(formatEchoVerdict(voiceStreamId, "intake", one, old, share, echoWords(args.transcript).length));
       return one;
     },
     echo: (args) => {
-      console.log(`[voice-turn] ${voiceStreamId} ECHO dropped ${JSON.stringify(args.transcript.slice(0, 60))}`);
+      console.log(`[voice-turn] ${voiceStreamId} ECHO dropped words=${args.transcript.split(/\s+/).length}`);
       args.transport.event({ type: "voice-ack", voiceStreamId, bot: args.botName, echo: true });
+    },
+    answers: (args) => {
+      if (callAsks.get(voiceStreamId)?.hear(args.transcript, args.utteranceStartedAt, args.unsure) !== "taken") return false;
+      // Nothing that began on his first words may answer them as well.
+      abortSpeculativeTurn(voiceStreamId, "user_bargein");
+      callGateDrafts.get(voiceStreamId)?.drop();
+      args.transport.event({ type: "voice-ack", voiceStreamId, bot: args.botName });
+      return true;
     },
     decide: (args, signal) => {
       const gate = callAckGates.get(voiceStreamId);
@@ -1141,7 +1415,7 @@ function turnIntakeFor(voiceStreamId: string): TurnIntake<VoiceTurnArgs> {
       });
     },
     silent: (args, d) => {
-      console.log(`[ack-gate] ${voiceStreamId} SILENT ack ${JSON.stringify(args.transcript.slice(0, 60))} (${d.reason}) ${d.ms}ms`);
+      console.log(`[ack-gate] ${voiceStreamId} SILENT ack words=${args.transcript.split(/\s+/).length} (${d.reason}) ${d.ms}ms`);
       // Informational for the client (unknown types are ignored); the call
       // stays where it was — listening, or waiting on work in flight.
       args.transport.event({ type: "voice-ack", voiceStreamId, bot: args.botName });
@@ -1187,7 +1461,7 @@ function handleVoiceTurn(
   }
   const mode = how.mode ?? "submit";
   const book = turnBookFor(voiceStreamId);
-  const turnId = `turn:${++voiceTurnSeq}`;
+  let turnId = `turn:${++voiceTurnSeq}`;
 
   /* ── Turn-taking (voice/turn-taking.ts): what this does to the turn running ──
      barge  a barge-in was just confirmed against it → supersede, never the gate
@@ -1226,8 +1500,8 @@ function handleVoiceTurn(
      Only for REAL work now (turn-taking.ts): an addressed utterance that is
      not an ack is classified before it can touch the turn gate.             */
   if (route.kind === "gate") {
-    const verdict = classifyWhileWorking(said);
-    console.log(`[gate] ${voiceStreamId} ${verdict} while working ${JSON.stringify(said.slice(0, 60))}`);
+    const verdict = classifyWhileWorking(said, botName);
+    console.log(`[gate] ${voiceStreamId} ${verdict} while working words=${said.split(/\s+/).length}`);
     if (verdict !== "stop") transport.event({ type: "voice-gate", voiceStreamId, bot: botName, verdict, text: said });
     if (verdict === "status") {
       const beat = describeWork(voiceStreamId);
@@ -1244,6 +1518,26 @@ function handleVoiceTurn(
       return;
     }
     // stop: supersede, as today — straight through to the gate below.
+  }
+
+  // The barge-in ledger (talker build): every turn he starts — a wordless drop too — carries every word he
+  // said since the last reply he heard in full; a queued remark waits in it. `covers` is what this turn's reply answers.
+  let covers: number[] = [];
+  if (bargeCarryOn() && (heardText || (mode === "submit" && drops.length))) {
+    let trimmed = 0;
+    if (mode === "queue") ({ covers, trimmed } = book.note(heardText));
+    else {
+      // A merge onto a turn whose words are not in the ledger (a drop he said nothing with) keeps them first.
+      const prior = route.kind === "merge" ? route.prior : null;
+      const c = book.carry(heardText, { lead: prior && !prior.covers.length ? prior.transcript : "", held: prior?.covers });
+      ({ covers, trimmed } = c);
+      said = c.text;
+      if (c.carried) {
+        turnNote = turnNote && turnNote !== BARGE_NOTE ? `${CARRY_NOTE} ${turnNote}` : CARRY_NOTE;
+        console.log(`[turn] ${voiceStreamId} carry route=${route.kind} pieces=${c.covers.length} words=${said.split(/\s+/).length}`);
+      }
+    }
+    if (trimmed) console.warn(`[turn] ${voiceStreamId} unanswered over the bound: oldest ${trimmed} piece(s) dropped`);
   }
 
   const finalAt = Date.now() - ackGateMs;
@@ -1281,7 +1575,7 @@ function handleVoiceTurn(
     (doorNote ? `\n\n${doorNote}` : "");
   // This turn's record for turn-taking: a dispatched turn supersedes what ran,
   // so it is the running one from now; a queued turn becomes it when it starts.
-  let rt: RunningTurn | null = mode === "submit" ? book.begin(transcript, finalAt, pieces) : null;
+  let rt: RunningTurn | null = mode === "submit" ? book.begin(transcript, finalAt, pieces, covers) : null;
   const dropImages = drops.flatMap((d) => (d.kind === "image" ? [d.frame] : []));
   const spec = getSpeculativeTurn(voiceStreamId);
   const distance = spec ? normalizedLevenshtein(spec.interimText, transcript) : undefined;
@@ -1327,14 +1621,15 @@ function handleVoiceTurn(
      * Whatever it wrote is complete: speak it now, as its own sentence.
      */
     boundary(): void;
-    /** No more text — flush the tail and close the context. */
-    finish(): void;
+    /** No more text — flush the tail and close the context; held, after the release (resolves then). */
+    finish(): Promise<void>;
     /**
      * A working turn's own check-in line (voice/turn-liveness.ts): shown and
      * spoken as part of this reply, and recorded so the echo guard knows the
      * voice said it. Bypasses the sentence feed — it is already a sentence.
+     * `ask`: the line is that question.
      */
-    say(text: string): void;
+    say(text: string, ask?: number): void;
     /** Resolves with the full PCM once synthesis ends (or is cut). */
     done: Promise<Buffer>;
     /** Synthesis latency: context open → first audio byte. */
@@ -1349,6 +1644,14 @@ function handleVoiceTurn(
     models(): string[];
     /** This turn's downlink — the filler and the answer, in order. */
     seq: TurnAudioSequencer;
+    /**
+     * CALL_TALKER: say and show nothing of the reply until `ready` (the talker's
+     * line decided and all of its audio here), then drop each sentence the
+     * check `dropFor` gives says was already said (voice/restate.ts); none
+     * when the talker said nothing. `unheard`: a line the reply was told he
+     * heard that never played, said first.
+     */
+    holdUntil(ready: Promise<unknown>, dropFor: () => ((sentence: string) => boolean) | null, unheard?: () => string | null): void;
     provider: string;
     /**
      * The turn will say nothing more (the fast voice's reply was the whole
@@ -1366,6 +1669,12 @@ function handleVoiceTurn(
   let gateSeen: import("./voice/front-gate.js").GateVerdict | null = null;
   /** The fast voice's reply that was the whole answer (front-gate.ts "full"); the main turn was cancelled for it. */
   let fastTook: string | null = null;
+  /** Where the talker's line sits in the call record (CALL_TALKER), -1 until it went on air. */
+  let quickAt = -1;
+  /** Its key in the call's quick-line history (the repeat check's input): its record slot, so a barge-in trims both. */
+  let quickKey: number | null = null;
+  /** This turn's work ask (voice/work-ask.ts) and repeat check (voice/restate.ts): sentences dropped, how long the reply waited for the talker's line, check time. */
+  const restate = { dropped: [] as string[], heldMs: 0, checkMs: 0, work: null as WorkAsk };
   /** The cold path's main-turn controller, so a full reply can cancel it. */
   let mainController: AbortController | null = null;
   /** The hold line this turn said, and when (ms after the final), if one played (voice/hold-line.ts). */
@@ -1386,13 +1695,16 @@ function handleVoiceTurn(
     const tts = voiceTtsStreams.get(voiceStreamId);
     if (!tts?.ready) return null;
 
-    const contextId = tts.beginTurn();
+    let contextId = tts.beginTurn();
+    let gen = nextSpeechGen(voiceStreamId);
+    /** Cancelled, or a newer turn has the voice: this one is over. */
+    const stale = (): boolean => callSpeechGen.get(voiceStreamId) !== gen;
     const openedAt = Date.now();
     const frames: Buffer[] = [];
     // Everything this turn says goes out through ONE sequencer, so a filler
     // and the answer can never overlap (voice/turn-audio.ts).
     // On the call's playout clock, so the echo filter knows when he was audible (B2).
-    const seq = new TurnAudioSequencer(
+    const newSequencer = () => new TurnAudioSequencer(
       // This turn's lane of the call's one mouth (voice/mouth.ts), on the call's playout clock.
       transport.audioOut({ voiceStreamId, bot: botName, turnId, priority: "turn", label: "turn" }),
       tts.sampleRate,
@@ -1402,8 +1714,25 @@ function handleVoiceTurn(
         // A filler already playing when the answer arrived ends at its next word break.
         onFillerCut: (sent, total) =>
           console.log(`[front-voice] ${voiceStreamId} cut at ${sent.toFixed(2)}s of ${total.toFixed(2)}s — the answer was ready`),
+        // The talker's line is a reply: in the record, marked, before the full reply that follows it.
+        onQuick: (q) => {
+          // Sent again with exact timings, or cut: the same record line, corrected.
+          const text = q.cut ? keptText(q.text) : q.text;
+          if (quickAt >= 0) trimVoiceAgentTurn(voiceStreamId, quickAt, text);
+          else quickAt = recordVoiceAgentTurn(voiceStreamId, text, true);
+          if (quickAt >= 0) callCutsFor(voiceStreamId).quick(seq, quickAt, q.words);
+          quickKey ??= quickAt >= 0 ? quickAt : --quickNoSlot;
+          const said = callQuickSaid.get(voiceStreamId) ?? new QuickHistory();
+          said.said(quickKey, q.text);
+          callQuickSaid.set(voiceStreamId, said);
+        },
+        // Queued: its place in the record now, before the full reply; its words once it plays.
+        onQuickQueued: () => {
+          if (quickAt < 0) quickAt = reserveVoiceAgentTurn(voiceStreamId, true);
+        },
       },
     );
+    let seq = newSequencer();
     // The last spoken turn of the call, for a barge-in that lands after it
     // finished generating: what he heard is read off its words.
     callCutsFor(voiceStreamId).spoken(seq);
@@ -1443,6 +1772,7 @@ function handleVoiceTurn(
         // The answer's first sentence is in the voice's hands: a filler that
         // has not started yet would only make it wait (turn-audio.ts).
         seq.answerReady();
+        seq.handed(piece);
         tts.speakPiece(piece, why);
       },
       (kind, text) => {
@@ -1461,6 +1791,7 @@ function handleVoiceTurn(
           userId: user.userId,
           chunk: text,
           voiceCall: voiceStreamId,
+          turn: turnId,
         });
       },
     );
@@ -1493,6 +1824,9 @@ function handleVoiceTurn(
         if (ctx !== contextId) return;
         seq.answerWords(wt);
       },
+      onUntimedText: (text, ctx) => {
+        if (ctx === contextId) seq.answerUntimed(text);
+      },
       onDone: (ctx) => {
         if (ctx !== contextId) return;
         if (!downlinkClosed) {
@@ -1519,15 +1853,40 @@ function handleVoiceTurn(
       },
     });
 
+    /** While held: when the reply's first text started waiting (the added latency is measured from here). */
+    let heldSince: number | null = null;
+    let holding = false;
     const turn: SpokenTurn = {
       push(text) {
+        if (holding) heldSince ??= Date.now();
         feed.push(text);
+      },
+      holdUntil(ready, dropFor, unheard) {
+        holding = true;
+        feed.hold();
+        void ready.then(() => {
+          holding = false;
+          restate.heldMs = heldSince === null ? 0 : Date.now() - heldSince;
+          if (stale()) {
+            // Cut (or the next turn has begun) while it waited: what it held is never said or shown.
+            console.log(`[restate] ${voiceStreamId} reply dropped while held (cut)`);
+            feed.cancel();
+            return;
+          }
+          console.log(`[restate] ${voiceStreamId} reply released, held ${restate.heldMs}ms`);
+          const drop = dropFor();
+          const first = unheard?.() ?? null;
+          if (first) console.log(`[restate] ${voiceStreamId} the talker's line never played: the reply says it first`);
+          feed.release(drop, first);
+        });
       },
       boundary() {
         feed.boundary();
       },
-      say(text) {
+      say(text, ask) {
         if (settled) return;
+        if (ask !== undefined) seq.ask(ask, text);
+        else seq.handed(text);
         transport.event({
           type: "stream-chunk",
           streamId: voiceStreamId,
@@ -1535,17 +1894,21 @@ function handleVoiceTurn(
           userId: user.userId,
           chunk: `${text} `,
           voiceCall: voiceStreamId,
+          turn: turnId,
         });
         tts.speakPiece(text, "checkin");
         recordVoiceAgentTurn(voiceStreamId, text);
       },
       finish() {
-        feed.finish();
-        tts.endTurn();
-        // A barged-in turn is cancelled, so `done` would never arrive and the
-        // durable record would never be written. Bound the wait so whatever
-        // was actually spoken still reaches the thread.
-        setTimeout(settle, SYNTH_SETTLE_TIMEOUT_MS).unref();
+        // Held (CALL_TALKER): the voice's turn ends after the held text has gone to it, never before.
+        return feed.finish(() => {
+          // A later turn may own the voice by now: ending "this" turn would end that one.
+          if (!stale()) tts.endTurn();
+          // A barged-in turn is cancelled, so `done` would never arrive and the
+          // durable record would never be written. Bound the wait so whatever
+          // was actually spoken still reaches the thread.
+          setTimeout(settle, SYNTH_SETTLE_TIMEOUT_MS).unref();
+        });
       },
       done,
       ttfbMs: () => ttfb,
@@ -1553,7 +1916,9 @@ function handleVoiceTurn(
       chars: () => tts.charsSent,
       workChars: () => workChars,
       models: () => (tts.lastTurnModels?.length ? tts.lastTurnModels.filter(Boolean) : [tts.activeModel]),
-      seq,
+      get seq() {
+        return seq;
+      },
       provider: tts.provider,
       closeDownlink() {
         if (downlinkClosed) return;
@@ -1569,6 +1934,16 @@ function handleVoiceTurn(
       },
     };
     currentSpoken = turn;
+    // Only its voice was cut, over a question it waits on (voice/spoken-ask.ts): the rest of this turn is said on a line of its own.
+    callVoiceAgain.set(voiceStreamId, () => {
+      if (settled || currentSpoken !== turn) return;
+      turnId = `turn:${++voiceTurnSeq}`;
+      contextId = tts.beginTurn();
+      gen = nextSpeechGen(voiceStreamId);
+      seq = newSequencer();
+      callCutsFor(voiceStreamId).spoken(seq);
+      callSequencers.set(voiceStreamId, seq);
+    });
     return turn;
   };
 
@@ -1583,7 +1958,7 @@ function handleVoiceTurn(
     mayAnswer = false,
     /** The turn's arbiter (voice/answer-ladder.ts): hears the gate's claim, admits its line. */
     ladder?: AnswerLadder,
-  ): { controller: AbortController; result: Promise<FrontVoiceTurnResult> } | null => {
+  ): { controller: AbortController; result: Promise<FrontVoiceTurnResult>; mainGo?: Promise<string | null> } | null => {
     const call = callFrontVoices.get(voiceStreamId);
     // The draft is this turn's or nobody's: taken (or dropped) whether or not the gate is used.
     const draft: GateDraft | null = callGateDrafts.get(voiceStreamId)?.take(transcript) ?? null;
@@ -1597,6 +1972,8 @@ function handleVoiceTurn(
     const userKey = `${botName}:${user.userId}`;
     const provider = spoken.provider as CallTtsProvider;
     let line: Promise<GateLine | { line: string | null; reason?: string }>;
+    /** The talker's verdict (CALL_TALKER), for when the main brain may start (below). */
+    let talkerVerdict: Promise<GateVerdict> | null = null;
     if (call.gate) {
       const g = call.gate;
       const claim = (c: GateClaim): void => {
@@ -1612,13 +1989,19 @@ function handleVoiceTurn(
         verdict = draft.verdict.then((v) => ({ ...v, reason: `${v.reason},draft`, ms: Math.max(0, v.ms - (finalAt - draft.startedAt)) }));
       } else {
         // The call so far, without the line being answered (the gate gets that on its own) — as the ElevenLabs call does.
-        const recentCall = recentVoiceLines(voiceStreamId, 7).slice(0, -1);
-        verdict = frontGateFor(g.ask, userKey, transcript, recentCall, controller.signal, Date.now, g.persona, g.askEach, {
-          onClaim: claim,
-          clock: gateClockFor(user.userId),
-          language: nonEnglishLanguageName(user.userId),
-          bridge: g.bridge,
-        });
+        const recentCall = recentVoiceLines(voiceStreamId, g.talker ? 13 : 7).slice(0, -1);
+        verdict = g.talker
+          ? talkerVerdictFor(voiceStreamId, botName, user, g, g.askEach, transcript, recentCall, controller.signal, claim)
+          : frontGateFor(g.ask, userKey, transcript, recentCall, controller.signal, Date.now, g.persona, g.askEach, {
+              onClaim: claim,
+              clock: gateClockFor(user.userId),
+              language: nonEnglishLanguageName(user.userId),
+              bridge: g.bridge,
+            });
+      }
+      if (g.talker) {
+        talkerVerdict = verdict;
+        restate.work = workAsk(transcript);
       }
       line = gateLine(verdict, mayAnswer).then((r) => {
         // The line that won may be another lane's kind than the first tag streamed: the claim follows the line (Codex, step 6).
@@ -1646,20 +2029,25 @@ function handleVoiceTurn(
         }
         book.answered();
         fastTook = said;
-        mainController?.abort(FRONT_FULL);
+        // The talker's answer opens the turn; the main brain still takes it and says only what is new.
+        if (!call.gate?.talker) mainController?.abort(FRONT_FULL);
       },
       // Same model the answer is speaking on, read per turn: if the socket
       // refused the configured one mid-call, the filler follows the fallback.
       render: (text) => renderFillerPcm(instance.config, provider, text, voiceTtsStreams.get(voiceStreamId)?.activeModel),
       // Streamed: the line's first word plays without waiting for the rest (voice-speed). CALL_FILLER_STREAM=off = whole renders.
       ...(callFillerStreamOn()
-        ? { stream: (text: string, onPcm: (pcm: Buffer) => void, signal: AbortSignal) => streamFillerPcm(instance.config, provider, text, voiceTtsStreams.get(voiceStreamId)?.activeModel, onPcm, signal) }
+        ? {
+            stream: (text: string, onPcm: (pcm: Buffer) => void, signal: AbortSignal, onWords?: (wt: WordTimestamps) => void) =>
+              streamFillerPcm(instance.config, provider, text, voiceTtsStreams.get(voiceStreamId)?.activeModel, onPcm, signal, onWords),
+          }
         : {}),
       // With the arbiter, a line plays the moment it is ready and admitted (a WORK line means the answer is 10 s+ away).
       deadlineMs: ladder ? 0 : frontVoiceDeadlineMs(),
       signal: controller.signal,
       startedAt: finalAt,
       ...(ladder ? { ladder } : {}),
+      quick: call.gate?.talker === true,
     }).then((r) => {
       // A full reply is an answer, not a holding line: it does not go on the do-not-repeat list.
       if (r.played && !r.answer) rememberFrontLine(userKey, r.played);
@@ -1669,7 +2057,22 @@ function handleVoiceTurn(
       );
       return r;
     });
-    return { controller, result };
+    /**
+     * The talker never swallows a turn: the main brain takes
+     * every one. It waits for the talker's verdict so it starts with the line
+     * he is hearing (bounded by CALL_TALKER_MAIN_WAIT_MS), except on an
+     * explicit, complete work ask: that work starts at once, and its reply is
+     * held and checked against the line instead (runCold).
+     */
+    const mainGo = talkerVerdict
+      ? restate.work === "start"
+        ? Promise.resolve(null)
+        : Promise.race([
+            talkerVerdict.then((v) => (v.kind === "silent" ? null : v.line), () => null),
+            new Promise<null>((r) => setTimeout(() => r(null), talkerMainWaitMs()).unref()),
+          ])
+      : undefined;
+    return { controller, result, mainGo };
   };
 
   const finishFrontVoice = async (
@@ -1694,6 +2097,10 @@ function handleVoiceTurn(
     front_voice_played_ms: r?.playedAtMs,
     any_first_audio_ms: spoken?.seq.firstAudioAt ? spoken.seq.firstAudioAt - finalAt : undefined,
     ...firstSound(spoken),
+    // CALL_TALKER: the work ask and the repeat check (voice/work-ask.ts, voice/restate.ts).
+    ...(callFrontVoices.get(voiceStreamId)?.gate?.talker
+      ? { work_ask: restate.work, restate_dropped: restate.dropped.length, restate_held_ms: restate.heldMs, restate_check_ms: Math.round(restate.checkMs * 100) / 100 }
+      : {}),
   });
 
   /**
@@ -1742,7 +2149,7 @@ function handleVoiceTurn(
     result: Awaited<ReturnType<typeof invokeAgent>>,
     spoken: SpokenTurn | null,
   ): Promise<void> => {
-    // The agent's half of the server's own call record (R4-1).
+    // The agent's half of the server's own call record.
     //
     // A voice reply is no longer written to the thread as a message at all —
     // the call's transcript IS its record — so this is the only place the
@@ -1751,12 +2158,21 @@ function handleVoiceTurn(
     // Work lines (part five) were shown, not said; the record marks them.
     // Files and bills the agent handed over on the call land in the chat / the
     // Bills tab of the caller, exactly as in text (chat-files/sentinel.ts).
-    result.response = takeSentinelFiles(result.response, { userId: user.userId, admin: user.admin, bot: botName });
+    result.response = takeSentinelFiles(result.response, { userId: user.userId, admin: user.admin, bot: botName, may: (result as { may?: LineOpts["may"] }).may });
     // Cut off before it got here (a barge-in mid-generation that did not
     // abort in time): the record already holds what he heard, and keeps it.
     const cuts = callCutsFor(voiceStreamId);
-    if (cuts.mayRecordFull(spoken?.seq ?? null)) {
-      cuts.recorded(spoken?.seq ?? null, recordVoiceAgentTurn(voiceStreamId, result.response.replace(/^(\s*)» ?/gm, "$1(on screen) ")));
+    // What was said and shown: without the sentences dropped as already said by the talker (voice/restate.ts).
+    const kept = restate.dropped.reduce((text, d) => text.replace(d, ""), result.response).replace(/[ \t]{2,}/g, " ");
+    if (!kept.trim()) {
+      // It said nothing new (the talker had said it all): nothing to record, and the last report stands.
+    } else if (cuts.mayRecordFull(spoken?.seq ?? null)) {
+      const at = recordVoiceAgentTurn(voiceStreamId, kept.replace(/^(\s*)» ?/gm, "$1(on screen) "));
+      cuts.recorded(spoken?.seq ?? null, at);
+      callThinkerLast.set(voiceStreamId, at);
+    } else {
+      // Cut before it was recorded: what he heard is already in the call so far; no "last report" to trust.
+      callThinkerLast.delete(voiceStreamId);
     }
 
     try {
@@ -1826,6 +2242,11 @@ function handleVoiceTurn(
     // What the fast voice settled alone since the main brain last finished: said, not to be said again.
     const fastBefore = [...(callFastNotes.get(voiceStreamId) ?? [])];
     /** The fast voice's reply was the whole answer: close the turn with nothing more said. */
+    /** The talker lines he has heard since the last full reply, plus this turn's (it may not be on air yet). */
+    const heardQuick = (opened: string | null): string[] => {
+      const said = callQuickSaid.get(voiceStreamId)?.list() ?? [];
+      return opened && !said.includes(opened) ? [...said, opened] : said;
+    };
     const finishFast = async (spoken: SpokenTurn | null): Promise<void> => {
       const said = fastTook ?? "";
       const frontResult = await finishFrontVoice(front);
@@ -1833,7 +2254,10 @@ function handleVoiceTurn(
       // The downlink ends behind the line: once all of its audio is out (streamed), bounded.
       if (frontResult?.audioDone) await Promise.race([frontResult.audioDone, new Promise((r) => setTimeout(r, 10_000).unref())]);
       spoken?.closeDownlink();
-      recordVoiceAgentTurn(voiceStreamId, said);
+      // The talker's answer is in the record already, marked, from when it went on air.
+      if (quickAt < 0) recordVoiceAgentTurn(voiceStreamId, said);
+      // Not if he cut in while it played: his new words are the next turn's to answer.
+      if (!rt?.aborted) book.heardInFull(covers);
       const notes = callFastNotes.get(voiceStreamId) ?? [];
       notes.push({ heard: transcript, said });
       if (notes.length > 6) notes.shift();
@@ -1896,6 +2320,42 @@ function handleVoiceTurn(
       // The front voice starts with the answer, not after it: its line is
       // being written while the main model is still reading the prompt.
       front = startFrontVoice(spoken, true, ladder ?? undefined);
+      const talking = !!front?.mainGo;
+      /** The talker's line the main brain is told he heard (talkerNote), and whether it played: false = it never will. */
+      let toldLine: string | null = null;
+      if (spoken && talking) {
+        // The reply waits for the talker's line (decided, all of its audio here), then skips what it already said (bounded).
+        const f = front!;
+        const hold = talkerHold(f.result, talkerMainWaitMs(), () => f.controller.abort());
+        // Its render failed or the ladder held it back: he never heard it, so the reply says it first (talker-all-agents e2e).
+        const unheard = (): string | null => (hold.played() === false && toldLine ? toldLine : null);
+        spoken.holdUntil(hold.ready, () => {
+          // Released on the timeout with the line still being said: it counts for what its audio holds so far, not
+          // its whole text — the answer may cut it before the rest, and those words must not be dropped.
+          const sure = spoken.seq.quickHeardBy(Number.POSITIVE_INFINITY)?.join(" ") ?? null;
+          if (sure !== null && quickKey !== null) callQuickSaid.get(voiceStreamId)?.said(quickKey, sure);
+          const said = callQuickSaid.get(voiceStreamId)?.list() ?? [];
+          if (!said.length) return null;
+          return (sentence) => {
+            if (isNothingNew(sentence)) {
+              restate.dropped.push(sentence);
+              return true;
+            }
+            const t = performance.now();
+            const r = restates(sentence, said);
+            restate.checkMs += performance.now() - t;
+            if (r.drop) {
+              restate.dropped.push(sentence);
+              console.log(`[restate] ${voiceStreamId} dropped share=${r.share} order=${r.order} words=${sentence.split(/\s+/).length}`);
+            }
+            return r.drop;
+          };
+        }, unheard);
+      }
+      // The main brain starts with the talker's line in hand (a work ask that should start now does not wait).
+      const opened = talking ? ((await front!.mainGo) ?? null) : null;
+      toldLine = opened;
+      if (fastTook !== null && controller.signal.reason === FRONT_FULL) return await finishFast(spoken);
       let streamedChars = 0;
       let result: Awaited<ReturnType<typeof invokeAgent>>;
       const onStreamEvent = (e: Parameters<NonNullable<Parameters<typeof invokeAgent>[0]["onStreamEvent"]>>[0]): void => {
@@ -1908,7 +2368,7 @@ function handleVoiceTurn(
         // surface. Nothing would ever clear that bubble either: a voice
         // reply is no longer written to the thread as a message, so the
         // out-message that used to consume the stream card never arrives.
-        // It would just sit in the thread after the call (R4-2).
+        // It would just sit in the thread after the call.
         // With a live voice, text reaches the screen through the spoken
         // feed (split into spoken and work lines); raw tokens are not
         // forwarded, or every line would show twice.
@@ -1931,19 +2391,23 @@ function handleVoiceTurn(
       };
       try {
         result = await withBotSlot(botName, () =>
-          invokeAgent({
+          heldTurn(user, botName, hints?.extraSystemHint, (held) => invokeAgent({
+            ...held,
             // Same brain, same memory as chat — see voice/voice-invoke.ts.
             ...voiceTurnInvokeOptions(instance.config, user, voiceStreamId),
             // Miriam serves two people: the call tells her who is on it, as Telegram does.
-            message: tagDashboardMessageForBot(fastAnswersNote(fastBefore) + agentMessage, botName, user),
-            ...(hints?.extraSystemHint ? { extraSystemHint: hints.extraSystemHint } : {}),
+            message: tagDashboardMessageForBot(
+              fastAnswersNote(fastBefore) + agentMessage + (talking ? talkerNote(heardQuick(opened), restate.work, callFrontVoices.get(voiceStreamId)?.gate?.persona.user ?? "the caller") : ""),
+              botName,
+              user,
+            ),
             ...(hints?.disallowedTools?.length ? { disallowedTools: hints.disallowedTools } : {}),
             ...(screenImages.length || dropImages.length ? { images: [...screenImages, ...dropImages] } : {}),
             sessionMap: instance.sessionMap,
             config,
             onStreamEvent,
             abortSignal: controller.signal,
-          }),
+          }), voiceStreamId),
         );
       } catch (err) {
         // Cancelled for the fast voice's full reply: that line was the turn.
@@ -1956,10 +2420,16 @@ function handleVoiceTurn(
       // Short replies sometimes arrive whole with no deltas at all. Without
       // this they would be silent — text in the thread, nothing spoken.
       if (spoken && streamedChars === 0 && result.response) spoken.push(result.response);
-      spoken?.finish();
+      // Released first: the record keeps only what the repeat check let through.
+      await spoken?.finish();
       await deliver(result, spoken);
       // The turn ran to its end: whatever it said answered him (a new thought starts next).
-      if (!controller.signal.aborted) book.answered();
+      if (!controller.signal.aborted) {
+        book.answered();
+        book.heardInFull(covers);
+        // The talker lines before it are answered for: the next reply checks against new ones only.
+        callQuickSaid.delete(voiceStreamId);
+      }
       const frontResult = await finishFrontVoice(front);
       front = null;
       logTurn({
@@ -2011,18 +2481,19 @@ function handleVoiceTurn(
     // life; without them, 45 s of honest tool work ended the call
     // (voice-call-drop). Ends with the turn, however it ends.
     // A queued turn is the running one from the moment it starts.
-    rt ??= book.begin(transcript, finalAt, pieces);
+    rt ??= book.begin(transcript, finalAt, pieces, covers);
     live = beginWorkingTurn({
       voiceStreamId,
       bot: botName,
       send: (msg) => transport.event(msg),
       say: (text) => currentSpoken?.say(text),
+      waiting: () => !!callAsks.get(voiceStreamId)?.waiting,
     });
     // A status question or an addition heard mid-turn is answered INTO this
     // turn's voice (work-gate.ts) — the only way to speak without stopping it.
-    callSayers.set(voiceStreamId, (text) => {
+    callSayers.set(voiceStreamId, (text, ask) => {
       if (!currentSpoken) return false;
-      currentSpoken.say(text);
+      currentSpoken.say(text, ask);
       return true;
     });
     try {
@@ -2031,6 +2502,7 @@ function handleVoiceTurn(
       live.end();
       live = null;
       currentSpoken = null;
+      callVoiceAgain.delete(voiceStreamId);
       callSayers.delete(voiceStreamId);
       // Nothing more of this turn will be said: its lane never holds the air past it (voice/mouth.ts).
       mouthFor(voiceStreamId)?.turnOver(turnId);
@@ -2087,9 +2559,10 @@ function handleVoiceTurn(
                 voiceCall: voiceStreamId,
               });
           }
-          spoken?.finish();
+          await spoken?.finish();
           await deliver(result, spoken);
           book.answered();
+          if (!rt?.aborted) book.heardInFull(covers);
           const frontResult = await finishFrontVoice(front);
           const latency = Date.now() - finalAt;
           logTurn({
@@ -2195,9 +2668,11 @@ if (config.mode === "webhook") {
   }
 } else {
   // Start the bots that have a Telegram token in polling mode concurrently; the rest live in the app only.
-  for (const instance of instances) {
-    if (instance.config.token) startPolling(instance);
-  }
+  void updateOpened().then(() => {
+    for (const instance of instances) {
+      if (instance.config.token) startPolling(instance);
+    }
+  });
 }
 
 // Is the gateway itself stalling? One histogram, a line per bad second (voice/loop-watch.ts).
@@ -2209,6 +2684,10 @@ const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(`[gateway] Dashboard: http://localhost:${info.port}/ui`);
   console.log(`[gateway] Health: http://localhost:${info.port}/health`);
   console.log(`[gateway] Bots: ${instances.map((i) => i.config.name).join(", ")}`);
+  void updateOpened().then(resumeWork);
+});
+
+function resumeWork() {
   // Calls the last process died under: held for the app to resume, else carded.
   restoreLiveCalls();
   if (turnResumer) {
@@ -2222,13 +2701,17 @@ const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
         .catch((err) => console.error("[turn-resume] boot drain failed:", err));
     }, Number.isFinite(delay) && delay >= 0 ? delay : 5_000).unref();
   }
-});
+}
 
 // Handle WebSocket upgrades for /ui/ws (the app) and /api/phone/stream (Twilio)
 server.on("upgrade", (req, socket, head) => {
   const url = req.url || "";
-  if (url.startsWith("/ui/ws")) {
+  if (updateWaiting()) {
+    socket.destroy();
+  } else if (url.startsWith("/ui/ws")) {
     handleUpgrade(req, socket, head);
+  } else if (live.upgrade(req, socket as import("node:net").Socket, head)) {
+    // The live browser's picture (browser/live.ts) — handled or refused there.
   } else if (phone && (url === "/api/phone/stream" || url.startsWith("/api/phone/stream?"))) {
     phone.handleUpgrade(req, socket as import("node:net").Socket, head);
   } else if (eleven.handleUpgrade(req, socket as import("node:net").Socket, head)) {

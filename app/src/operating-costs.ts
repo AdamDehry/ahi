@@ -1,5 +1,7 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
-import { resolve, dirname } from "path";
+import { isRecords, StateUnreadable } from "./state-read.js";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "fs";
+import { basename, dirname, join, resolve } from "path";
+import { atomicWriteJson, gatewayStateRoot } from "./multi-user-paths.js";
 
 const CONFIG_PATH = process.env.OPERATING_COSTS_PATH
   || resolve(process.env.HOME || "", "ai/gateway/config/operating-costs.json");
@@ -39,7 +41,14 @@ interface CostsFile {
    *  Absent on pre-3d files — old readers ignore it, and because every
    *  writer round-trips the loaded object, it survives old-code writes. */
   categories?: CostCategory[];
+  /** The day he deleted the last entry himself. An empty list without it, beside a full copy, is one that got lost. */
+  emptied?: string;
+  /** The list was gone or damaged, and went on from a copy: which day's, when, and if a damaged one is kept beside it. */
+  from_copy?: FromCopy;
 }
+export interface FromCopy { day: string; at: string; kept: boolean }
+/** Said for two weeks: what he changed after that copy is not in the list, and he may miss it. */
+const SAY_MS = 14 * 86_400_000;
 
 const VALID_BUCKETS: Bucket[] = ["ai_automation", "business", "personal"];
 const BUILTIN_LABELS: Record<string, string> = {
@@ -71,31 +80,96 @@ function ensureDir(): void {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 }
 
-export function loadCosts(): CostsFile {
-  if (!existsSync(CONFIG_PATH)) {
-    ensureDir();
-    const empty = emptyFile();
-    writeFileSync(CONFIG_PATH, JSON.stringify(empty, null, 2));
-    return empty;
-  }
+/** A costs file as it should be, or null: missing, not readable, or not a list of entries. */
+function readGood(path: string): CostsFile | null {
   try {
-    const raw = readFileSync(CONFIG_PATH, "utf-8");
-    const parsed = JSON.parse(raw) as CostsFile;
-    if (!parsed.entries || !Array.isArray(parsed.entries)) {
-      console.warn(`[costs] malformed file — resetting to empty`);
-      return emptyFile();
-    }
-    return parsed;
-  } catch (err) {
-    console.error(`[costs] failed to parse ${CONFIG_PATH}:`, err);
-    return emptyFile();
+    return good(readFileSync(path, "utf-8"));
+  } catch {
+    return null;
   }
+}
+function good(text: string): CostsFile | null {
+  try {
+    const parsed = JSON.parse(text) as CostsFile;
+    return isRecords(parsed?.entries) && (parsed.categories === undefined || isRecords(parsed.categories)) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/* ── Its copies: one a day, beside the gateway's other state ── */
+const KEEP_COPIES = 90;
+const copies = (): string[] => {
+  const dir = join(gatewayStateRoot(), "costs-copies");
+  return existsSync(dir) ? readdirSync(dir).filter((f) => /^\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort().reverse().map((f) => join(dir, f)) : [];
+};
+let copyDay = "";
+const newestCopy = (): CostsFile | null => {
+  for (const p of copies()) {
+    const f = readGood(p);
+    if (f?.entries.length) return (copyDay = basename(p, ".json"), f);
+  }
+  return null;
+};
+/** Today's copy, once. A missing, broken or empty list is never copied, so it can never push a full one out. */
+export function backupCosts(now = new Date()): boolean {
+  const file = readGood(CONFIG_PATH), dir = join(gatewayStateRoot(), "costs-copies"), today = join(dir, `${now.toISOString().slice(0, 10)}.json`);
+  if (!file?.entries.length || existsSync(today)) return false;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  atomicWriteJson(today, file);
+  for (const old of copies().slice(KEEP_COPIES)) rmSync(old, { force: true });
+  return true;
+}
+
+/** The file, unless it is one not to be believed: gone, broken, or empty without him having emptied it while a full copy is there. */
+function theirs(copy: CostsFile | null, file = readGood(CONFIG_PATH)): CostsFile | null {
+  return file && (file.entries.length || file.emptied || !copy) ? file : null;
+}
+
+/**
+ * The list, or its newest copy where the file is gone, cannot be read, or is empty though nobody emptied it. Reading never writes: an
+ * empty one put in the place of a missing file would pass for the real list.
+ */
+export function loadCosts(): CostsFile {
+  const copy = newestCopy(), file = theirs(copy);
+  if (file) return file;
+  if (existsSync(CONFIG_PATH) || copy) console.error(`[costs] ${CONFIG_PATH} is ${readGood(CONFIG_PATH) ? "empty, and he did not empty it" : existsSync(CONFIG_PATH) ? "not readable" : "missing"}; ${copy ? `showing the copy with ${copy.entries.length} entries` : "there is no copy"}`);
+  return copy ?? emptyFile();
+}
+
+/**
+ * The list for a change. When the file is there and the disk does not give it up, nothing is changed: a copy from this
+ * morning would undo what he did since. A file that reads and is broken, or that is gone, stands on the copy he sees.
+ */
+function costsToChange(): CostsFile {
+  let text = "", kept = true;
+  try {
+    text = readFileSync(CONFIG_PATH, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw new StateUnreadable(CONFIG_PATH, (err as Error).message);
+    kept = false;
+  }
+  const copy = newestCopy();
+  const file = theirs(copy, good(text));
+  return file ?? (copy ? { ...copy, from_copy: { day: copyDay, at: new Date().toISOString(), kept } } : emptyFile());
+}
+/** What he is told when the list he sees went on from a copy. */
+export function costsFromCopy(now = Date.now()): FromCopy | null {
+  const copy = newestCopy(), file = theirs(copy);
+  if (!file) return copy && { day: copyDay, at: new Date(now).toISOString(), kept: existsSync(CONFIG_PATH) };
+  return file.from_copy && now - Date.parse(file.from_copy.at) < SAY_MS ? file.from_copy : null;
 }
 
 function saveCosts(file: CostsFile): void {
   ensureDir();
+  const copy = newestCopy(), was = theirs(copy) ?? copy;
+  // One change removes one entry at most. Anything more is a list that was not read right.
+  if (was && file.entries.length < was.entries.length - 1) throw new Error(`costs not saved: ${was.entries.length} entries would become ${file.entries.length}`);
+  if (file.entries.length) delete file.emptied;
+  if (existsSync(CONFIG_PATH) && !theirs(copy)) copyFileSync(CONFIG_PATH, `${CONFIG_PATH}.unreadable-${Date.now()}`);
+  backupCosts();
   file.updated = new Date().toISOString().slice(0, 10);
-  writeFileSync(CONFIG_PATH, JSON.stringify(file, null, 2));
+  atomicWriteJson(CONFIG_PATH, file);
 }
 
 export function getEntries(): CostEntry[] {
@@ -136,7 +210,7 @@ function validateEntryInput(body: Partial<CostEntry>, known: string[] = VALID_BU
 }
 
 export function addPersonalEntry(input: Partial<CostEntry>): { ok: true; entry: CostEntry } | { ok: false; error: string } {
-  const file = loadCosts();
+  const file = costsToChange();
   const known = knownBucketKeys(file);
   const err = validateEntryInput(input, known);
   if (err) return { ok: false, error: err };
@@ -169,7 +243,7 @@ export function addPersonalEntry(input: Partial<CostEntry>): { ok: true; entry: 
 }
 
 export function updatePersonalEntry(id: string, input: Partial<CostEntry>): { ok: true; entry: CostEntry } | { ok: false; error: string } {
-  const file = loadCosts();
+  const file = costsToChange();
   const idx = file.entries.findIndex((e) => e.id === id);
   if (idx === -1) return { ok: false, error: `Entry not found: ${id}` };
   const existing = file.entries[idx];
@@ -202,10 +276,11 @@ export function updatePersonalEntry(id: string, input: Partial<CostEntry>): { ok
 }
 
 export function deletePersonalEntry(id: string): { ok: true } | { ok: false; error: string } {
-  const file = loadCosts();
+  const file = costsToChange();
   const idx = file.entries.findIndex((e) => e.id === id);
   if (idx === -1) return { ok: false, error: `Entry not found: ${id}` };
   file.entries.splice(idx, 1);
+  if (!file.entries.length) file.emptied = new Date().toISOString().slice(0, 10);
   saveCosts(file);
   return { ok: true };
 }
@@ -242,7 +317,7 @@ export function createCostCategory(label: string): { ok: true; category: CostCat
   const trimmed = (label ?? "").trim();
   if (!trimmed) return { ok: false, error: "Category name required" };
   const key = slugify(trimmed).replace(/-/g, "_");
-  const file = loadCosts();
+  const file = costsToChange();
   if (knownBucketKeys(file).includes(key)) return { ok: false, error: `Category already exists: ${key}` };
   file.categories = [...(file.categories ?? []), { key, label: trimmed }];
   saveCosts(file);
@@ -252,7 +327,7 @@ export function createCostCategory(label: string): { ok: true; category: CostCat
 export function renameCostCategory(key: string, label: string): { ok: true; category: CostCategoryInfo } | { ok: false; error: string } {
   const trimmed = (label ?? "").trim();
   if (!trimmed) return { ok: false, error: "Category name required" };
-  const file = loadCosts();
+  const file = costsToChange();
   if (!knownBucketKeys(file).includes(key)) return { ok: false, error: `Category not found: ${key}` };
   const categories = file.categories ?? [];
   const idx = categories.findIndex((c) => c.key === key);
@@ -269,7 +344,7 @@ export function renameCostCategory(key: string, label: string): { ok: true; cate
  *  never deleted. The default bucket itself is protected. */
 export function deleteCostCategory(key: string): { ok: true; reassigned: number } | { ok: false; error: string } {
   if (VALID_BUCKETS.includes(key)) return { ok: false, error: "Built-in categories cannot be deleted" };
-  const file = loadCosts();
+  const file = costsToChange();
   if (!knownBucketKeys(file).includes(key)) return { ok: false, error: `Category not found: ${key}` };
   let reassigned = 0;
   for (const e of file.entries) {

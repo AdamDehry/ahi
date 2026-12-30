@@ -6,7 +6,7 @@ Status: DRAFT for Claude Code Phase 2.
 
 `$AHI_HOME/runtimes/codex/launch-as.sh mat` should compose one MAT system prompt from the three existing AHI souls plus shared AHI core and the MAT protocol.
 
-Do not fork the launcher. Extend H-035 in place.
+Do not fork the launcher. Extend it in place.
 
 ## Source Files
 

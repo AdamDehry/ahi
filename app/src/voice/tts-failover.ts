@@ -3,7 +3,7 @@ import type { PieceReason } from "./seam-log.js";
 
 /* ============================================================
    tts-failover.ts — a turn whose voice fails mid-answer finishes in another
-   voice instead of going quiet (B3, peer review 10/14).
+   voice instead of going quiet.
 
    Before: when ElevenLabs' HTTP sentence failed AND its fallback socket was
    down, the answer produced no audio, or stopped after the prefix already

@@ -2,7 +2,7 @@ import { useContext, useEffect, useState } from "react";
 import { FinCatsSlot } from "../redesign/World";
 import { Modal } from "../components/FinalDialog";
 import { actions, useAppState } from "../store";
-import { fetchCosts, createCost, updateCost, deleteCost, fetchCostCategories, type CostPayload, type CostCategoryInfo } from "../lib/api";
+import { costsFromCopy, fetchCosts, createCost, updateCost, deleteCost, fetchCostCategories, type CostPayload, type CostCategoryInfo } from "../lib/api";
 import { COST_CATEGORIES, type CostEntry } from "../lib/types";
 import { IconPlus } from "../components/icons";
 import { Icon } from "../redesign/icons";
@@ -266,6 +266,7 @@ export default function Costs() {
 
   return (
     <div className="tool-page fin-costs">
+      {costsFromCopy && <p role="status">{t(costsFromCopy.kept ? "money.costsDamaged" : "money.costsGone", { day: new Date(`${costsFromCopy.day}T12:00:00`).toLocaleDateString(locale(), { month: "long", day: "numeric" }) })}</p>}
       <div className="fin-costs-head">
         <h2>{t("money.costsTitle")}</h2>
         <button className="btn-accent fin-add" onClick={() => setModal({ open: true, entry: null })}>

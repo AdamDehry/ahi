@@ -7,17 +7,13 @@ import { spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { freePort } from "./helpers/free-port.js";
 
 const require = createRequire(import.meta.url);
 const { serverEnv } = require("../onboarding/src/ahi-runtime.cjs");
 const APP = resolve(import.meta.dirname, "..");
-
-const freePort = () => new Promise<number>((done) => {
-  const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address() as { port: number }; s.close(() => done(port)); });
-});
 
 test("real server: a fresh client is denied, the login cookie is the only way in, /health proves the owner key without revealing it", { timeout: 120_000 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ahi auth-")); // a space in the home, like "My AI"
@@ -72,7 +68,9 @@ test("real server: a fresh client is denied, the login cookie is the only way in
   // Claude's settings went to the file the app named, inside the home, not into the server folder.
   const settingsFile = join(managed, "state", "claude-settings.json");
   assert.ok(existsSync(settingsFile), "settings written where the app pointed");
-  assert.match(readFileSync(settingsFile, "utf8"), /"node \\".*hooks\/ahi-retrieval\.mjs\\""/);
+  const line = /"node (?:\\")?(?:[A-Za-z]:)?\/.*hooks\/ahi-retrieval\.mjs(?:\\")?"/;
+  assert.match('"node C:/AHI/hooks/ahi-retrieval.mjs"', line, "a Windows folder begins with a drive");
+  assert.match(readFileSync(settingsFile, "utf8"), line);
 
   // The app's clean stop: the server exits and removes its own lock.
   const exited = new Promise<number | null>((done) => server.once("exit", done));

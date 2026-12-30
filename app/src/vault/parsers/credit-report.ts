@@ -121,7 +121,7 @@ const RIGHT_LABELS = ["Balance", "Balance updated", "Original balance", "Credit 
 const LABELS = new Set([...LEFT_LABELS, ...RIGHT_LABELS]);
 const DROPPED = new Set(["Account number", "Your statement"]);
 
-/** "  Account name     DEPT OF ED      Balance     $1,514" → [{col, text}] split on 3+ spaces, keeping column offsets. */
+/** "  Account name     EXAMPLE BANK    Balance     $1,000" → [{col, text}] split on 3+ spaces, keeping column offsets. */
 function tokens(line: string): Array<{ col: number; text: string }> {
   // A token is a run of words separated by at most two spaces; three or more spaces is a column gap.
   const out: Array<{ col: number; text: string }> = [];
@@ -203,7 +203,7 @@ export function parseCreditReport(text: string, bureau: string): CreditReport {
     if (sec !== "open" && sec !== "closed") continue;
     const l = lines[i];
     // Header: creditor on the left, a balance on the far right, next non-blank line is the status line.
-    // Two header shapes: "CREDITOR        $1,514" and, for a closed zero-balance account, a bare "CREDITOR".
+    // Two header shapes: "CREDITOR        $1,000" and, for a closed zero-balance account, a bare "CREDITOR".
     let h = /^\s{0,3}([A-Z0-9][A-Z0-9 .,*'&\/()-]{1,60}?)\s{3,}(-?\$[\d,]+)\s*$/.exec(l);
     if (!h) {
       const bare = /^\s{0,3}([A-Z][A-Z0-9 .,*'&\/()-]{1,60}?)\s*$/.exec(l);

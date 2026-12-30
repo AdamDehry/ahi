@@ -10,7 +10,7 @@
 # Agents: michael, zali, miriam, avi
 #   mat — composite MAT mode (Michael + Avi + Zali + AHI core + MAT protocol).
 #
-# H-035 Phase 1 (single-agent). MAT composite added Phase 2 (2026-06-28) by Zali.
+# One agent at a time, or MAT: all three together.
 
 set -uo pipefail
 

@@ -15,6 +15,7 @@ import { lexicalAck } from "../ack-gate.js";
 import { ELEVEN_HOLD_LINE } from "./config.js";
 import { alreadySaidNote, NothingNewFilter, stripNothingNew } from "../already-said.js";
 import type { TranscriptMessage } from "./upstream.js";
+import type { CallRecordLine } from "../call-checkpoint.js";
 
 /* ============================================================
    eleven/brain.ts — one ElevenLabs call's brain: their ears and mouth, our
@@ -56,7 +57,7 @@ import type { TranscriptMessage } from "./upstream.js";
    is waiting on ends, or at once when nothing is running and its answer was
    a fixed line, or silence.
 
-   NO RESPONSE STAYS OPEN (eleven-call-stability, 10/22). The engine retries
+   NO RESPONSE STAYS OPEN. The engine retries
    a response that is quiet 15 s and fails the call on the third window
    ("LLM Cascade Error: TimeoutError"); no keepalive gets a response past
    ~45 s. So an event is ended (is_final) when work starts after something
@@ -220,11 +221,9 @@ export interface ElevenCallRecord {
   startedAt: number;
   durationSec: number;
   turns: number;
-  transcript: { role: "user" | "agent"; text: string }[];
+  transcript: CallRecordLine[];
 }
 
-const MAX_RECORD_TURNS = 200;
-const MAX_RECORD_TEXT = 4000;
 const ERROR_LINE = "Error processing voice turn. Try again.";
 /** The talk lane's line when a remark needs tools: it is then handed to the work. */
 export const NEEDS_HANDS_LINE = "That one needs hands, I'll take it after this.";
@@ -263,7 +262,7 @@ export class ElevenCallBrain {
   private queued: string[] = [];
   /** The backchannel said last on this call: the next one is never the same. */
   private lastBackchannel: string | null = null;
-  private record: { role: "user" | "agent"; text: string }[] = [];
+  private record: CallRecordLine[] = [];
   /** The last completed agent turn: its record index, what was sent for it, and its front line. */
   private lastAgent: { idx: number; spoken: string; front: string | null } | null = null;
   /**
@@ -537,7 +536,7 @@ export class ElevenCallBrain {
     const line = grownPiece({ line: run.line, whole: run.whole }, whole);
     for (let i = this.record.length - 1; i >= 0; i--) {
       if (this.record[i].role !== "user") continue;
-      if (this.record[i].text === run.line.slice(0, MAX_RECORD_TEXT)) this.record[i].text = line.slice(0, MAX_RECORD_TEXT);
+      if (this.record[i].text === run.line) this.record[i].text = line;
       break;
     }
     // He heard what went out: not the sentence still held back, not what is owed.
@@ -567,7 +566,7 @@ export class ElevenCallBrain {
     const was = piece ? piece.line : previous;
     for (let i = this.record.length - 1; i >= 0; i--) {
       if (this.record[i].role !== "user") continue;
-      if (this.record[i].text === was.slice(0, MAX_RECORD_TEXT)) this.record[i].text = line.slice(0, MAX_RECORD_TEXT);
+      if (this.record[i].text === was) this.record[i].text = line;
       break;
     }
     if (piece) {
@@ -593,9 +592,8 @@ export class ElevenCallBrain {
     }
     // He kept talking after the shorter line was answered. Whatever of that
     // answer he has not heard yet is stale: it is dropped here, never paid out
-    // ahead of the new answer. (the "two paragraphs" the owner heard: the
-    // first turn's answer waited as owed speech, was said first on the
-    // revision's event, and then the new turn answered the same thing.)
+    // ahead of the new answer. (Kept as owed speech it would be said first on
+    // the revision's event, and then the new turn would answer the same thing.)
     // A revised line is not a fresh one: the replaced turn's words stay after it.
     this.newestFresh = -1;
     let note = MERGE_NOTE;
@@ -606,7 +604,7 @@ export class ElevenCallBrain {
       const heardOf = withoutUnsaid(last.spoken, dropped);
       const answerHeard = withoutUnsaid(heardOf, last.front ?? "", true).trim();
       const line = this.record[last.idx];
-      if (line && line.role === "agent") line.text = heardOf.trim().slice(0, MAX_RECORD_TEXT);
+      if (line && line.role === "agent") line.text = heardOf.trim();
       note = answerHeard ? revisedAfterAnswerNote(answerHeard) : REVISED_UNHEARD_NOTE;
       this.lastAgent = null;
     }
@@ -674,7 +672,7 @@ export class ElevenCallBrain {
         return;
       }
       // A new line while the running turn has said only its warm-up or hold
-      // line: the same moment, so ONE answer covers both (Michael's live test,
+      // line: the same moment, so ONE answer covers both (not
       // two answers, the first to the fragment, the second to the
       // add-on). A status question still gets its status, a stop still stops.
       if (route.kind !== "gate" && heardFiller && (route.kind === "merge" || route.kind === "talk")) {
@@ -1046,8 +1044,8 @@ export class ElevenCallBrain {
       else offer();
     };
     if (paid) {
-      // He is hearing an answer right now: a holding line after it is the
-      // "that's a fair thing to untangle" the owner heard. Nothing.
+      // He is hearing an answer right now: a holding line after it makes no
+      // sense. Nothing.
       this.d.log(`[front-gate] ${vsid} skipped: an answer was just said (${paid.length}ch)`);
     } else if (this.d.frontGate) {
       // The call so far, without the line being answered (the gate gets that on its own).
@@ -1473,8 +1471,8 @@ export class ElevenCallBrain {
 
   private pushRecord(role: "user" | "agent", text: string): number {
     const t = text.trim();
-    if (!t || this.record.length >= MAX_RECORD_TURNS) return -1;
-    this.record.push({ role, text: t.slice(0, MAX_RECORD_TEXT) });
+    if (!t) return -1;
+    this.record.push({ role, text: t, at: this.now() });
     return this.record.length - 1;
   }
 
@@ -1482,11 +1480,11 @@ export class ElevenCallBrain {
   private pushRecordBeforeNewest(role: "user" | "agent", text: string): void {
     // Only his fresh line, filed a moment ago: a revised line was said
     // before (in part) the words of the turn it replaces.
-    if (this.newestFresh !== this.record.length - 1 || this.record.length >= MAX_RECORD_TURNS) {
+    if (this.newestFresh !== this.record.length - 1 ) {
       this.pushRecord(role, text);
       return;
     }
-    this.record.splice(this.record.length - 1, 0, { role, text: text.trim().slice(0, MAX_RECORD_TEXT) });
+    this.record.splice(this.record.length - 1, 0, { role, text: text.trim(), at: this.now() });
     this.newestFresh++;
   }
 
@@ -1495,7 +1493,7 @@ export class ElevenCallBrain {
     const last = this.lastAgent;
     if (!last) return;
     const line = this.record[last.idx];
-    if (line && line.role === "agent") line.text = heard.trim().slice(0, MAX_RECORD_TEXT);
+    if (line && line.role === "agent") line.text = heard.trim();
     this.lastAgent = null;
   }
 
@@ -1531,7 +1529,7 @@ export class ElevenCallBrain {
       startedAt: this.startedAt,
       durationSec: Math.max(0, Math.round((this.now() - this.startedAt) / 1000)),
       turns: this.userTurns,
-      transcript: this.record.filter((l) => l.text).slice(0, MAX_RECORD_TURNS),
+      transcript: this.record.filter((l) => l.text),
     };
   }
 

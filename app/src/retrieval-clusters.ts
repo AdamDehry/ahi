@@ -1,5 +1,5 @@
 /**
- * retrieval-clusters.ts — duplicate-cluster awareness (H-046).
+ * retrieval-clusters.ts — duplicate-cluster awareness.
  *
  * The archive contains several session IDs that are records of the SAME
  * material: the gateway's background summarizer logged 92 copies of

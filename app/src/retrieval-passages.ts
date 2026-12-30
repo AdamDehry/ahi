@@ -1,5 +1,5 @@
 /**
- * retrieval-passages.ts — the passage layer (H-044).
+ * retrieval-passages.ts — the passage layer.
  *
  * The session store embeds one vector per conversation over its three-sentence
  * summary. That makes a conversation findable by what it was ABOUT, and makes

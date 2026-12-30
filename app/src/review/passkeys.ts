@@ -22,9 +22,10 @@
  *   - removal needs a fingerprint (or the service token).
  * Every add/remove is written to the decision log and pushed to the owner.
  */
+import { isRecords, readState } from "../state-read.js";
 import { APP_HOST, APP_URL } from "../app-url.js";
 import { randomBytes } from "crypto";
-import { existsSync, readFileSync } from "fs";
+import { readFileSync, rmSync } from "fs";
 import { join } from "path";
 import {
   generateAuthenticationOptions,
@@ -36,8 +37,9 @@ import {
   type PublicKeyCredentialRequestOptionsJSON,
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
-import { atomicWriteJson, ensureDir, safeSegment } from "../multi-user-paths.js";
+import { atomicWriteJson, ensureDir } from "../multi-user-paths.js";
 import type { PasskeyEvidence } from "./types.js";
+import { personName } from "../person-names.js";
 
 export interface PasskeyConfig {
   rpID: string;
@@ -160,16 +162,11 @@ export class PasskeyService {
   // ── storage ────────────────────────────────────────────────────────────
 
   private path(userId: string): string {
-    return join(this.root, "passkeys", `${safeSegment(userId, "unknown")}.json`);
+    return join(this.root, "passkeys", `${personName(userId)}.json`);
   }
 
   private load(userId: string): UserPasskeys {
-    const p = this.path(userId);
-    if (existsSync(p)) {
-      const raw = JSON.parse(readFileSync(p, "utf8"));
-      return { webauthn_user_id: raw.webauthn_user_id, credentials: Array.isArray(raw.credentials) ? raw.credentials : [] };
-    }
-    return { webauthn_user_id: b64u(randomBytes(32)), credentials: [] };
+    return readState<UserPasskeys>(this.path(userId), (raw) => (raw?.webauthn_user_id && isRecords(raw.credentials) ? { webauthn_user_id: raw.webauthn_user_id, credentials: raw.credentials } : undefined)) ?? { webauthn_user_id: b64u(randomBytes(32)), credentials: [] };
   }
 
   private save(userId: string, data: UserPasskeys): void {
@@ -220,10 +217,21 @@ export class PasskeyService {
     return new Date(until);
   }
 
+  /** Opened from this computer without the service token: scripts/passkey-window.mjs writes this file. */
+  windowFile(userId: string): string {
+    return join(this.root, "passkeys", `window-${personName(userId)}.json`);
+  }
+
   enrollmentOpenUntil(userId: string): Date | null {
-    const until = this.enrollWindows.get(userId);
-    if (!until || until < this.now().getTime()) return null;
-    return new Date(until);
+    const now = this.now().getTime();
+    let until = this.enrollWindows.get(userId) ?? 0;
+    try {
+      const said = Date.parse((JSON.parse(readFileSync(this.windowFile(userId), "utf8")) as { until: string }).until);
+      if (said <= now + 60 * 60_000) until = Math.max(until, said);
+    } catch {
+      /* none was opened that way */
+    }
+    return until > now ? new Date(until) : null;
   }
 
   // ── authentication (fingerprint) ───────────────────────────────────────
@@ -241,6 +249,24 @@ export class PasskeyService {
     });
     this.remember(userId, purpose, options.challenge);
     return options;
+  }
+
+  /** Signing in: whoever holds a passkey for this address may answer; who they are comes from the key itself. */
+  async signInOptions(ref: string): Promise<PublicKeyCredentialRequestOptionsJSON> {
+    const now = this.now().getTime();
+    for (const [k, c] of this.challenges) if (c.expires < now) this.challenges.delete(k);
+    const options = await generateAuthenticationOptions({ rpID: this.config.rpID, userVerification: "required", timeout: 60_000 });
+    this.remember("", `sign-in:${ref}`, options.challenge);
+    return options;
+  }
+  async verifySignIn(ref: string, response: unknown, userIds: string[]): Promise<(AssertionResult & { ok: true; userId: string }) | Refusal> {
+    const purpose = `sign-in:${ref}`, challenge = this.take("", purpose);
+    if (!challenge) return { ok: false, code: "no-challenge", reason: "No live fingerprint request for this — start again" };
+    const id = (response as { id?: unknown } | null)?.id, userId = userIds.find((u) => this.load(u).credentials.some((c) => c.id === id));
+    if (!userId) return { ok: false, code: "unknown-credential", reason: "That passkey isn't registered here" };
+    this.remember(userId, purpose, challenge);
+    const r = await this.verifyAssertion(userId, purpose, response);
+    return r.ok ? { ...r, userId } : r;
   }
 
   async verifyAssertion(userId: string, purpose: string, response: unknown): Promise<AssertionResult> {
@@ -317,7 +343,7 @@ export class PasskeyService {
       return {
         ok: false,
         code: "enrollment-closed",
-        reason: "Adding your first passkey needs an enrollment window — ask Michael to open one (it lasts 15 minutes)",
+        reason: "Your first passkey can be added once your agent has opened the way for it. Ask in the chat; it stays open for 15 minutes.",
       };
     }
     const options = await generateRegistrationOptions({
@@ -385,6 +411,7 @@ export class PasskeyService {
     data.credentials.push(stored);
     this.save(userId, data);
     this.enrollWindows.delete(userId); // a window admits one passkey
+    rmSync(this.windowFile(userId), { force: true });
     return { ok: true, passkey: this.list(userId).find((p) => p.id === stored.id)! };
   }
 

@@ -182,6 +182,16 @@ class FakeTwilio {
     return this.out.filter((m) => m.event === event);
   }
 
+  /**
+   * Everything sent so far has reached the server. An echoed mark is on its way when we see it here: words spoken before
+   * it lands are words over a line that is still playing, and rightly cut it.
+   */
+  async landed(): Promise<void> {
+    const pong = once(this.sock!, "pong");
+    this.sock!.ping();
+    await pong;
+  }
+
   /** Marks seen so far — one per line/turn played. */
   get marks(): number {
     return this.of("mark").length;
@@ -404,6 +414,7 @@ describe("phone e2e: the owner calls Michael", () => {
       // Wrong passphrase: no turn, a retry line.
       stt.utterance("Purple monkey dishwasher.");
       await waitUntil(() => said.length === 2 && tw.marks === 2, "the retry line to play");
+      await tw.landed();
       assert.equal(said[1], RETRY_LINE);
       assert.equal(turns.length, 0, "a locked call never reaches the agent");
 
@@ -411,6 +422,7 @@ describe("phone e2e: the owner calls Michael", () => {
       stt.utterance("It's copper lantern seven.");
       // Wait for the line's MARK, not just the render: its frames must all be in before the reply is counted.
       await waitUntil(() => said.length === 3 && tw.marks === 3, "the unlocked line to play");
+      await tw.landed();
       assert.equal(said[2], "Got it. Go ahead, Dana.");
       assert.equal(turns.length, 0, "the passphrase itself is not a turn");
 
@@ -433,6 +445,9 @@ describe("phone e2e: the owner calls Michael", () => {
       await waitUntil(() => tw.marks === marksBefore + 1, "the reply's mark");
       const replyFrames = tw.of("media").length - mediaBefore;
       assert.ok(replyFrames >= 24 && replyFrames <= 26, `reply frames ${replyFrames}`);
+
+      await tw.landed();
+      assert.equal(tw.of("clear").length, 0, "nothing was cut so far");
 
       // Barge-in. Hold marks so Michael is "still playing".
       tw.echoMarks = false;
@@ -540,7 +555,7 @@ describe("phone e2e: Michael calls the owner", () => {
     );
     await tw.connect(ticketOf(hook.body), out.callSid);
     await waitUntil(() => said.length === 1, "the opening line");
-    // One greeting, no self-introduction: he has caller ID (voice-speed, 10/27).
+    // One greeting, no self-introduction: he has caller ID.
     assert.equal(said[0], "Hey Dana. The phone build is done.");
     const stt = stts[0];
 
@@ -582,7 +597,7 @@ describe("phone e2e: Michael calls the owner", () => {
   });
 });
 
-// ── review fixes (10/14) ──────────────────────────────────────────────
+// ── review fixes ──────────────────────────────────────────────
 
 /** Routes only (no server): a fresh rig with its own quota and contexts. */
 function routesOnly(over: Record<string, unknown> = {}) {
@@ -620,7 +635,13 @@ function routesOnly(over: Record<string, unknown> = {}) {
 
 const outboundParams = (CallSid: string) => ({ CallSid, From: CREDS.michaelNumber, To: CREDS.ownerCell, Direction: "outbound-api" });
 
-describe("phone e2e: review fixes — stream admission", () => {
+it("calls to his phone switched off in Settings: refused before Twilio is asked", async () => {
+  const n = restCalls.length, off = routesOnly({ mayRing: () => false });
+  assert.equal((await off.call({ reason: "x" })).status, 409);
+  assert.equal(restCalls.length, n);
+});
+
+describe("phone e2e: stream admission", () => {
   async function rawStream(headers: Record<string, string>): Promise<{ status?: number; closeCode?: number; sock: WsClient }> {
     const sock = new WsClient(`${base.replace("http", "ws")}/api/phone/stream`, { headers });
     return new Promise((resolve) => {
@@ -658,7 +679,7 @@ describe("phone e2e: review fixes — stream admission", () => {
   });
 });
 
-describe("phone e2e: review fixes — outbound", () => {
+describe("phone e2e: outbound", () => {
   it("an outbound webhook needs a live context: none, unknown, or another call's → polite hang-up", async () => {
     const rig = routesOnly();
     const placed = await rig.call({ reason: "Test." });
@@ -704,7 +725,7 @@ describe("phone e2e: review fixes — outbound", () => {
   });
 });
 
-describe("phone e2e: review fixes — the passphrase", () => {
+describe("phone e2e: the passphrase", () => {
   it("said again slowly, across turns, the passphrase is heard (rolling buffer)", async () => {
     const { tw, stt } = await ownerCalls();
     stt.utterance("Copalanthen 7.");

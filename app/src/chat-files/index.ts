@@ -15,20 +15,25 @@ import { registerChatFilesRoutes, type ChatFilesAppUser } from "./routes.js";
 import { setSentinelDeps } from "./sentinel.js";
 import type { ChatFilesDeps } from "./service.js";
 
+/** The deps every agent-file send needs (also used by the family WhatsApp lane's QR notice). */
+export function chatFilesDeps(instances: BotInstance[]): ChatFilesDeps {
+  return {
+    user: (userId) => {
+      const u = lookupByUserId(userId);
+      return u ? { userId: u.userId, name: u.name, agents: u.agents, telegramChatId: u.telegramChatId } : null;
+    },
+    bots: () => instances.map((i) => i.config.name),
+    broadcast,
+  };
+}
+
 export function installChatFiles(
   app: Hono<any>,
   instances: BotInstance[],
   resolveUser: (c: Context) => ChatFilesAppUser | null,
 ): boolean {
   try {
-    const deps: ChatFilesDeps = {
-      user: (userId) => {
-        const u = lookupByUserId(userId);
-        return u ? { userId: u.userId, name: u.name, agents: u.agents, telegramChatId: u.telegramChatId } : null;
-      },
-      bots: () => instances.map((i) => i.config.name),
-      broadcast,
-    };
+    const deps = chatFilesDeps(instances);
     registerChatFilesRoutes(app, { ...deps, resolveUser, thread: getFullThreadForUser });
     // `[[send_file:]]` in any reply now lands in the app chat too (sentinel.ts).
     setSentinelDeps(deps);

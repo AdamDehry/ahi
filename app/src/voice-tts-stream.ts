@@ -6,12 +6,12 @@ import { isIncompleteFragment, speechCut, splitSentences } from "./voice/speech-
 import { logSayText, sayText } from "./voice/say-text.js";
 import { cartesiaLanguage } from "./speech-language.js";
 import type { Language } from "./ui-prefs.js";
+import { isNothingNew } from "./voice/restate.js";
 
 /* ============================================================
    voice-tts-stream.ts — streaming TTS for VOICE MODE ONLY.
 
-   Ported from the simulator's proven `lib/tts-cartesia.mjs`, which ran live
-   against Michael on 2026-07-21. One Cartesia context per agent turn: the
+   One Cartesia context per agent turn: the
    reply's text is forwarded in sentence-ish pieces as continuations while it
    is still generating, and the context is closed with an empty final piece.
    Audio comes back as raw PCM s16le chunks plus word-level timestamps
@@ -23,7 +23,7 @@ import type { Language } from "./ui-prefs.js";
    played after the fact, and a container is what makes it seekable in the
    thread. It is wrong for a call. Waiting for the full reply before the
    first sample plays is what makes a voice assistant feel like it is reading
-   a prepared statement — the exact voice-note experience the owner rejected.
+   a prepared statement, like a voice note.
 
    So the split is PER-MODE, not global:
      - chat voice notes  → voice-out.ts, REST → whole PCM → pcmToOgg. UNCHANGED.
@@ -67,6 +67,12 @@ export interface VoiceTtsStreamHandlers {
    * same turn are not spoken by this stream.
    */
   onFailed?: (f: { contextId: string; unspoken: string; reason: string }) => void;
+  /**
+   * A voice whose word timings come only after a sentence is finished (Gemini):
+   * the sentence's text, once its first audio is released. The echo rule's
+   * only words for it while it plays (voice/mouth.ts); never shown.
+   */
+  onUntimedText?: (text: string, contextId: string) => void;
 }
 
 /**
@@ -438,7 +444,7 @@ export function splitCallLines(raw: string, startInWork = false): Array<{ kind: 
 }
 
 /** Markdown the voice must never read aloud ("asterisk"). */
-const stripForVoice = (text: string): string => text.replace(/[*_`#>]+/g, "");
+export const stripForVoice = (text: string): string => text.replace(/[*_`#>]+/g, "");
 
 /** What a turn says when everything it wrote was work lines. */
 export const ALL_WORK_FALLBACK = "Done. The details are on your screen.";
@@ -475,11 +481,51 @@ export class SpokenTextFeed {
    * start makes "7." a list number (voice/say-text.ts).
    */
   private atLineStart = true;
+  /** Held (`hold`): what the feed would have done, in order, until `release`. */
+  private held: Array<() => void> | null = null;
+  /** After `release`: a spoken sentence this says true for is neither said nor shown (voice/restate.ts). */
+  private drop: ((sentence: string) => boolean) | null = null;
+  /** `cancel`: nothing more is said or shown. */
+  private cancelled = false;
 
   constructor(
     private readonly speak: (piece: string, why: PieceReason) => void,
     private readonly show: (kind: CallLineKind, text: string) => void = () => {},
   ) {}
+
+  /**
+   * Say and show nothing yet (CALL_TALKER: the talker's line is still being
+   * decided or said). Text keeps arriving and is cut as usual; `release`
+   * hands it on, in order, through `drop`.
+   */
+  hold(): void {
+    this.held ??= [];
+  }
+
+  /**
+   * Cut while held (a barge-in, or the next turn began): what it held is never
+   * said or shown, nor anything after it. A held `finish` still resolves, so
+   * the turn can close; its `end` still runs (the caller decides what it may
+   * end).
+   */
+  cancel(): void {
+    this.cancelled = true;
+    this.release(null);
+  }
+
+  /** `first`: said (and shown) before what was held — the talker's line when its own audio never played. */
+  release(drop: ((sentence: string) => boolean) | null, first: string | null = null): void {
+    this.drop = drop;
+    const ops = this.held ?? [];
+    this.held = null;
+    if (first && !this.cancelled) this.say(splitCallLines(first), true, "fallback");
+    for (const op of ops) op();
+  }
+
+  private whenReleased(op: () => void): void {
+    if (this.held) this.held.push(op);
+    else op();
+  }
 
   /** A stream chunk. Handles every whole sentence it completes. */
   push(chunk: string): void {
@@ -508,22 +554,34 @@ export class SpokenTextFeed {
     if (!this.buffered) this.atLineStart = true;
     // Messages arrive with nothing between them ("one.I sent it"): end this
     // one on screen — a space after speech, a line break after a work line.
-    const last = this.lastShown;
-    if (last && !/\s$/.test(last.text)) this.showRun(last.kind, last.kind === "work" ? "\n" : " ");
+    this.whenReleased(() => {
+      const last = this.lastShown;
+      if (last && !/\s$/.test(last.text)) this.showRun(last.kind, last.kind === "work" ? "\n" : " ");
+    });
     // A message's last line ends with its message; the next one starts fresh.
     this.inWork = false;
   }
 
   /**
    * The turn's text is complete. A turn that showed work but said nothing
-   * still says one short human line, so the call is never silent.
+   * still says one short human line, so the call is never silent. `end` runs
+   * (and the promise resolves) once every piece has gone to the voice: while
+   * held, only after `release` (ending synthesis first lost the
+   * held speech, and recording first kept the sentences the check drops).
    */
-  finish(): void {
+  finish(end?: () => void): Promise<void> {
     this.flush("finish");
-    if (!this.spokeAny && this.shownWork) {
-      this.spokeAny = true;
-      this.speak(ALL_WORK_FALLBACK, "fallback");
-    }
+    return new Promise((resolve) =>
+      this.whenReleased(() => {
+        // With a repeat check on, the talker already spoke this turn: nothing new means nothing said.
+        if (!this.spokeAny && this.shownWork && !this.drop) {
+          this.spokeAny = true;
+          if (!this.cancelled) this.speak(ALL_WORK_FALLBACK, "fallback");
+        }
+        end?.();
+        resolve();
+      }),
+    );
   }
 
   /** True once anything has been sent to the voice this turn. */
@@ -533,14 +591,14 @@ export class SpokenTextFeed {
 
   private showRun(kind: CallLineKind, text: string): void {
     this.lastShown = { kind, text };
-    this.show(kind, text);
+    if (!this.cancelled) this.show(kind, text);
   }
 
   /**
    * The message is complete: speak what is buffered — unless it is the
    * unfinished front of a sentence ("So," / "and then the"). Spoken alone
-   * before a tool call, that is the mid-sentence pause the owner heard (diagnosis
-   * #2); it waits for its continuation, or for the turn's finish, instead.
+   * before a tool call, that is a pause in the middle of
+   * a sentence; it waits for its continuation, or for the turn's finish, instead.
    * Work text is never held: it is shown, not spoken, and must not swallow
    * the next message into a work line.
    */
@@ -560,12 +618,27 @@ export class SpokenTextFeed {
     if (piece) this.emit(piece, why);
   }
 
+  /**
+   * A cut piece: read into spoken and work runs now, on the line state as it
+   * stands; said and shown now, or on release when held. Only the saying
+   * waits: reading it later would read it on a later line state.
+   */
   private emit(piece: string, why: PieceReason): void {
     const runs = splitCallLines(piece, this.inWork);
-    let lineStart = this.atLineStart;
+    const lineStart = this.atLineStart;
+    this.atLineStart = /\n[ \t]*$/.test(piece);
+    const last = runs[runs.length - 1];
+    this.inWork = !!last && last.kind === "work" && !/[.!?…]["')\]]?\s*$/.test(last.text) && !/\n\s*$/.test(last.text);
+    this.whenReleased(() => this.say(runs, lineStart, why));
+  }
+
+  private say(read: ReturnType<typeof splitCallLines>, atLineStart: boolean, why: PieceReason): void {
+    const runs = read.map((run) => (run.kind === "spoken" ? { ...run, text: this.keepNew(run.text) } : run));
+    let lineStart = atLineStart;
     for (const [i, run] of runs.entries()) {
       const runLineStart = lineStart;
       lineStart = /\n[ \t]*$/.test(run.text);
+      if (!run.text) continue;
       this.showRun(run.kind, run.text);
       if (run.kind === "work") {
         if (run.text.trim()) this.shownWork = true;
@@ -578,12 +651,21 @@ export class SpokenTextFeed {
       if (voice.trim()) {
         this.spokeAny = true;
         // A spoken run with more runs after it ended where a work line began.
-        this.speak(voice, i === runs.length - 1 ? why : "work");
+        if (!this.cancelled) this.speak(voice, i === runs.length - 1 ? why : "work");
       }
     }
-    this.atLineStart = /\n[ \t]*$/.test(piece);
-    const last = runs[runs.length - 1];
-    this.inWork = !!last && last.kind === "work" && !/[.!?…]["')\]]?\s*$/.test(last.text) && !/\n\s*$/.test(last.text);
+  }
+
+  /**
+   * A spoken run without the sentences `drop` says were already said, and
+   * never the main brain's "nothing new" signal: said aloud when the talker's
+   * line failed to render and no repeat check was on (talker-all-agents e2e).
+   */
+  private keepNew(text: string): string {
+    const parts = text.split(/(?<=[.!?…]["')\]]?\s+)/);
+    const kept = parts.filter((p) => !(p.trim() && (isNothingNew(p.trim()) || this.drop?.(p.trim()))));
+    if (!this.drop && kept.length === parts.length) return text; // no repeat check: as written, as before
+    return kept.join("").trim() ? kept.join("") : "";
   }
 }
 

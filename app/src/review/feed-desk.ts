@@ -16,6 +16,7 @@ import { scanBriefs, type BriefFile } from "./brief-header.js";
 import type { ReviewDesk } from "./desk.js";
 import { deriveFeed, foldRegistry, type FeedRegistryRow, type FeedRow, type FeedView, type HoldFile } from "./feed.js";
 import { readIdeas, type IdeasRead } from "./ideas.js";
+import { builtFrom } from "./built.js";
 import { readBuilds, type BuildSummary } from "./ledger.js";
 import { LaunchLedger, defaultRunner, type LaunchEntry, type Runner } from "./launches.js";
 import { restrictionAt } from "./sacred-time.js";
@@ -30,7 +31,7 @@ export interface FeedDeskOptions {
   foremanBuildsDir: string | null;
   /** foreman/briefs — every *.md with a valid header can be started. */
   briefsDir: string | null;
-  /** ~/AHI/personal/creative/ideas-future-build/IDEAS.md */
+  /** mission-control/IDEAS.md, unless FEED_IDEAS_PATH names another. */
   ideasPath: string | null;
   /** foreman/bin/build_from_brief.sh and the foreman root it runs in. */
   launchScript: string;
@@ -53,7 +54,7 @@ export class FeedDesk {
   readonly launches: LaunchLedger;
   private readonly desk: ReviewDesk;
   private readonly clock: () => Date;
-  private readonly opts: FeedDeskOptions;
+  readonly opts: FeedDeskOptions;
   private registry: FeedRegistryRow[];
   private runner: Runner;
   private wakeFn: FeedDeskOptions["wake"] | null;
@@ -100,10 +101,10 @@ export class FeedDesk {
 
   // ── sources ──────────────────────────────────────────────────────────
 
+  /** Every run there is: an old brief is known as built by its old run. */
   private runs(partial: string[]): BuildSummary[] {
     try {
-      // Every build with no closing status, however old — what build_start counts against the cap.
-      return readBuilds(this.opts.foremanBuildsDir, new Date(this.clock().getTime() - 60 * 86_400_000), { includeRunning: true, strict: true });
+      return readBuilds(this.opts.foremanBuildsDir, new Date(0), { includeRunning: true, strict: true });
     } catch (err) {
       console.error("[feed] ledger unreadable:", (err as Error).message);
       partial.push("ledger");
@@ -149,7 +150,10 @@ export class FeedDesk {
     this.reconcile();
     const builds = this.desk.buildsView(owner);
     partial.push(...builds.partial);
-    const runs = this.runs(partial);
+    const every = this.runs(partial), recent = this.clock().getTime() - 60 * 86_400_000;
+    // Every build with no closing status, however old — what build_start counts against the cap.
+    const runs = every.filter((r) => r.state === "running" || r.created.getTime() >= recent);
+    const briefs = this.briefs(partial);
     const ideas: IdeasRead = readIdeas(this.opts.ideasPath);
     const view = deriveFeed({
       now: this.clock(),
@@ -159,7 +163,8 @@ export class FeedDesk {
       runs,
       reviewItems: this.desk.itemsFor(owner),
       holds: this.holds(runs),
-      briefs: this.briefs(partial),
+      briefs,
+      built: builtFrom(briefs, every, this.desk.tracks.all()),
       ideas,
       launches: this.launches.all(),
       registry: this.registry,
@@ -212,6 +217,35 @@ export class FeedDesk {
     if (open) return { ok: true, launch: open, fresh: false };
     if (!row.start.ok) return { ok: false, status: 409, code: "not-now", reason: row.start.why ?? "Not now" };
     return this.launch(row, owner, actor, r.evidence);
+  }
+
+  /** One fingerprint for several briefs at once ("Run what is planned"). It covers exactly these rows, in this order. */
+  async planChallenge(owner: string, ids: string[]): Promise<{ ok: true; options: unknown } | FeedError> {
+    const options = await this.desk.passkeys.authOptions(owner, `launch:${ids.join("+")}`);
+    if ("ok" in options && options.ok === false) return { ok: false, status: 409, code: options.code, reason: options.reason };
+    return { ok: true, options };
+  }
+
+  /** Starts each row that may start now; a full board or a missing brief stops only its own row, and says why. */
+  async startPlan(owner: string, ids: string[], webauthn: unknown, actor: string): Promise<{ ok: true; started: string[]; waiting: Array<{ id: string; why: string }> } | FeedError> {
+    const r = await this.desk.passkeys.verifyAssertion(owner, `launch:${ids.join("+")}`, webauthn);
+    if (!r.ok) {
+      this.log({ kind: "refused", row_id: ids[0], actor, reason: `${r.code}: ${r.reason}`, note: `feed start of ${ids.length}` });
+      return { ok: false, status: 403, code: r.code, reason: r.reason };
+    }
+    const started: string[] = [], waiting: Array<{ id: string; why: string }> = [];
+    let free = this.view(owner).slots.free;
+    for (const id of ids) {
+      const row = this.row(owner, id);
+      if (!row?.start?.ok || free <= 0) {
+        waiting.push({ id, why: row?.start?.why ?? (row?.start ? "wait for one to finish" : "It has no plan yet") });
+        continue;
+      }
+      const l = this.launch(row, owner, actor, r.evidence);
+      if (l.ok && l.launch.state !== "failed") started.push(id), free--;
+      else waiting.push({ id, why: l.ok ? (l.launch.error ?? "It did not start") : l.reason });
+    }
+    return { ok: true, started, waiting };
   }
 
   private launch(row: FeedRow, owner: string, actor: string, evidence: PasskeyEvidence | null): { ok: true; launch: LaunchEntry; fresh: boolean } | FeedError {
@@ -300,7 +334,7 @@ export class FeedDesk {
     if (!this.wakeFn) return { ok: false, status: 503, code: "no-wake", reason: "Michael's wake path is not up — try again in a minute" };
     const nowIso = this.clock().toISOString();
     const text = [
-      `FEED ASK by ${actor} — he wants a brief for the idea "${row.what}" (${id}, idea vault; next step: ${row.where.replace(/^Next: /, "")}).`,
+      `FEED ASK by ${actor} — they want a brief for the idea "${row.what}" (${id}, idea vault; next step: ${row.where.replace(/^Next: /, "")}).`,
       `Write it in foreman/briefs/ with the machine header (feed: brief … track: ${id}); the Feed shows Start the moment the header validates. No reply to the owner is needed beyond the brief itself.`,
     ].join("\n");
     try {

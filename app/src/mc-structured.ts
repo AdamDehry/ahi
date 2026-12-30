@@ -1,5 +1,5 @@
 /* ============================================================
-   mc-structured.ts — H-040 Round 2 Task C1
+   mc-structured.ts
 
    Structured (read + lightly-mutate) layer over the raw mission-
    control markdown files. Lives ALONGSIDE the existing
@@ -66,7 +66,7 @@ export interface L2Card {
   priority: string;
   /** Assigner → Assignee phrase, or "" if not applicable. */
   assignee: string;
-  /** Group hint per Avi §3.3: "active" | "pending" | "done" | "archive" |
+  /** Group hint: "active" | "pending" | "done" | "archive" |
    * "today" | "yesterday" | "Apr 25" | section name | "". The PWA
    * decides how to render the grouping. */
   group: string;
@@ -333,10 +333,10 @@ function derivePriority(priorityCell: string, fallbackBody = ""): string {
 //
 //   # Active Program: ...
 //
-//   ## Day 1 — Thursday/Friday, ~June 4, 2026
+//   ## Day 1 — Thursday/Friday, ~January 1, 2026
 //   <body>
 //
-//   ## Day 2 — Friday, June 5, 2026 ...
+//   ## Day 2 — Friday, January 2, 2026 ...
 //   <body>
 //
 //   # Queued Sessions       ← skip everything after this point
@@ -352,8 +352,8 @@ function derivePriority(priorityCell: string, fallbackBody = ""): string {
 // Each session card carries metadata that doesn't fit the generic L2 vocab
 // (no priority, no status, no assignee), so we stuff it in `meta`:
 //   - meta.dayNumber  → "6"
-//   - meta.date       → raw heading tail ("Thursday, June 11, 2026 (26 Sivan)")
-//   - meta.isoDate    → "2026-06-11" (best-effort)
+//   - meta.date       → raw heading tail ("Thursday, January 8, 2026 (19 Tevet)")
+//   - meta.isoDate    → "2026-01-08" (best-effort)
 //   - meta.focus      → the `**Focus:**` field value (one line)
 //   - meta.dayType    → the `**Day type:**` field value (one line)
 //   - meta.format     → "new" if the body has `### ... Section N` markers,
@@ -374,9 +374,9 @@ interface FitnessSession {
   format: "new" | "legacy";
 }
 
-/** Parse "Thursday, June 11, 2026" → "2026-06-11". Falls back to "" when
+/** Parse "Thursday, January 8, 2026" → "2026-01-08". Falls back to "" when
  * the string doesn't match the expected shape. Tolerant of leading
- * weekday tokens ("Thursday/Friday, ~June 4, 2026"). */
+ * weekday tokens ("Thursday/Friday, ~January 1, 2026"). */
 function parseDateTail(tail: string): string {
   const MONTHS: Record<string, string> = {
     january: "01", february: "02", march: "03", april: "04",
@@ -494,14 +494,14 @@ export function parseFitnessSessions(src: string): FitnessSession[] {
   return collected;
 }
 
-/** Strip bold markers (**TODAY**, **WEDDING DAY**, *EXECUTED*) and trailing
+/** Strip bold markers (**TODAY**, **REST DAY**, *EXECUTED*) and trailing
  *  parenthesized Hebrew dates from a session's raw date label, so the L2 row
- *  title reads cleanly: "Thursday, June 11, 2026". The Hebrew date is still
+ *  title reads cleanly: "Thursday, January 8, 2026". The Hebrew date is still
  *  available in `meta.rawDate` for any UI that wants it. */
 function cleanFitnessDateLabel(raw: string): string {
   let s = raw;
   // Iteratively strip trailing bold/italic suffixes AND orphaned dashes.
-  // Day 5's title is "Tuesday, June 9, 2026 (24 Sivan) — **WEDDING DAY** —
+  // A title can be "Tuesday, January 6, 2026 (17 Tevet) — **REST DAY** —
   // *EXECUTED*" — multiple suffix layers; loop until stable.
   while (true) {
     const next = s

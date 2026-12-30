@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
-  <meta name="theme-color" content="#101b1a"><title>AHI</title>
-  <link rel="stylesheet" href="styles.css"><script src="i18n.js" defer></script><script src="start.js" defer></script>
+  <meta name="theme-color" content="#fffbf1"><title>AHI</title>
+  <link rel="stylesheet" href="styles.css"><script src="look.js"></script><script src="i18n.js" defer></script><script src="start.js" defer></script>
 </head>
 <body>
+  <svg width="0" height="0" hidden aria-hidden="true"><symbol id="ahi-mark" viewBox="15.5 29.5 69 37.5"><g transform="translate(1.36 1.36) scale(.19)"><path d="M122.94 341.85Q109.58 341.85 99.19 337.41Q88.8 332.97 82.8 324.06Q76.8 315.15 76.8 301.85Q76.8 290.45 81.04 282.97Q85.28 275.5 92.58 270.99Q99.89 266.47 109.36 264.12Q118.83 261.77 129.18 260.73Q141.51 259.41 148.77 258.33Q156.02 257.24 159.15 255.1Q162.29 252.96 162.29 248.53V247.6Q162.29 242.25 159.52 238.19Q156.75 234.12 151.58 231.8Q146.42 229.48 139.15 229.48Q131.85 229.48 126.29 231.82Q120.73 234.15 117.49 238.3Q114.24 242.45 113.74 247.91H80.84Q81.7 234.31 88.95 224.3Q96.2 214.29 109.16 208.74Q122.13 203.2 140.07 203.2Q153.42 203.2 163.94 206.34Q174.45 209.47 181.73 215.41Q189.0 221.35 192.77 229.77Q196.55 238.18 196.55 248.74V339.66H162.63V320.78H162.12Q158.8 327.02 153.66 331.78Q148.52 336.54 141.01 339.2Q133.49 341.85 122.94 341.85ZM132.01 317.08Q141.71 317.08 148.54 313.53Q155.37 309.98 158.94 303.98Q162.51 297.98 162.51 290.5V276.52Q160.96 277.43 158.18 278.27Q155.39 279.11 151.63 279.89Q147.86 280.67 143.46 281.42Q139.05 282.16 134.32 282.86Q127.73 283.82 122.26 285.97Q116.78 288.13 113.5 291.8Q110.22 295.47 110.22 301.18Q110.22 306.13 112.92 309.72Q115.62 313.3 120.52 315.19Q125.41 317.08 132.01 317.08ZM245.52 264.72V339.66H210.89V151.01H245.52V240.37H238.65Q245.06 222.55 256.8 212.87Q268.54 203.2 286.36 203.2Q300.53 203.2 311.16 209.32Q321.79 215.43 327.73 227.21Q333.66 238.98 333.66 256.03V339.66H299.03V262.0Q299.03 247.9 292.31 240.61Q285.58 233.32 273.25 233.32Q265.21 233.32 258.94 236.62Q252.68 239.92 249.1 246.86Q245.52 253.79 245.52 264.72ZM348.08 339.66V205.96H382.71V339.66ZM365.34 187.63Q356.64 187.63 350.88 182.17Q345.13 176.7 345.13 168.57Q345.13 160.43 350.88 155.01Q356.64 149.6 365.28 149.6Q374.02 149.6 379.79 155.01Q385.55 160.41 385.55 168.63Q385.55 176.74 379.78 182.18Q374.0 187.63 365.34 187.63Z"/><path fill="var(--dot)" d="M414.65 341.92Q406.12 341.92 400.11 335.91Q394.09 329.89 394.09 321.37Q394.09 312.78 400.11 306.8Q406.12 300.81 414.65 300.81Q423.24 300.81 429.22 306.8Q435.2 312.78 435.2 321.37Q435.2 329.89 429.22 335.91Q423.24 341.92 414.65 341.92Z"/></g></symbol></svg>
   <!-- Shown while AHI starts, and when it could not: the reason in plain words, Retry, and the way back to setup. -->
   <div class="setup-frame">
-    <header class="setup-masthead"><span class="wordmark">ahi<span>.</span></span></header>
+    <header class="setup-masthead"><span class="wordmark" role="img" aria-label="AHI"><svg class="mark" aria-hidden="true"><use href="#ahi-mark"/></svg></span></header>
     <main class="setup-main start-main">
       <section class="page" aria-live="polite">
         <div class="eyebrow" id="start-kicker" data-i18n="start.kicker">ONE MOMENT</div>
@@ -21,7 +22,7 @@
         </div>
       </section>
     </main>
-    <footer><span data-i18n="brand.footer">AHI · Artificial Harmonious Intelligence</span></footer>
+    <footer><span data-i18n="brand.footer">AHI · Artificial Harmonious Intelligence</span><button type="button" class="text" id="look"><span class="to-dark" data-i18n="look.dark">Dark mode</span><span class="to-light" data-i18n="look.light">Light mode</span></button></footer>
   </div>
 </body>
 </html>

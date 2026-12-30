@@ -31,7 +31,7 @@ export function claudeCommand(env: NodeJS.ProcessEnv = process.env): { command: 
 
 /** Absolute path a command resolves to (PATH lookup for bare names), or null. */
 export function whichOnPath(cmd: string, pathVar: string = process.env.PATH ?? ""): string | null {
-  const candidates = cmd.includes("/") || isAbsolute(cmd) ? [cmd] : pathVar.split(delimiter).filter(Boolean).map((dir) => join(dir, cmd));
+  const candidates = cmd.includes("/") || isAbsolute(cmd) ? [cmd] : pathVar.split(delimiter).filter(Boolean).flatMap((dir) => (process.platform === "win32" ? [join(dir, `${cmd}.exe`), join(dir, cmd)] : [join(dir, cmd)]));
   for (const candidate of candidates) {
     try {
       const st = statSync(candidate);

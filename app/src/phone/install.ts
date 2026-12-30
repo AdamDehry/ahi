@@ -21,6 +21,7 @@
  */
 import { APP_URL } from "../app-url.js";
 import { ownerUserId } from "../users.js";
+import { prefsOf } from "../app-next/prefs.js";
 import { join } from "node:path";
 import type { Hono } from "hono";
 import { openCall } from "../websocket.js";
@@ -86,6 +87,7 @@ export function installPhone(app: Hono<any>, instances: BotInstance[]): PhoneIns
       },
       passphraseFile,
       serviceToken: () => process.env.REVIEW_DESK_TOKEN,
+      mayRing: () => prefsOf(userId).ring,
       ...(Number.isFinite(ring) && ring >= 5 ? { ringSec: ring } : {}),
       ...(Number.isFinite(maxDay) && maxDay >= 0 ? { maxOutboundPerDay: maxDay } : {}),
       streamSignature: process.env.PHONE_STREAM_SIGNATURE === "log-only" ? "log-only" : "require",

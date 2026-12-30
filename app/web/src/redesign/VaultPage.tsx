@@ -340,7 +340,7 @@ export default function VaultPage() {
                       onClick={async () => {
                         if (!confirm(t("vault.confirmDisconnect", { name: c.institution }))) return;
                         const r = await disconnect(c.id);
-                        say(r.ok ? t("vault.disconnected", { name: c.institution }) : r.error);
+                        say(r.ok ? t(r.value.provider_revoked ? "vault.disconnected" : "vault.disconnectedHere", { name: c.institution }) : r.error);
                         void load();
                       }}
                     >
@@ -445,7 +445,7 @@ export default function VaultPage() {
           <button type="button" className="vault-button" disabled={!!busy} onClick={() => setDialog({ kind: "upload" })}>
             <Icon name="upload" /> {t("vault.addStatement")}
           </button>
-          {!pic.initialized && (
+          {!pic.initialized && pic.starting_sheet && (
             <button
               type="button"
               className="vault-button"
@@ -458,7 +458,7 @@ export default function VaultPage() {
                 void load();
               }}
             >
-              {t("vault.loadOctober")}
+              {t("vault.loadSheet")}
             </button>
           )}
         </div>
@@ -622,10 +622,11 @@ export default function VaultPage() {
                   </small>
                   <em className={r.stale ? "stale" : undefined}>
                     {r.archived ? t("vault.closed") : r.source} · {shortDate(r.asOf)}
+                    {r.out && !r.archived ? ` · ${r.out}` : ""}
                   </em>
                 </span>
                 <span className="vault-record-value">
-                  {r.value === null ? t("common.unknown") : money(r.value, 2)}
+                  {r.value === null ? t("common.unknown") : money(r.value, 2, r.currency)}
                   {r.apr !== null && <small>{t("vault.aprValue", { n: String(r.apr) })}</small>}
                 </span>
                 <Icon name="chevron-right" />

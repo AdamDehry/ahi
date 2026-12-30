@@ -1,12 +1,17 @@
 import { ownerUserId } from "./users.js";
 import {
   appendFileSync,
-  readFileSync,
+  closeSync,
   existsSync,
+  fstatSync,
   mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
   readdirSync,
   renameSync,
   statSync,
+  writeFileSync,
 } from "fs";
 import { resolve } from "path";
 import { randomUUID } from "crypto";
@@ -18,12 +23,16 @@ import {
   multiUserPaths,
   warnDeprecatedPath,
 } from "./multi-user-paths.js";
+import { NOBODY, personName, plainName } from "./person-names.js";
 
 const LEGACY_MESSAGES_DIR = resolve(gatewayStateRoot(), "messages");
 
 function canonicalMessagesDir(userId: string): string {
   return multiUserPaths(userId).messageThreadsDir;
 }
+
+/** A thread is named after the person it is with, in the folder that is theirs alone. */
+const fileOf = (userId: string): string => (userId === NOBODY ? personName(NOBODY) : plainName(userId));
 
 /** Per-bot user-scoped storage: <bot>/<userId>.json */
 function botDir(bot: string, userId: string): string {
@@ -35,7 +44,7 @@ function legacyBotDir(bot: string): string {
 }
 
 function userFile(bot: string, userId: string): string {
-  return resolve(botDir(bot, userId), `${userId}.json`);
+  return resolve(botDir(bot, userId), `${fileOf(userId)}.json`);
 }
 
 /**
@@ -46,7 +55,7 @@ function userFile(bot: string, userId: string): string {
  * race the thread cache.
  */
 function archiveFile(bot: string, userId: string): string {
-  return resolve(botDir(bot, userId), `${userId}.archive.jsonl`);
+  return resolve(botDir(bot, userId), `${fileOf(userId)}.archive.jsonl`);
 }
 
 function legacyBotFile(bot: string): string {
@@ -54,7 +63,20 @@ function legacyBotFile(bot: string): string {
 }
 
 function legacyUserFile(bot: string, userId: string): string {
-  return resolve(legacyBotDir(bot), `${userId}.json`);
+  return resolve(legacyBotDir(bot), `${fileOf(userId)}.json`);
+}
+
+/** Has this person ever talked with anyone here? Read straight from the files, whichever layout they are in. */
+export function everTalked(userId: string): boolean {
+  const names = (dir: string): string[] => {
+    try {
+      return readdirSync(dir);
+    } catch (err) {
+      if (["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) return []; // no such folder: nothing was said there
+      throw err;
+    }
+  };
+  return names(canonicalMessagesDir(userId)).some((bot) => names(botDir(bot, userId)).some((n) => n.startsWith(`${fileOf(userId)}.`))) || names(LEGACY_MESSAGES_DIR).some((bot) => existsSync(legacyUserFile(bot, userId)) || (userId === ownerUserId() && existsSync(legacyBotFile(bot.replace(/\.json$/, "")))));
 }
 
 function ensureBotDir(bot: string, userId: string): void {
@@ -64,9 +86,9 @@ function ensureBotDir(bot: string, userId: string): void {
 
 function knownUserIds(): string[] {
   try {
-    return [...new Set([...loadUsers().map((u) => u.userId), "unknown"])];
+    return [...new Set([...loadUsers().map((u) => u.userId), NOBODY])];
   } catch {
-    return [ownerUserId(), "unknown"];
+    return [ownerUserId(), NOBODY];
   }
 }
 
@@ -162,7 +184,7 @@ function runMigrationsOnce(): void {
   }
 }
 
-// H-040: keep migration helpers opt-in. Do not mutate the owner's legacy state
+// Keep migration helpers opt-in. Do not mutate the owner's legacy state
 // during ordinary gateway import/startup.
 
 /**
@@ -331,43 +353,62 @@ function recoverUnmappedLegacy(): { bot: string; recovered: number; left: number
 // current because each write flushes synchronously.
 //
 // NOTE: the opt-in migration helpers above mutate disk out-of-band, but they
-// are never run during ordinary gateway startup/operation (see the H-040
-// note), so they cannot desync a live cache.
+// are never run during ordinary gateway startup/operation (see the
+// note there), so they cannot desync a live cache.
 const threadCache = new Map<string, MessageEvent[]>();
 
 function threadCacheKey(bot: string, userId: string): string {
   return `${bot}::${userId}`;
 }
 
-function readUserThreadFromDisk(bot: string, userId: string): MessageEvent[] {
-  const file = userFile(bot, userId);
-  if (!existsSync(file)) {
-    const legacy = legacyUserFile(bot, userId);
-    if (!existsSync(legacy)) return [];
-    warnDeprecatedPath(`messages:${bot}:${userId}`, legacy, file);
-    try {
-      const parsed = JSON.parse(readFileSync(legacy, "utf-8"));
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
+/** It is there but cannot be read right now. Like a full disk: nothing was stored, and whoever sent it tries again. */
+export class StoreUnreadable extends Error {}
+const unreadable = (err: unknown) => new StoreUnreadable(`the message store cannot be read: ${(err as Error).message}`);
+/** It is there and it reads, but it is not a list of messages. */
+class NotAThread extends Error {
+  constructor(readonly file: string) {
+    super("the file is not a list of messages");
+  }
+}
+/** Null = there is none. One that is there but cannot be read throws: that is never the same as an empty one. */
+function readThreadFile(file: string): MessageEvent[] | null {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw unreadable(err);
   }
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf-8"));
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed = JSON.parse(text);
+    if (Array.isArray(parsed)) return parsed;
+  } catch {
+    // said below, without the parser's words: they quote the file
+  }
+  throw new NotAThread(file);
+}
+function readUserThreadFromDisk(bot: string, userId: string): MessageEvent[] {
+  const file = userFile(bot, userId), legacy = legacyUserFile(bot, userId);
+  const thread = readThreadFile(file);
+  if (thread) return thread;
+  if (existsSync(legacy)) warnDeprecatedPath(`messages:${bot}:${userId}`, legacy, file);
+  return readThreadFile(legacy) ?? [];
+}
+
+/**
+ * The cached thread array for a bot+user, for a reader: nothing while it cannot be read, and asked again next
+ * time. Treat it as read-only: writers (storeMessage, upsertMessageById) build a new array and hand it to
+ * saveUserThread(), which publishes it only once it is on disk.
+ */
+function loadUserThread(bot: string, userId: string): MessageEvent[] {
+  try {
+    return loadThreadOrThrow(bot, userId);
   } catch {
     return [];
   }
 }
-
-/**
- * Returns the cached, mutable thread array for a bot+user. The returned
- * reference is the cache's own array — internal writers (storeMessage,
- * upsertMessageById) mutate it in place and then saveUserThread() to flush.
- * External readers MUST copy (slice/filter) before exposing it; all current
- * callers do.
- */
-function loadUserThread(bot: string, userId: string): MessageEvent[] {
+/** Only what was really read is remembered. */
+function loadThreadOrThrow(bot: string, userId: string): MessageEvent[] {
   const key = threadCacheKey(bot, userId);
   const cached = threadCache.get(key);
   if (cached) return cached;
@@ -375,11 +416,35 @@ function loadUserThread(bot: string, userId: string): MessageEvent[] {
   threadCache.set(key, arr);
   return arr;
 }
+/**
+ * The thread for a writer. What cannot be read is never written over: it throws, like a disk that is full. A file
+ * that reads but makes no sense is kept beside it, and a new thread starts.
+ */
+function loadThreadToChange(bot: string, userId: string): MessageEvent[] {
+  try {
+    return loadThreadOrThrow(bot, userId);
+  } catch (err) {
+    if (!(err instanceof NotAThread)) throw err;
+    try {
+      renameSync(err.file, `${err.file}.unreadable-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+    } catch (e) {
+      throw unreadable(e);
+    }
+    console.error(`[message-store] the thread of ${bot}/${userId} made no sense: kept beside it, a new one starts`);
+    threadCache.set(threadCacheKey(bot, userId), []);
+    return [];
+  }
+}
 
+/**
+ * Disk first, then the cache: a thread in memory never holds something the disk refused (a full disk).
+ * A write that throws leaves both exactly as they were, so a message that was not stored
+ * is not found by a retry and is stored then.
+ */
 function saveUserThread(bot: string, userId: string, messages: MessageEvent[]): void {
-  threadCache.set(threadCacheKey(bot, userId), messages);
   ensureBotDir(bot, userId);
   atomicWriteJson(userFile(bot, userId), messages);
+  threadCache.set(threadCacheKey(bot, userId), messages);
 }
 
 /**
@@ -397,69 +462,105 @@ function saveUserThread(bot: string, userId: string, messages: MessageEvent[]): 
  */
 export function storeMessage(msg: MessageEvent): void {
   ensureMessageId(msg);
-  const userId = msg.userId || "unknown";
-  const messages = loadUserThread(msg.bot, userId);
-  messages.push(msg);
-  // Keep last 500 per user thread on disk; the overflow goes to the archive.
+  const userId = msg.userId || NOBODY;
+  // A new array, published only once it is on disk (saveUserThread).
+  let messages = [...loadThreadToChange(msg.bot, userId), msg];
+  // Keep last 500 per user thread on disk; the overflow goes to the archive. Until it is there it stays here.
   if (messages.length > LIVE_THREAD_CAP) {
-    const aged = messages.splice(0, messages.length - LIVE_THREAD_CAP);
-    archiveMessages(msg.bot, userId, aged);
+    try {
+      archiveMessages(msg.bot, userId, messages.slice(0, -LIVE_THREAD_CAP), true);
+      messages = messages.slice(-LIVE_THREAD_CAP);
+    } catch (err) {
+      // Never fail a live message over the archive; say so loudly instead. The next message tries again.
+      console.error(`[message-store] archive append failed for ${msg.bot}/${userId}, ${messages.length} kept in the live thread:`, err);
+    }
   }
   saveUserThread(msg.bot, userId, messages);
 }
 
 export const LIVE_THREAD_CAP = 500;
 
-function archiveMessages(bot: string, userId: string, aged: MessageEvent[]): void {
-  if (!aged.length) return;
+/**
+ * What an earlier try already got there (the live thread was not written after it, or the disk filled up halfway) is
+ * not added again. `newer`: these come from the live thread, so one that was changed there since replaces its copy.
+ */
+function archiveMessages(bot: string, userId: string, aged: MessageEvent[], newer: boolean): void {
+  ensureBotDir(bot, userId);
+  const fd = openSync(archiveFile(bot, userId), "a+");
   try {
-    ensureBotDir(bot, userId);
-    appendFileSync(archiveFile(bot, userId), aged.map((m) => JSON.stringify(m)).join("\n") + "\n");
-  } catch (err) {
-    // Never fail a live message over the archive; say so loudly instead.
-    console.error(`[message-store] archive append failed for ${bot}/${userId}:`, err);
+    const end = lastLines(fd, aged.length + 1); // one more: the last may be torn
+    const idOf = (m: MessageEvent) => m.meta?.messageId ?? JSON.stringify(m);
+    const there = new Map(parseLines(end).map((m) => [idOf(m), JSON.stringify(m)])), add = aged.filter((m) => !there.has(idOf(m)));
+    // A torn last line stays as it is; what follows starts on its own.
+    if (add.length) appendFileSync(fd, (end && !end.endsWith("\n") ? "\n" : "") + add.map((m) => `${JSON.stringify(m)}\n`).join(""));
+    if (newer) for (const m of aged) if (there.has(idOf(m)) && there.get(idOf(m)) !== JSON.stringify(m)) changeArchived(bot, userId, idOf(m), () => m);
+  } finally {
+    closeSync(fd);
   }
+}
+/** At least the last `n` lines of a file, read from its end. */
+function lastLines(fd: number, n: number): string {
+  let from = fstatSync(fd).size, end = Buffer.alloc(0);
+  for (let breaks = 0; from > 0 && breaks <= n; ) {
+    const part = Buffer.alloc(Math.min(from, 64 * 1024));
+    from -= part.length;
+    readSync(fd, part, 0, part.length, from);
+    for (const byte of part) if (byte === 10) breaks++;
+    end = Buffer.concat([part, end]);
+  }
+  return end.toString("utf-8");
+}
+/** A line that does not parse (torn by a crash mid-append) costs that line only. */
+function parseLines(text: string): MessageEvent[] {
+  return text.split("\n").flatMap((line) => {
+    if (!line.trim()) return [];
+    try {
+      return [JSON.parse(line) as MessageEvent];
+    } catch {
+      return [];
+    }
+  });
 }
 
 // Parsed once per change (append-only file: size is the version).
 const archiveCache = new Map<string, { size: number; mtimeMs: number; messages: MessageEvent[] }>();
 
-/** Archived (aged-out) messages for a bot+user, oldest first. Read-only copy. */
+/** Archived (aged-out) messages for a bot+user, oldest first. Read-only copy. Throws when it is there but cannot be read. */
 export function getArchivedMessagesForUser(bot: string, userId: string): MessageEvent[] {
   const file = archiveFile(bot, userId);
-  let st: ReturnType<typeof statSync>;
   try {
-    st = statSync(file);
-  } catch {
-    return [];
+    const st = statSync(file);
+    const hit = archiveCache.get(file);
+    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.messages.slice();
+    const messages = parseLines(readFileSync(file, "utf-8"));
+    archiveCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, messages });
+    return messages.slice();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw unreadable(err);
   }
-  const hit = archiveCache.get(file);
-  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.messages.slice();
-  const messages: MessageEvent[] = [];
-  for (const line of readFileSync(file, "utf-8").split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      messages.push(JSON.parse(line) as MessageEvent);
-    } catch {
-      // a torn last line (crash mid-append) costs that line only
-    }
-  }
-  archiveCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, messages });
-  return messages.slice();
 }
 
 /**
  * The whole known thread: archive + live window, oldest first. For the media
  * catalog and "Show in chat" — NOT for prompts (those read the live window).
+ * While only the archive cannot be read, the live window is still shown.
  */
 export function getFullThreadForUser(bot: string, userId: string): MessageEvent[] {
   const live = loadUserThread(bot, userId).slice();
-  const archived = getArchivedMessagesForUser(bot, userId);
+  let archived: MessageEvent[] = [];
+  try {
+    archived = getArchivedMessagesForUser(bot, userId);
+  } catch {
+    // asked again next time
+  }
   if (!archived.length) return live;
   // A message is never in both, but be defensive about ids across a crash
   // between append and rewrite.
   const liveIds = new Set(live.map((m) => m.meta?.messageId).filter(Boolean));
-  return [...archived.filter((m) => !m.meta?.messageId || !liveIds.has(m.meta.messageId)), ...live];
+  const all = [...archived.filter((m) => !m.meta?.messageId || !liveIds.has(m.meta.messageId)), ...live];
+  // A message put back into the archive is on its last line, whatever its time.
+  return all.some((m, i) => i > 0 && m.timestamp < all[i - 1].timestamp) ? all.sort((a, b) => a.timestamp.localeCompare(b.timestamp)) : all;
 }
 
 /**
@@ -485,8 +586,8 @@ export function ensureMessageId(msg: MessageEvent): string {
  * record, or null if no matching record was found (caller may then append).
  */
 export function upsertMessageById(patch: MessageEvent): MessageEvent | null {
-  const userId = patch.userId || "unknown";
-  const messages = loadUserThread(patch.bot, userId);
+  const userId = patch.userId || NOBODY;
+  const messages = loadThreadToChange(patch.bot, userId);
   const messageId = patch.meta?.messageId;
   const turnId = patch.meta?.turnId;
   let idx = -1;
@@ -496,19 +597,101 @@ export function upsertMessageById(patch: MessageEvent): MessageEvent | null {
   if (idx < 0 && turnId) {
     idx = messages.findIndex((m) => m.meta?.turnId === turnId && m.direction === patch.direction);
   }
-  if (idx < 0) return null;
-  const existing = messages[idx];
-  const merged: MessageEvent = {
+  const merge = (existing: MessageEvent): MessageEvent => ({
     ...existing,
     ...patch,
     // Preserve original ordering timestamp so the upgraded message doesn't
     // jump position in the thread.
     timestamp: existing.timestamp,
     meta: { ...existing.meta, ...patch.meta },
-  };
-  messages[idx] = merged;
-  saveUserThread(patch.bot, userId, messages);
+  });
+  if (idx < 0) {
+    // It may have aged out of the live window: a call's own copy can come long after its card.
+    const old = messageId ? changeArchived(patch.bot, userId, messageId, merge) : null;
+    return old && merge(old);
+  }
+  const merged = merge(messages[idx]);
+  const next = [...messages];
+  next[idx] = merged;
+  saveUserThread(patch.bot, userId, next);
   return merged;
+}
+
+/**
+ * The stored message a sender tagged with this id (meta.clientMessageId), newest first, or null.
+ * This is what makes a send safe to repeat: the same id is the same message, stored once. So it throws when it
+ * cannot look: "not found" would store a repeat a second time.
+ */
+export function findMessageByClientId(bot: string, userId: string, clientMessageId: string): MessageEvent | null {
+  const newestWith = (messages: MessageEvent[]) => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].meta?.clientMessageId === clientMessageId) return messages[i];
+    }
+    return null;
+  };
+  // The live window, then what has aged out of it: a phone can come back with a message after a long time.
+  return newestWith(loadThreadToChange(bot, userId)) ?? newestWith(getArchivedMessagesForUser(bot, userId));
+}
+
+/**
+ * Take one message out of its owner's thread (live window or archive) and hand it back, or null. Like every
+ * other write here: disk first, then memory.
+ */
+export function removeMessage(bot: string, userId: string, messageId: string): MessageEvent | null {
+  const is = (m: MessageEvent) => m.meta?.messageId === messageId;
+  const live = loadThreadToChange(bot, userId);
+  const hit = live.find(is);
+  // It can be in both: archived, and the disk was full when it had to leave the live thread. It goes from both or it is not deleted.
+  const old = changeArchived(bot, userId, messageId, () => null);
+  if (hit) saveUserThread(bot, userId, live.filter((m) => !is(m)));
+  return hit ?? old;
+}
+
+/** One message in the archive put differently, or taken out (null). What it was, or null when it is not there. */
+function changeArchived(bot: string, userId: string, messageId: string, to: (was: MessageEvent) => MessageEvent | null): MessageEvent | null {
+  const is = (m: MessageEvent) => m.meta?.messageId === messageId;
+  const old = getArchivedMessagesForUser(bot, userId).find(is);
+  if (!old) return null;
+  const file = archiveFile(bot, userId);
+  const tmp = `${file}.tmp-${process.pid}`;
+  // Line by line, so a line this version cannot read is kept as it is.
+  const lines = readFileSync(file, "utf-8").split("\n").flatMap((l) => {
+    if (!l.includes(messageId)) return [l];
+    try {
+      const m = JSON.parse(l) as MessageEvent, now = is(m) ? to(m) : m;
+      return now === m ? [l] : now ? [JSON.stringify(now)] : [];
+    } catch {
+      return [l];
+    }
+  });
+  writeFileSync(tmp, lines.join("\n"), { mode: 0o600 });
+  renameSync(tmp, file);
+  return old;
+}
+
+/** Put a removed message back at its time. A message that is already there is left alone. Throws when it could not be put back. */
+export function restoreMessage(msg: MessageEvent): void {
+  const userId = msg.userId || NOBODY;
+  const live = loadThreadToChange(msg.bot, userId);
+  if (live.some((m) => m.meta?.messageId === msg.meta?.messageId)) return;
+  if (live.length >= LIVE_THREAD_CAP && msg.timestamp < live[0].timestamp) return archiveMessages(msg.bot, userId, [msg], false);
+  const at = live.findIndex((m) => m.timestamp > msg.timestamp);
+  saveUserThread(msg.bot, userId, at < 0 ? [...live, msg] : [...live.slice(0, at), msg, ...live.slice(at)]);
+}
+
+/** Voice notes from the app that were saved but whose words never arrived (a stop mid-transcription). */
+export function unfinishedVoiceNotes(bot: string, userId: string): MessageEvent[] {
+  return loadUserThread(bot, userId).filter((m) => m.direction === "in" && m.meta?.transcribing === true && !!m.media);
+}
+
+/** What is there of these conversations can be read: only then does a message that is missing mean that it was deleted. */
+export function threadsReadable(bots: string[], userId: string): boolean {
+  try {
+    for (const bot of bots) loadThreadOrThrow(bot, userId);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

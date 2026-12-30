@@ -4,7 +4,7 @@
    the owner hears Michael pause mid-sentence on calls. A pause can come from four
    different places — the text arriving late, the synthesis arriving late, the
    app's scheduler, or the app's volume — and the log could not tell them
-   apart (call-pauses diagnosis, 10/14). Every spoken piece now leaves one
+   apart. Every spoken piece now leaves one
    `[call-seam]` line when it finishes playing out of the server: WHY it was
    cut where it was, how long it was (characters, never the text), and when
    each stage happened, in ms since the turn opened. The app adds its own

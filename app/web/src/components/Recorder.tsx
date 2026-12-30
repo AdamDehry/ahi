@@ -1,13 +1,56 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { uploadVoiceNote } from "../lib/api";
-import { drainVoiceOutbox, enqueueVoiceNote } from "../lib/voice-outbox";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { drainVoiceOutbox, enqueueVoiceNote, mintVoiceNoteId, sendVoiceNote } from "../lib/voice-outbox";
+import { startLiveUpload, type LiveUpload } from "../lib/voice-live";
+import { getState } from "../store";
 import { IconMic, IconTrash, IconSend, IconPause, IconPlay } from "./icons";
+import { holdsReload, holdsReloadUntil, onUpdateWaits, updateWaits } from "../lib/releaseCheck";
 import { claimCaptureSession, releaseCaptureSession, settleAudioSession } from "../lib/audiosession";
 import { t as translate, useT } from "../i18n";
+import { BOT_LABELS } from "../lib/types";
 
 type Phase = "idle" | "recording" | "paused" | "sending";
 
 const MIN_NOTE_MS = 400; // ignore accidental blips
+
+/** The recorders with a note in them. It is in this page's memory only: no reload that nobody asked for comes under it. */
+const withNote = new Set<object>();
+/**
+ * Closed and not sent: the app went to the background, the box went from the screen, or it could not be sent and this
+ * device kept no copy. It waits here, in this page's memory, until whoever made it sends it or deletes it. Nobody else sees it.
+ */
+interface Held { id: string; bot: string; owner?: string; live: LiveUpload | null; parts: Blob[]; mime: string; ms: number }
+let held: Held[] = [];
+const heldTold = new Set<() => void>();
+const onHeld = (fn: () => void): (() => void) => (heldTold.add(fn), () => void heldTold.delete(fn));
+function setHeld(next: Held[]): void {
+  held = next;
+  heldTold.forEach((fn) => fn());
+}
+holdsReload((who) => withNote.size > 0 || held.some((n) => !who || n.owner === who));
+
+/** Send it. What could not go and is not on the device goes back to wait, and he is told. */
+async function deliver(n: Held): Promise<void> {
+  const sec = Math.max(1, Math.round(n.ms / 1000));
+  let kept = false;
+  try {
+    const blob = new Blob(n.parts, { type: n.mime }); // a phone with no memory left fails here too, and then it is kept as well
+    // The recording goes to disk BEFORE any network I/O. Everything after this line can fail (the network, the gateway,
+    // the tab, the phone's battery) and the note is still there to send.
+    kept = (await enqueueVoiceNote(n.bot, blob, sec, n.id, undefined, n.owner)).persisted;
+    // The composer is free at once: the outbox strip owns the note now, and the gateway shows it in the thread once it has it.
+    if (kept) return holdsReloadUntil(drainVoiceOutbox());
+    // This device keeps no copy (full, private mode): one try from memory. The outbox strip carries the warning.
+    n.live = null; // its head start is spent on this try; sent again it is the same note, so nothing arrives twice
+    const sent = await sendVoiceNote(n.bot, blob, sec, n.id, n.owner);
+    if (sent.ok) return;
+    setHeld([...held, n]);
+    alert(translate("media.voiceNoteKept", { error: sent.error }));
+  } catch (e) {
+    if (kept) return;
+    setHeld([...held, n]);
+    alert(translate("media.voiceNoteKept", { error: (e as Error)?.message || translate("media.errorWord") }));
+  }
+}
 
 /**
  * iOS/WebKit audio-session control (Step 8 mic fix) lives in
@@ -25,13 +68,24 @@ function pickMime(): string {
   return "";
 }
 
+/**
+ * Speech does not need music bitrates. The browser's default (about 128 kbps) made a 3-minute note
+ * 2.9 MB to upload; the gateway stores notes at 32 kbps anyway. Opus at 32 kbps is that same quality in
+ * a quarter of the bytes, and is kept as recorded (no second encode). AAC (iPhone) needs more for speech.
+ */
+function recorderOptions(): MediaRecorderOptions | undefined {
+  const mimeType = pickMime();
+  if (!mimeType) return undefined;
+  return { mimeType, audioBitsPerSecond: mimeType.includes("mp4") ? 64_000 : 32_000 };
+}
+
 function formatTimer(ms: number): string {
   const s = Math.floor(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
 /**
- * Composer voice recorder (3d4 — the owner's simplification): TAP the mic →
+ * Composer voice recorder: TAP the mic →
  * recording starts immediately in the locked state. No hold/swipe
  * gestures. The active bar has FIXED positions:
  *
@@ -47,6 +101,12 @@ function formatTimer(ms: number): string {
  * the media attached — the note arrives in the thread as a playable
  * voice message over the WS.
  *
+ * Head start: while recording, each slice also goes to the gateway
+ * (lib/voice-live.ts), which holds it until Send or Delete. Send then
+ * has only the last slice left to upload. One that is deleted, or too
+ * short to send, is wiped there too. One cut off by the app going to
+ * the background is closed and waits for Send or Delete.
+ *
  * The recorder does NOT own the upload any more. It records, hands the
  * blob to the queue, and is immediately ready to record again; the queue
  * is what retries, and what survives a reload. The only upload still
@@ -57,11 +117,19 @@ export default function Recorder({ bot, onPhase }: { bot: string; onPhase?: (rec
   const t = useT();
   const [phase, setPhase] = useState<Phase>("idle");
   const [elapsed, setElapsed] = useState(0);
+  const waits = useSyncExternalStore(onUpdateWaits, updateWaits);
 
   const phaseRef = useRef<Phase>("idle");
   const mediaRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  /** This recording's id, who made it, and its head start, from the first slice until it is sent or deleted. */
+  const noteRef = useRef<{ id: string; bot: string; owner?: string; live: LiveUpload | null } | null>(null);
+  const waiting = useSyncExternalStore(onHeld, () => held), me = getState().user?.userId, back = phase === "idle" ? waiting.find((n) => n.owner === me) : undefined;
+  useEffect(() => void (phaseRef.current === "idle" && onPhase?.(!!back)), [back, phase, onPhase]);
+  const holdRef = useRef<() => void>(() => {});
+  /** The start that is wanted: one that waits for the microphone when the box goes is not any more. */
+  const starting = useRef<object | null>(null);
   const startedAt = useRef(0);
   const pausedTotal = useRef(0);
   const pausedAt = useRef(0);
@@ -69,6 +137,8 @@ export default function Recorder({ bot, onPhase }: { bot: string; onPhase?: (rec
   const setPhaseBoth = useCallback(
     (p: Phase) => {
       phaseRef.current = p;
+      if (p === "idle") withNote.delete(phaseRef);
+      else withNote.add(phaseRef);
       setPhase(p);
       onPhase?.(p === "recording" || p === "paused");
     },
@@ -94,14 +164,18 @@ export default function Recorder({ bot, onPhase }: { bot: string; onPhase?: (rec
     mediaRef.current?.getTracks().forEach((track) => track.stop());
     mediaRef.current = null;
     releaseCaptureSession(SESSION_OWNER);
+    // Still here = this recording was never sent: the gateway wipes what it was holding of it.
+    noteRef.current?.live?.discard();
+    noteRef.current = null;
   }
 
   async function start(): Promise<void> {
-    if (phaseRef.current !== "idle") return;
+    if (phaseRef.current !== "idle" || starting.current) return;
+    const mine = (starting.current = {}), owner = getState().user?.userId;
     let stream: MediaStream;
     claimCaptureSession(SESSION_OWNER);
     try {
-      // Android lever (Michael's review of PR #11): with echoCancellation/
+      // Android: with echoCancellation/
       // noiseSuppression/autoGainControl on (the defaults), Android flips
       // the SYSTEM audio into VOICE_COMMUNICATION mode for the life of the
       // stream — that's the "everything sounds like speakerphone" effect.
@@ -116,17 +190,33 @@ export default function Recorder({ bot, onPhase }: { bot: string; onPhase?: (rec
         },
       });
     } catch {
-      releaseCaptureSession(SESSION_OWNER);
+      if (!withNote.size) releaseCaptureSession(SESSION_OWNER);
+      if (starting.current !== mine) return;
+      starting.current = null;
       alert(translate("media.micRequired"));
       return;
     }
+    if (starting.current !== mine) {
+      // Allowed after the box went: nobody is there to stop it, so it never begins.
+      stream.getTracks().forEach((t) => t.stop());
+      if (!withNote.size) releaseCaptureSession(SESSION_OWNER);
+      return;
+    }
+    starting.current = null;
     mediaRef.current = stream;
+    // The microphone going away by itself (unplugged, taken by a phone call) keeps what was said.
+    stream.getTracks()[0].onended = () => holdRef.current();
     chunksRef.current = [];
     let recorder: MediaRecorder;
     try {
-      recorder = new MediaRecorder(stream, pickMime() ? { mimeType: pickMime() } : undefined);
+      recorder = new MediaRecorder(stream, recorderOptions());
+      const id = mintVoiceNoteId();
+      const note = (noteRef.current = { id, bot, owner, live: startLiveUpload(id, bot, recorder.mimeType || "audio/webm") });
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
+        if (e.data.size <= 0) return;
+        chunksRef.current.push(e.data);
+        // Paused time is not recorded time; while paused no slice arrives, so the last figure stands.
+        note.live?.push(e.data, Date.now() - startedAt.current - pausedTotal.current);
       };
       recorder.start(250); // chunked so nothing is lost on stop
     } catch (err) {
@@ -152,64 +242,52 @@ export default function Recorder({ bot, onPhase }: { bot: string; onPhase?: (rec
     setPhaseBoth("idle");
   }, [setPhaseBoth]);
 
-  const finish = useCallback(() => {
-    if (phaseRef.current !== "recording" && phaseRef.current !== "paused") return;
-    const recorder = recorderRef.current;
-    if (!recorder) return;
-    const durationMs = Date.now() - startedAt.current - pausedTotal.current;
-    if (durationMs < MIN_NOTE_MS) {
-      cancel();
-      return;
-    }
-    const mime = recorder.mimeType || "audio/webm";
+  /** Close it and give the microphone back; `then` gets all that was said. Once, however the recorder came to its end. */
+  const close = useCallback((then: (n: Held) => Promise<void> | void) => {
+    const recorder = recorderRef.current, note = noteRef.current;
+    if (!recorder || !note || (phaseRef.current !== "recording" && phaseRef.current !== "paused")) return;
+    const ms = (phaseRef.current === "paused" ? pausedAt.current : Date.now()) - startedAt.current - pausedTotal.current, parts = chunksRef.current, mime = recorder.mimeType || "audio/webm";
+    if (ms < MIN_NOTE_MS) return cancel();
+    // From here nothing may wipe its head start.
+    noteRef.current = null;
     setPhaseBoth("sending");
-    recorder.onstop = async () => {
-      const blob = new Blob(chunksRef.current, { type: mime });
-      chunksRef.current = [];
-      // Release the mic BEFORE the upload starts — the phone must leave
-      // communication-audio mode the instant the recording ends, not when
-      // the network round-trip finishes.
+    let ended = false;
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      // The mic goes BEFORE the upload starts: the phone must leave communication-audio mode the instant the
+      // recording ends, not when the network round trip finishes.
       mediaRef.current?.getTracks().forEach((track) => track.stop());
       mediaRef.current = null;
       recorderRef.current = null;
       releaseCaptureSession(SESSION_OWNER);
-      const durationSec = Math.round(durationMs / 1000);
-
-      // THE FIX. The recording goes to disk BEFORE any network
-      // I/O. Everything after this line can fail — the network, the gateway,
-      // the tab, the phone's battery — and the note is still there to send.
-      // The owner lost a six-minute note twice because this write did not exist.
-      const queued = await enqueueVoiceNote(bot, blob, durationSec);
-
-      if (queued.persisted) {
-        // The composer is free immediately: the outbox strip owns this note
-        // now and shows it sending, queued or failed. The gateway BROADCASTS
-        // the voice message (media attached) when it stores it, so the note
-        // still arrives in the thread over the WS.
-        setPhaseBoth("idle");
-        void drainVoiceOutbox();
-        return;
-      }
-
-      // FAIL OPEN (brief item 5). Storage refused the note — quota, private
-      // mode, an evicted database. A storage fault must not cost a recording,
-      // so this is exactly the old behaviour: one POST from memory, and the
-      // alert if it fails. The outbox strip carries the warning that this
-      // device has no safety net.
-      const result = await uploadVoiceNote(bot, blob, durationSec, queued.id);
-      if (!result.ok) alert(translate("media.voiceNoteFailed", { error: result.error }));
-      setPhaseBoth("idle");
+      chunksRef.current = [];
+      void Promise.resolve(then({ ...note, parts, mime, ms })).finally(() => setPhaseBoth("idle"));
     };
+    recorder.onstop = end;
+    // One that stopped by itself (the microphone was unplugged) says so no second time: what it had is here.
+    if (recorder.state === "inactive") return end();
+    setTimeout(end, 1500); // a phone that puts the page away may never say that it stopped
     try {
       recorder.stop();
     } catch {
-      // recorder.stop() threw → onstop will never fire; without a full
-      // teardown here the stream (and the phone's communication-audio
-      // mode) leaks until the component unmounts.
-      teardownAudio();
-      setPhaseBoth("idle");
+      end();
     }
-  }, [bot, cancel, setPhaseBoth]);
+  }, [cancel, setPhaseBoth]);
+  const finish = useCallback(() => close(deliver), [close]);
+  /** Keep what was said, for Send or Delete later. */
+  const hold = useCallback(() => close((n) => setHeld([...held, n])), [close]);
+  holdRef.current = hold;
+  const sendHeld = (n: Held) => {
+    if (!held.includes(n)) return;
+    setHeld(held.filter((x) => x !== n));
+    setPhaseBoth("sending");
+    void deliver(n).finally(() => setPhaseBoth("idle"));
+  };
+  const dropHeld = (n: Held) => {
+    n.live?.discard();
+    setHeld(held.filter((x) => x !== n));
+  };
 
   function togglePause(): void {
     if (phaseRef.current === "recording") {
@@ -227,7 +305,12 @@ export default function Recorder({ bot, onPhase }: { bot: string; onPhase?: (rec
     }
   }
 
-  useEffect(() => () => teardownAudio(), []);
+  useEffect(() => () => {
+    // One that is going out still ends by itself; one that was not sent waits for him, wherever he is in the app.
+    starting.current = null;
+    hold();
+    if (phaseRef.current === "idle") teardownAudio();
+  }, [hold]);
 
   // Baseline: declare "playback" on mount. A previous visit's capture can
   // leave WebKit's session sticky in communication mode across reloads —
@@ -237,18 +320,31 @@ export default function Recorder({ bot, onPhase }: { bot: string; onPhase?: (rec
     settleAudioSession();
   }, []);
 
-  // Backgrounding the app mid-recording: iOS suspends the capture anyway,
-  // and a "paused"/live stream held while hidden keeps the phone in
-  // communication mode. Cancel and release instead of holding the mic.
+  // The app goes to the background mid-recording: iOS suspends the capture anyway, and a stream held while hidden keeps
+  // the phone in communication mode. So it is closed there, and what he said is kept.
   useEffect(() => {
-    const onHide = () => {
-      if (document.hidden && (phaseRef.current === "recording" || phaseRef.current === "paused")) {
-        cancel();
-      }
-    };
+    const onHide = () => document.hidden && hold();
     document.addEventListener("visibilitychange", onHide);
     return () => document.removeEventListener("visibilitychange", onHide);
-  }, [cancel]);
+  }, [hold]);
+
+  if (back) {
+    return (
+      <div className="recorder-strip" role="group" aria-label={t("media.heldFor", { name: BOT_LABELS[back.bot] ?? back.bot })}>
+        <button type="button" className="composer-icon rec-cancel" onClick={() => dropHeld(back)} aria-label={t("media.deleteRecording")} title={t("common.delete")}>
+          <IconTrash />
+        </button>
+        <span className="rec-dot paused" />
+        <span className="rec-label">{t("media.heldFor", { name: BOT_LABELS[back.bot] ?? back.bot })}</span>
+        <span className="mono-label rec-timer">{formatTimer(back.ms)}</span>
+        <div className="rec-right">
+          <button type="button" className="send-circle" onClick={() => sendHeld(back)} aria-label={t("media.sendVoiceNote")}>
+            <IconSend />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (phase === "idle") {
     return (
@@ -281,7 +377,7 @@ export default function Recorder({ bot, onPhase }: { bot: string; onPhase?: (rec
         <IconTrash />
       </button>
       <span className={`rec-dot${phase === "paused" ? " paused" : ""}`} />
-      <span className="rec-label">{phase === "paused" ? t("media.paused") : t("media.recording")}</span>
+      <span className="rec-label">{waits ? t("media.updateWaits") : phase === "paused" ? t("media.paused") : t("media.recording")}</span>
       <span className="mono-label rec-timer">{formatTimer(elapsed)}</span>
       <div className="rec-right">
         <button

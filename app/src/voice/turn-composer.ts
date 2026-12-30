@@ -69,6 +69,11 @@ export interface TurnMeta {
   fragments?: number;
   /** Provider says this is a model-level completed turn, not a local timer guess. */
   nativeTurnEnd?: boolean;
+  /**
+   * These may not be all of his words: at commit he was still talking, words of his were still being
+   * written down, or some never came. Nothing that needs all of them (a yes) may rest on it.
+   */
+  unsure?: boolean;
   [key: string]: unknown;
 }
 
@@ -181,6 +186,10 @@ export class TurnComposer {
   /** Utterances closed whose transcript has not arrived yet, and when the last one closed. */
   private inFlight = 0;
   private lastEndAt = 0;
+  /** The same count, but never given up on: `inFlight` ends when the wait does, the words may still come. */
+  private open = 0;
+  /** Words of his were lost since the last commit. */
+  private lost = false;
 
   /** A committed, whole utterance. */
   onTurn: (text: string, meta: TurnMeta) => void = () => {};
@@ -228,10 +237,11 @@ export class TurnComposer {
    * commit from `fragment()` alone therefore fired turns mid-speech whenever a
    * pause was longer than the silence window — the exact case the composer
    * exists to catch. Speech state gates the commit; transcripts only fill the
-   * buffer.
+   * buffer. Each call is answered by one `fragment()` or one `nothing()`.
    */
   speechEnd(nowMs: number = Date.now()): void {
     this.speaking = false;
+    this.open++;
     // Its transcript is on the way: what is buffered waits for it (bounded), so one thought commits once.
     if (this.awaitMs > 0) {
       this.inFlight++;
@@ -243,13 +253,38 @@ export class TurnComposer {
   /** One closed STT utterance. */
   fragment(text: string, meta: TurnMeta = {}, nowMs: number = Date.now()): void {
     const t = String(text ?? "").trim();
-    if (this.inFlight > 0) this.inFlight--;
+    this.arrived();
     if (!t) return;
     if (!this.fragments.length) this.firstAt = nowMs;
     this.fragments.push(t);
     this.meta = mergeMeta(this.meta, meta);
     this.onPending(this.pendingText);
     this.schedule(nowMs);
+  }
+
+  /** A closed utterance that brings no words: there were none in it, or (`failed`) they could not be written down. */
+  nothing(failed: boolean, nowMs: number = Date.now()): void {
+    this.arrived();
+    if (failed) this.missed();
+    if (this.fragments.length) this.schedule(nowMs);
+  }
+
+  /** Something he said is gone for good. */
+  missed(): void {
+    this.lost = true;
+  }
+
+  /**
+   * The recognizer went away. A sentence he was in the middle of (`partial`: the words of it so far) went down with it,
+   * and behind one that still waits here may come more, which is only heard once it is back ("Yes." … "but not to him").
+   */
+  brokeOff(partial = ""): void {
+    if (this.talking || partial || this.fragments.length || this.inFlight > 0) this.missed();
+  }
+
+  private arrived(): void {
+    if (this.inFlight > 0) this.inFlight--;
+    if (this.open > 0) this.open--;
   }
 
   /** (Re)arm the hold for whatever is buffered right now. */
@@ -290,7 +325,8 @@ export class TurnComposer {
   commit(): void {
     this.clearTimer();
     const text = this.pendingText;
-    const meta: TurnMeta = { ...(this.meta ?? {}), fragments: this.fragments.length };
+    const meta: TurnMeta = { ...(this.meta ?? {}), fragments: this.fragments.length, ...(this.speaking || this.open > 0 || this.lost ? { unsure: true } : {}) };
+    if (text) this.lost = false;
     this.fragments = [];
     this.meta = null;
     this.firstAt = 0;
@@ -305,6 +341,7 @@ export class TurnComposer {
     this.firstAt = 0;
     this.speaking = false;
     this.inFlight = 0;
+    // `open` stays: what was said before this is still being written down, and will come.
   }
 
   private clearTimer(): void {

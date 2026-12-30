@@ -11,7 +11,7 @@ import { locale, useT } from "../../i18n";
 // like search-card.css: Node-run UI tests import this file and cannot load CSS.
 
 /* ============================================================
-   StudioCard — "this came up, your call" (11/03).
+   StudioCard — "this came up, your call".
 
    One card per studio job, in three states, updated in place:
      working   skeleton tiles, the engine, a running clock, Stop

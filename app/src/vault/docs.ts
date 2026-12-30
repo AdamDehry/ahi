@@ -98,6 +98,6 @@ export function applyCreditReportText(ledger: Ledger, text: string, bureau: stri
   const report = parseCreditReport(text, bureau);
   const applied = applyBureau(ledger, report, now);
   const lines = reportFindings(report);
-  const summary = `${lines[0] ?? `${bureau}: parsed`} ${report.tradelines.length} tradelines; ${applied.updated.length} updated, ${applied.created.length} new, ${applied.closed.length} closed.`;
+  const summary = `${lines[0] ?? `${bureau}: parsed`} ${report.tradelines.length} tradelines; ${applied.updated.length} updated, ${applied.created.length} new, ${applied.closed.length} closed${applied.unknown.length ? `, ${applied.unknown.length} without a balance on the report, not added` : ""}.`;
   return { parser: "credit-report", summary: redact(summary), report, applied };
 }

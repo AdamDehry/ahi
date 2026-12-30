@@ -7,11 +7,10 @@
  * so in Avi's hint and are refused until the key is in the gateway env.
  *
  * Env (all optional):
- *   STUDIO_ROOT        job folders (default ~/ai/studio — on this box, not
- *                      the Syncthing mirror, so generated video never fills
- *                      the Mac)
- *   STUDIO_GUIDES_DIR  the one-guide-per-use-case folder (default Avi's
- *                      canonical skills: ~/AHI/business/ahi/skills/avi-studio/guides)
+ *   STUDIO_ROOT        job folders (default <AI root>/studio)
+ *   STUDIO_GUIDES_DIR  the one-guide-per-use-case folder (default the guides of
+ *                      the avi-studio skill, skills/video/avi-studio/guides)
+ *   STUDIO_CREATIVE_DIR one more folder pictures may come from (default none)
  *   STUDIO_WORKER=0    turn the background-Avi engine off
  *   STUDIO_FIXTURE_DIR preview/tests ONLY: a "fixture" engine that copies
  *                      pictures from that folder. Logged loudly.
@@ -24,7 +23,8 @@ import { broadcast, broadcastUpdate } from "../websocket.js";
 import { lookupByUserId } from "../users.js";
 import { getMessagesForUser } from "../message-store.js";
 import { mediaRef, registerMedia } from "../media-store.js";
-import { ensureDir, multiUserPaths, safeSegment } from "../multi-user-paths.js";
+import { jobsOf } from "./jobs.js";
+import { ensureDir, multiUserPaths } from "../multi-user-paths.js";
 import { mediaStorer } from "./cards.js";
 import { FAL_MODELS, falEngine, fixtureEngine, workerEngine, type RunWorker, type StudioEngine } from "./engines.js";
 import { registerStudioRoutes } from "./routes.js";
@@ -39,8 +39,11 @@ export function studioRoot(env: NodeJS.ProcessEnv = process.env): string {
   return resolve(env.STUDIO_ROOT || join(env.AHI_AI_ROOT || join(env.AHI_HOME || homedir(), "ai"), "studio"));
 }
 
+/** Where the video skills are kept. */
+const studioSkills = (env: NodeJS.ProcessEnv = process.env): string => join(env.AHI_AI_ROOT || join(env.AHI_HOME || homedir(), "ai"), "skills", "video");
+
 export function studioGuidesDir(env: NodeJS.ProcessEnv = process.env): string {
-  return resolve(env.STUDIO_GUIDES_DIR || join(env.AHI_HOME || homedir(), "AHI", "business", "ahi", "skills", "avi-studio", "guides"));
+  return resolve(env.STUDIO_GUIDES_DIR || join(studioSkills(env), "avi-studio", "guides"));
 }
 
 /** Engines for this gateway. */
@@ -75,8 +78,10 @@ export interface StudioRoots {
   /** STUDIO_ROOT — job folders, per user under it. */
   studioRoot: string;
   guidesDir: string;
-  /** AHI_HOME — where ~/AHI lives. */
-  home: string;
+  /** The video skills: those of Avi's are his to use. */
+  skills: string;
+  /** STUDIO_CREATIVE_DIR, where one is set. */
+  creative: string | null;
   /** This user's own chat uploads (media + files). */
   userUploads(userId: string): string[];
 }
@@ -88,18 +93,17 @@ export interface StudioRoots {
  * user's upload. No admin exception.
  *   - this user's studio folder;
  *   - the guides folder;
- *   - Avi's creative roots: ~/AHI/personal/creative and ~/AHI/business/ahi/skills/avi*;
+ *   - Avi's own skills, and the creative folder where one is set up (STUDIO_CREATIVE_DIR);
  *   - this user's own chat uploads.
  */
 export function studioAllowedRoots(userId: string, r: StudioRoots): string[] {
-  const skills = join(r.home, "AHI", "business", "ahi", "skills");
   let avi: string[] = [];
   try {
-    avi = readdirSync(skills, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name.startsWith("avi")).map((d) => join(skills, d.name));
+    avi = readdirSync(r.skills, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name.startsWith("avi")).map((d) => join(r.skills, d.name));
   } catch {
     /* no skills folder on this machine */
   }
-  return [join(r.studioRoot, safeSegment(userId, "unknown")), r.guidesDir, join(r.home, "AHI", "personal", "creative"), ...avi, ...r.userUploads(userId)];
+  return [jobsOf(r.studioRoot, userId), r.guidesDir, ...(r.creative ? [r.creative] : []), ...avi, ...r.userUploads(userId)];
 }
 
 /** Inside one of those folders once every link is followed (a link that points out is refused). */
@@ -135,7 +139,8 @@ export function installStudio(
     const roots: StudioRoots = {
       studioRoot: root,
       guidesDir: studioGuidesDir(),
-      home: process.env.AHI_HOME || homedir(),
+      skills: studioSkills(),
+      creative: process.env.STUDIO_CREATIVE_DIR ? resolve(process.env.STUDIO_CREATIVE_DIR) : null,
       userUploads: (userId) => {
         const p = multiUserPaths(userId);
         return [p.mediaRoot, p.filesRoot];

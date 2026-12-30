@@ -12,6 +12,8 @@
 export interface ProviderAccount {
   /** Provider-side opaque id — stable across refreshes. */
   provider_account_id: string;
+  /** The same for one account in every link to it, where the bank gives one (some do). */
+  persistent_id?: string | null;
   name: string;
   /** Last four digits the PROVIDER gives (it never gives more); null when it gives none. */
   last4: string | null;
@@ -42,8 +44,6 @@ export interface LinkResult {
   /** The long-lived read-only credential. Encrypted at rest the moment it is returned; never logged, never shown. */
   access_token: string;
   provider_item_id: string | null;
-  institution: string;
-  accounts: ProviderAccount[];
 }
 
 export interface VaultProvider {
@@ -53,11 +53,11 @@ export interface VaultProvider {
   scopes(): string[];
   /** True when the real key is present; false = the adapter will refuse everything but `scopes()`. */
   configured(): boolean;
-  beginLink(input: { user_id: string; owner: string; redirect_uri?: string }): Promise<LinkStart>;
-  /** `payload` is what the client hands back (Plaid public_token; a pasted setup token). */
+  beginLink(input: { user_id: string; owner: string; redirect_uri?: string; /** Signing in again at a bank already connected. */ access_token?: string }): Promise<LinkStart>;
+  /** `payload` is what the client hands back (Plaid public_token; a pasted setup token). The key alone: it is kept before anything else is asked with it. */
   completeLink(input: { user_id: string; payload: string }): Promise<LinkResult>;
   refresh(access_token: string): Promise<{ accounts: ProviderAccount[]; institution: string | null }>;
-  /** Revoke on the provider side (best effort); the local token is deleted regardless. */
+  /** Ends it on the provider's side. While that has not worked, the token is kept to try again. */
   revoke(access_token: string): Promise<void>;
 }
 

@@ -21,9 +21,10 @@
  * No plaintext file exists under <root>. A directory listing reveals ids and
  * sizes, nothing else.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteJson, multiUserPaths, safeSegment } from "../multi-user-paths.js";
+import { isHere } from "../person-names.js";
 import { VaultCipher, type Envelope } from "./crypto.js";
 import { CURRENT_SCHEMA, emptyLedger, type Ledger } from "./types.js";
 import { redact } from "./mask.js";
@@ -81,14 +82,15 @@ export class VaultStore {
   }
 
   get exists(): boolean {
-    return existsSync(this.ledgerPath());
+    return !!this.at(this.ledgerPath());
   }
 
   read(): Ledger {
     const p = this.ledgerPath();
-    if (!existsSync(p)) return emptyLedger(this.userId);
+    if (!this.at(p)) return emptyLedger(this.userId);
     const env = JSON.parse(readFileSync(p, "utf8")) as Envelope;
     const raw = this.cipher.decryptJson<Ledger>("ledger", env);
+    if (raw.user_id && raw.user_id !== this.userId && isHere(raw.user_id)) throw new Error("This money book was started by somebody else here. It was not opened.");
     const { ledger, from, to } = migrate(raw);
     if (from !== to) this.write(ledger);
     return ledger;
@@ -99,12 +101,12 @@ export class VaultStore {
     atomicWriteJson(this.ledgerPath(), this.cipher.encryptJson("ledger", ledger));
   }
 
-  /** Read-modify-write, serialized, so two requests never lose each other's change. */
+  /** Read-modify-write, serialized, so two requests never lose each other's change. What was refused (`ok: false`) leaves nothing behind. */
   mutate<T>(fn: (ledger: Ledger) => T): Promise<T> {
     const run = () => {
       const ledger = this.read();
       const out = fn(ledger);
-      this.write(ledger);
+      if ((out as { ok?: unknown } | null | undefined)?.ok !== false) this.write(ledger);
       return out;
     };
     const next = this.chain.then(run, run);
@@ -114,6 +116,10 @@ export class VaultStore {
 
   // ── tokens ─────────────────────────────────────────────────────────
 
+  /** Is it there? "Cannot be looked at" is not "no": that throws. */
+  private at(p: string): string | null {
+    return statSync(p, { throwIfNoEntry: false }) ? p : null;
+  }
   private tokenPath(connId: string): string {
     return join(this.root, "tokens", `${safeSegment(connId, "x")}.enc.json`);
   }
@@ -124,20 +130,25 @@ export class VaultStore {
   }
 
   getToken(connId: string): string | null {
-    const p = this.tokenPath(connId);
-    if (!existsSync(p)) return null;
+    const p = this.at(this.tokenPath(connId));
+    if (!p) return null;
     return this.cipher.decrypt("token", JSON.parse(readFileSync(p, "utf8")) as Envelope).toString("utf8");
   }
 
   deleteToken(connId: string): boolean {
-    const p = this.tokenPath(connId);
-    if (!existsSync(p)) return false;
+    const p = this.at(this.tokenPath(connId));
+    if (!p) return false;
     unlinkSync(p);
     return true;
   }
 
+  /** Yes also when it cannot be looked at: only a key that is really gone is gone. */
   hasToken(connId: string): boolean {
-    return existsSync(this.tokenPath(connId));
+    try {
+      return !!this.at(this.tokenPath(connId));
+    } catch {
+      return true;
+    }
   }
 
   // ── per-account secret (a full number the owner chose to keep) ──────────
@@ -152,14 +163,14 @@ export class VaultStore {
   }
 
   getSecret(accountId: string): string | null {
-    const p = this.secretPath(accountId);
-    if (!existsSync(p)) return null;
+    const p = this.at(this.secretPath(accountId));
+    if (!p) return null;
     return this.cipher.decrypt("secret", JSON.parse(readFileSync(p, "utf8")) as Envelope).toString("utf8");
   }
 
   deleteSecret(accountId: string): boolean {
-    const p = this.secretPath(accountId);
-    if (!existsSync(p)) return false;
+    const p = this.at(this.secretPath(accountId));
+    if (!p) return false;
     unlinkSync(p);
     return true;
   }

@@ -6,7 +6,7 @@ import type { CallTtsStream, VoiceTtsStreamHandlers, WordTimestamps } from "./vo
 /* ============================================================
    voice-tts-eleven.ts — VOICE MODE streaming TTS in the voice-note voice.
 
-   One Michael (the owner, 2026-10-13): a call speaks in the same voice as his
+   One Michael: a call speaks in the same voice as his
    voice notes. Notes are ElevenLabs (Daniel) over REST → OGG in voice-out.ts
    and stay exactly that. This is the call's plumbing for the same voice:
    ElevenLabs' `stream-input` WebSocket, text in as it generates, raw PCM out
@@ -21,8 +21,8 @@ import type { CallTtsStream, VoiceTtsStreamHandlers, WordTimestamps } from "./vo
 
    ── Model ────────────────────────────────────────────────────────────────
    Notes use eleven_v3, which the streaming socket refuses (HTTP 400 at the
-   handshake, measured 10/13). Calls use eleven_v4_turbo on the SAME voice id
-   (the owner picked Daniel; Michael measured ~200 ms to first audio on the HTTP
+   handshake). Calls use eleven_v4_turbo on the SAME voice id
+   (~200 ms to first audio on the HTTP
    stream, half the credits of full v4, same v4 family as the notes). If the
    socket refuses a model — at the handshake or with an error before any
    audio — the stream drops to `fallbackModel` (eleven_flash_v2_5) for the

@@ -898,9 +898,7 @@ export class PhoneStream {
       // recent text — the same rule over the only words there are.
       const at = this.speechStartedAt || this.now();
       const ahead = (this.now() - at) / 1000 + ECHO_AHEAD_S;
-      const near =
-        this.mouth.playedNear(at, ECHO_BACK_S, ahead) +
-        (this.mouth.untimedSpeechNear(at, ECHO_BACK_S, ahead) ? ` ${this.recentSpoken.slice(-200)}` : "");
+      const near = this.mouth.echoText(at, ECHO_BACK_S, ahead, () => this.recentSpoken.slice(-200));
       const share = echoShare(partial, near);
       const one = share >= ECHO_SHARE;
       if (one || old) this.log(formatEchoVerdict(this.voiceStreamId, "phone-barge", one, old, share, echoWords(partial).length));

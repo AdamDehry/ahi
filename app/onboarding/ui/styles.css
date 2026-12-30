@@ -1,11 +1,10 @@
-/* AHI Setup, restyled to the FINAL concept's setup and sign-in screens (prototype/concept/onboarding.css).
-   Concept rule → this app's class: .setup-kicker → .eyebrow, .setup-intro → .intro, .setup-card → .card,
-   .setup-status → .tag, .setup-provider-row → .provider, .setup-callout → .hint, .setup-instructions → .numbered,
-   .setup-review-list → .review, .setup-footnote → .privacy-note, .setup-button(.primary/.link) → button.secondary/.primary/.text. */
-@font-face{font-family:AHI;src:local('Inter'),local('SF Pro Text'),local('Helvetica Neue'),local('Segoe UI')}
-:root{--bg:#101b1a;--surface:#162321;--raised:#1c2c29;--ink:#f2f0e8;--muted:#a9b5ad;--line:#34443f;--accent:#d4b780;--on-accent:#17231b}
+/* AHI Setup in the Original look: petrol on cream. Dark is the app's Night. The colours are named by their job, the
+   same ones as the app's sign-in page (app/web/index.html), so Setup, the sign-in page and the app are one. */
+@font-face{font-family:"Instrument Sans";font-style:normal;font-weight:400 700;font-display:swap;src:url(fonts/InstrumentSans-normal-latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+:root{--bg:#fffbf1;--surface:#fffdf9;--raised:#fffdf9;--ink:#0e4949;--muted:#495960;--line:#cdc6ba;--accent:#0e4949;--on-accent:#fffbf1;--tint:#edf3ea;--dot:#b37922;--ok:#2d6347;--ok-line:#9dbfae;--bad:#963922;--claude:#96492c;--gemini:#3b5a93;color-scheme:light}
+:root[data-look=dark]{--bg:#1a1a1d;--surface:#25252a;--raised:#2f2f35;--ink:#ececee;--muted:#b6b6bd;--line:#3f3f46;--accent:#ececee;--on-accent:#1a1a1d;--tint:#2f2f35;--dot:#ddb160;--ok:#b7d4c3;--ok-line:#3a6754;--bad:#e58b74;--claude:#e2b49a;--gemini:#b3c6e8;color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;min-height:100dvh;background:#0c1716;color:var(--ink);font-family:AHI,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:14px;line-height:1.6;color-scheme:dark;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+body{margin:0;min-height:100dvh;background:var(--bg);color:var(--ink);font-family:"Instrument Sans",system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;-webkit-font-smoothing:antialiased;font-size:14px;line-height:1.6;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 button,input,select{font:inherit}
 button{cursor:pointer;touch-action:manipulation}
 button:disabled{opacity:.45;cursor:wait}
@@ -15,12 +14,11 @@ h1,h2,h3,p{margin:0}
 [hidden]{display:none!important}
 
 /* Frame */
-.setup-frame{min-height:100dvh;display:flex;flex-direction:column;padding:25px 34px 18px;background:radial-gradient(ellipse at 14% 0%,#25423b66,transparent 53%)}
+.setup-frame{min-height:100dvh;display:flex;flex-direction:column;padding:25px 34px 18px}
 .setup-masthead{display:flex;justify-content:space-between;align-items:center;gap:20px;max-width:1230px;width:100%;margin:0 auto}
-.wordmark{direction:ltr;unicode-bidi:isolate;font-size:29px;font-weight:650;letter-spacing:-1.5px;color:var(--ink);text-decoration:none;line-height:1.2}
-.wordmark span{color:var(--accent)}
+.mark{display:block;width:62px;aspect-ratio:69/37.5;fill:var(--ink)}
 .top-note{color:var(--muted);font-size:12px}
-.saved-dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:#b7d4c3;margin-inline-end:4px;vertical-align:middle}
+.saved-dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--ok);margin-inline-end:4px;vertical-align:middle}
 .setup-main{width:min(1080px,100%);margin:42px auto;flex:1;display:grid;grid-template-columns:220px minmax(0,1fr);gap:54px}
 .setup-steps{padding-top:4px}
 nav{display:grid;gap:9px}
@@ -28,14 +26,14 @@ nav{display:grid;gap:9px}
 .step-num{border:1px solid var(--line);border-radius:50%;width:27px;height:27px;display:grid;place-items:center;font-size:10px;flex:none}
 .step[aria-current=step]{color:var(--ink)}
 .step[aria-current=step] .step-num{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
-.step.done .step-num{color:var(--accent);border-color:#6b634b;background:transparent}
+.step.done .step-num{color:var(--accent);border-color:var(--accent);background:transparent}
 .side-note{font-size:11px;color:var(--muted);line-height:1.8;border-top:1px solid var(--line);padding-top:22px;margin-top:30px}
 .setup-content{min-width:0;max-width:760px}
 footer{font-size:10px;color:var(--muted);display:flex;justify-content:space-between;gap:15px;width:100%;max-width:1230px;margin:0 auto}
 
 /* Page type */
 .eyebrow{font-size:10px;letter-spacing:1.7px;color:var(--accent);margin-bottom:12px}
-h1{font-size:clamp(29px,4vw,43px);font-weight:480;letter-spacing:-1.4px;line-height:1.2}
+h1{font-size:clamp(28px,4vw,40px);font-weight:560;letter-spacing:-.045em;line-height:1.14}
 h1 em{font-style:normal}
 h2{font-size:15px;font-weight:500;letter-spacing:-.3px}
 .intro{color:var(--muted);font-size:13px;max-width:580px;line-height:1.85;margin:15px 0 26px}
@@ -48,19 +46,18 @@ code{font-size:11px}
 .card.quiet{background:transparent}
 .card-title{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:17px}
 .card-title small{display:block;margin-top:3px}
-.tag{font-size:10px;color:var(--accent);padding:4px 8px;border:1px solid #685e46;border-radius:999px;white-space:nowrap}
-.tag.verified{color:#b7d4c3;border-color:#3a6754}
-.hint{display:flex;gap:13px;padding:16px 18px;border-radius:12px;background:#283b333d;border:1px solid var(--line);margin:20px 0;font-size:12px;color:var(--muted);line-height:1.8}
+.tag{font-size:10px;color:var(--accent);padding:4px 8px;border:1px solid var(--line);background:var(--tint);border-radius:999px;white-space:nowrap}
+.tag.verified{color:var(--ok);border-color:var(--ok-line)}
+.hint{display:flex;gap:13px;padding:16px 18px;border-radius:12px;background:var(--tint);margin:20px 0;font-size:12px;color:var(--muted);line-height:1.8}
 .hint .hint-icon{color:var(--accent)}
-#preview-banner{border:1px dashed #6b634b;border-radius:12px;padding:12px 16px;margin:0 0 26px;font-size:11px;color:var(--accent);line-height:1.7}
+#preview-banner{border:1px dashed var(--muted);border-radius:12px;padding:12px 16px;margin:0 0 26px;font-size:11px;color:var(--accent);line-height:1.7}
 #feedback{font-size:12px;line-height:1.7;color:var(--accent);margin:12px 0;min-height:18px}
-.error-box{color:#edb6aa;font-size:12px;border:1px solid #87513c;background:#472b2022;border-radius:10px;padding:12px 15px}
 
 /* Forms */
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:15px}
 label{display:grid;gap:8px;font-size:12px;color:var(--ink)}
-input[type=text],input[type=password],input[type=number],select{display:block;min-height:44px;width:100%;min-width:0;padding:11px 13px;border:1px solid var(--line);border-radius:10px;background:#101b1a;color:var(--ink);font-size:14px}
-input::placeholder{color:#7f8c86}
+input[type=text],input[type=password],input[type=number],select{display:block;min-height:44px;width:100%;min-width:0;padding:11px 13px;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--ink);font-size:14px}
+input::placeholder{color:var(--muted);opacity:1}
 .check{display:flex;align-items:flex-start;gap:10px;font-size:12px;color:var(--muted)}
 .provider input[type=checkbox],.provider input[type=radio],.check input{accent-color:var(--accent);width:17px;height:17px;flex:none}
 .check input{margin-top:4px}
@@ -69,26 +66,26 @@ input::placeholder{color:#7f8c86}
 .actions{display:flex;justify-content:space-between;align-items:center;gap:15px;padding-top:24px;margin-top:22px;border-top:1px solid var(--line)}
 .actions>small{font-size:11px}
 .actions>div,.button-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-button.primary,button.secondary,button.text{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:42px;padding:10px 17px;border:1px solid var(--line);border-radius:10px;background:var(--raised);color:var(--ink);font-size:12px;line-height:1.5}
-button.primary{background:linear-gradient(145deg,#e2c994,var(--accent));border-color:var(--accent);color:var(--on-accent)}
+button.primary,button.secondary,button.text{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:42px;padding:10px 17px;border:1px solid var(--line);border-radius:28px;background:var(--raised);color:var(--ink);font-size:12px;font-weight:600;line-height:1.5}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 button.text{padding-inline-start:0;padding-inline-end:0;border-color:transparent;background:none;color:var(--muted)}
 button.small{min-height:34px;padding:7px 11px;font-size:11px}
 
 /* Providers, folders, connections */
 .provider{display:flex;align-items:center;gap:14px;padding:15px 17px;border:1px solid var(--line);border-radius:13px;background:var(--surface);margin-bottom:10px}
-.provider.checked{border-color:#6b634b}
+.provider.checked{border-color:var(--accent);background:var(--tint)}
 .provider strong{font-size:14px;font-weight:500}
 .provider small{display:block;margin-top:3px}
-.provider-icon{display:grid;place-items:center;width:35px;height:35px;border-radius:50%;background:#304b42;color:#c7dfd0;font-size:18px;flex:none}
-.provider-icon.claude{color:#e2b49a}
-.provider-icon.gemini{color:#b3c6e8}
+.provider-icon{display:grid;place-items:center;width:35px;height:35px;border-radius:50%;background:var(--tint);color:var(--ink);font-size:18px;flex:none}
+.provider-icon.claude{color:var(--claude)}
+.provider-icon.gemini{color:var(--gemini)}
 .grow{flex:1;min-width:0}
 .choice{cursor:pointer}
 .provider-panel{margin:4px 0 20px;padding:23px;background:var(--raised);border:1px solid var(--line);border-radius:18px}
 .provider-panel h2{margin-bottom:4px}
 .numbered{list-style:none;counter-reset:guide;padding:0;margin:16px 0;display:grid;gap:17px}
-.numbered li{counter-increment:guide;display:flex;gap:13px;font-size:12px;color:var(--muted);line-height:1.8}
-.numbered li:before{content:counter(guide);display:grid;place-items:center;flex:none;border:1px solid var(--line);width:24px;height:24px;border-radius:50%;font-size:10px;color:var(--accent);margin-top:2px}
+.numbered li{counter-increment:guide;position:relative;min-height:24px;padding-inline-start:37px;font-size:12px;color:var(--muted);line-height:1.8}
+.numbered li:before{content:counter(guide);position:absolute;inset-inline-start:0;top:0;display:grid;place-items:center;border:1px solid var(--line);width:24px;height:24px;border-radius:50%;font-size:10px;color:var(--accent);margin-top:2px}
 .numbered strong{color:var(--ink);font-weight:500}
 .folder-tree{border:1px solid var(--line);padding:18px;border-radius:12px;display:grid;gap:4px;margin-top:17px;font-size:12px}
 .folder-tree>div{display:flex;gap:12px;align-items:center;padding-block:6px 6px; padding-inline:8px 0}
@@ -113,13 +110,13 @@ button.small{min-height:34px;padding:7px 11px;font-size:11px}
 body.pairing .setup-main{display:grid;place-items:center;grid-template-columns:minmax(0,1fr);margin:0 auto}
 body.pairing .setup-steps,body.pairing .setup-masthead .wordmark,body.pairing .top-note{display:none}
 body.pairing .setup-content{max-width:none;width:min(385px,100%);text-align:center}
-.signin .wordmark{font-size:68px;letter-spacing:-4px}
+.signin .mark{width:150px;margin:0 auto}
 .signin .brand-description{font-size:9px;letter-spacing:2.1px;color:var(--accent);margin:4px 0 38px}
 .signin h1{font-size:29px;letter-spacing:-.9px}
 .signin .intro{font-size:12px;margin-bottom:28px}
 .pair-form{display:grid;gap:19px;text-align:start}
 .pair-form button{width:100%}
-body.pairing #feedback{color:#edb6aa}
+body.pairing #feedback{color:var(--bad)}
 
 @media(max-width:720px){
  .setup-frame{padding:19px 18px 18px}
@@ -136,7 +133,6 @@ body.pairing #feedback{color:#edb6aa}
  button.primary,button.secondary,button.text{min-height:44px;padding:10px 13px}
  button.text{padding-inline-start:0;padding-inline-end:0}
  footer{flex-direction:column;gap:3px}
- .signin .wordmark{font-size:59px}
  .signin h1{font-size:27px}
  input[type=text],input[type=password],input[type=number],select{font-size:16px}
  .review-row{gap:10px}
@@ -146,6 +142,11 @@ body.pairing #feedback{color:#edb6aa}
 
 /* The start screen (start.html): one centred column. */
 .start-main{display:grid;place-items:center;grid-template-columns:minmax(0,560px);margin:0 auto}
+
+/* Light or dark: the button names the one it brings. */
+#look{min-height:0;padding:0;font-size:inherit;font-weight:450}
+#look .to-light,[data-look=dark] #look .to-dark{display:none}
+[data-look=dark] #look .to-light{display:inline}
 
 /* Language choice (first screen) */
 .lang-switch{display:inline-flex;gap:4px;padding:3px;border:1px solid var(--line);border-radius:999px;margin-bottom:10px}

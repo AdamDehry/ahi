@@ -14,6 +14,7 @@ import { dirname, join } from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { ensureDir, multiUserPaths } from "./multi-user-paths.js";
+import { PRIVATE } from "./private-cache.js";
 import { resolveMedia, type MediaRecord } from "./media-store.js";
 
 const execFileAsync = promisify(execFile);
@@ -88,7 +89,7 @@ async function convert(input: string, out: string): Promise<string> {
  * GET /ui/media/:id/m4a for an authenticated user. Voice notes only; the
  * caller has already rejected an anonymous request.
  */
-export async function voiceShareResponse(userId: string, id: string): Promise<Response> {
+export async function voiceShareResponse(userId: string, id: string, headers: Record<string, string> = { "Cache-Control": PRIVATE }): Promise<Response> {
   const json = (status: number, error: string) =>
     new Response(JSON.stringify({ error }), { status, headers: { "Content-Type": "application/json" } });
   const record = resolveMedia(userId, id);
@@ -107,7 +108,7 @@ export async function voiceShareResponse(userId: string, id: string): Promise<Re
       "Content-Type": SHARE_MIME,
       "Content-Length": String(data.length),
       "Content-Disposition": `attachment; filename="voice-note.m4a"`,
-      "Cache-Control": "private, max-age=86400",
+      ...headers,
     },
   });
 }

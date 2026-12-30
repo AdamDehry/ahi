@@ -7,17 +7,19 @@
  * be added, and a file opens in a preview.
  *
  * Rails — owner only; read-only except "add a folder":
+ *   - the system folder (AHI_OS) is hidden from average users, admins included: only a user
+ *     marked "operator" in users.json lists, opens or adds inside it; for everyone else it does not exist;
  *   - never listed, never opened: dot-entries (.env, .git, .secrets …), node_modules, symlinks, and any
  *     file whose name looks like a credential (env, secret, token, key, pem, credentials, id_rsa …);
  *   - every path is checked segment by segment AND by realpath to stay inside the root;
- *   - previews are bounded (text 512 KB; images and PDFs 25 MB) and never cached;
+ *   - previews are bounded (text 512 KB; images and PDFs 25 MB; sound and video are read in parts as they play) and never cached;
  *   - nothing here moves, renames or deletes anything.
  */
-import { closeSync, constants as FS, createReadStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync } from "fs";
-import { extname, join, sep } from "path";
-import { Readable } from "stream";
+import { closeSync, constants as FS, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync } from "fs";
+import nodePath, { extname, join, sep } from "path";
 import type { Context, Hono } from "hono";
-import { badFolderName, rootLabel, workRoot } from "./working-folders.js";
+import { sendFile } from "./file-range.js";
+import { badFolderName, isSystemFolder, rootLabel, workRoot } from "./working-folders.js";
 
 export interface DocEntry {
   /** Path relative to the root, "/"-separated. */
@@ -38,16 +40,26 @@ const TEXT_MAX = 512 * 1024;
 const BLOB_MAX = 25 * 1024 * 1024;
 const TEXT_EXT = new Set([".md", ".markdown", ".txt", ".json", ".csv", ".tsv", ".yml", ".yaml", ".toml", ".ini", ".log", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".py", ".sh", ".html", ".css", ".xml", ".sql"]);
 const BLOB_TYPE: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".pdf": "application/pdf" };
+/** What a browser may be able to play. It is read in parts as it plays, so no length is too long. */
+const PLAY_TYPE: Record<string, string> = {
+  ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".wav": "audio/wav", ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac",
+  ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+};
 
 function segOk(seg: string): boolean {
   return !!seg && seg !== "." && seg !== ".." && !seg.startsWith(".") && !BAD_SEG.test(seg) && !HIDDEN_DIRS.has(seg);
 }
+/** The place of a file inside the root as this tree writes it: with "/", also where the computer writes "\\". */
+export const docPath = (root: string, abs: string, p: Pick<typeof nodePath, "relative" | "sep"> = nodePath): string => p.relative(root, abs).split(p.sep).join("/");
 export const secretLooking = (name: string): boolean => SECRET_FILE.test(name);
+/** True when `rel` is in (or is) the top-level system folder and this viewer is not the operator. */
+const systemHidden = (rel: string, showSystem: boolean): boolean => !showSystem && isSystemFolder(rel.split("/").find(Boolean) ?? "");
 
 /** The absolute path for a relative one, or null when it is not an allowed, existing, non-symlink entry inside the root. */
-export function resolveDoc(root: string, rel: string, want: "folder" | "file" | "any" = "any"): string | null {
+export function resolveDoc(root: string, rel: string, want: "folder" | "file" | "any" = "any", showSystem = false): string | null {
   const segs = rel.split("/").filter((s) => s.length > 0);
   if (!segs.every(segOk)) return null;
+  if (systemHidden(rel, showSystem)) return null;
   if (want !== "folder" && segs.length && secretLooking(segs[segs.length - 1])) return null;
   let cur = root;
   for (const seg of segs) {
@@ -85,8 +97,8 @@ function visible(dir: string, name: string): { kind: "folder" | "file"; abs: str
 }
 
 /** One level of the tree: folders first, then files, each A→Z (case-insensitive). Null when the folder isn't allowed. */
-export function listDocs(root: string, rel: string): DocEntry[] | null {
-  const dir = resolveDoc(root, rel, "folder");
+export function listDocs(root: string, rel: string, showSystem = false): DocEntry[] | null {
+  const dir = resolveDoc(root, rel, "folder", showSystem);
   if (!dir) return null;
   const base = rel.split("/").filter(Boolean).join("/");
   const out: DocEntry[] = [];
@@ -97,9 +109,10 @@ export function listDocs(root: string, rel: string): DocEntry[] | null {
     return [];
   }
   for (const name of names) {
+    const path = base ? `${base}/${name}` : name;
+    if (systemHidden(path, showSystem)) continue;
     const v = visible(dir, name);
     if (!v) continue;
-    const path = base ? `${base}/${name}` : name;
     if (v.kind === "folder") {
       let hasChildren = false;
       try {
@@ -121,7 +134,7 @@ export function listDocs(root: string, rel: string): DocEntry[] | null {
 
 /**
  * Open a resolved file for reading WITHOUT following a symlink (O_NOFOLLOW), then re-check the opened
- * descriptor itself (Codex r6): it must be a regular file and its real path still inside the root — so a
+ * descriptor itself: it must be a regular file and its real path still inside the root — so a
  * file swapped for a symlink between the check and the read is refused, not followed.
  */
 export function openInside(root: string, abs: string): number | null {
@@ -174,11 +187,11 @@ function readHead(fd: number, max: number): Buffer {
 
 export type DocPreview =
   | { kind: "text"; name: string; path: string; size: number; modified: string; text: string; truncated: boolean }
-  | { kind: "image" | "pdf"; name: string; path: string; size: number; modified: string; type: string }
+  | { kind: "image" | "pdf" | "audio" | "video"; name: string; path: string; size: number; modified: string; type: string }
   | { kind: "none"; name: string; path: string; size: number; modified: string; reason: string };
 
-export function previewDoc(root: string, rel: string): DocPreview | null {
-  const abs = resolveDoc(root, rel, "file");
+export function previewDoc(root: string, rel: string, showSystem = false): DocPreview | null {
+  const abs = resolveDoc(root, rel, "file", showSystem);
   if (!abs) return null;
   const st = statSync(abs);
   const name = rel.split("/").pop() ?? rel;
@@ -189,7 +202,7 @@ export function previewDoc(root: string, rel: string): DocPreview | null {
     if (fd === null) return null;
     let buf: Buffer;
     try {
-      buf = readHead(fd, TEXT_MAX); // bounded: never more than 512 KB in memory (Codex r6)
+      buf = readHead(fd, TEXT_MAX); // bounded: never more than 512 KB in memory
     } finally {
       closeSync(fd);
     }
@@ -201,29 +214,32 @@ export function previewDoc(root: string, rel: string): DocPreview | null {
     if (st.size > BLOB_MAX) return { ...base, kind: "none", reason: "Too large to preview here." };
     return { ...base, kind: type === "application/pdf" ? "pdf" : "image", type };
   }
+  const plays = PLAY_TYPE[ext];
+  if (plays) return { ...base, kind: plays.startsWith("audio/") ? "audio" : "video", type: plays };
   return { ...base, kind: "none", reason: "No preview for this kind of file." };
 }
 
-export function addDocFolder(root: string, parent: string, name: string): { path: string } | { error: string; status: 400 | 404 | 409 } {
+export function addDocFolder(root: string, parent: string, name: string, showSystem = false): { path: string } | { error: string; status: 400 | 404 | 409 } {
   const bad = badFolderName(name);
   if (bad) return { error: bad, status: 400 };
   const clean = name.trim();
-  if (!segOk(clean)) return { error: "That name isn't allowed here.", status: 400 };
-  const dir = resolveDoc(root, parent, "folder");
+  const base = parent.split("/").filter(Boolean).join("/");
+  if (!segOk(clean) || (!base && systemHidden(clean, showSystem))) return { error: "That name isn't allowed here.", status: 400 };
+  const dir = resolveDoc(root, parent, "folder", showSystem);
   if (!dir) return { error: "That folder isn't available.", status: 404 };
   const target = join(dir, clean);
   if (existsSync(target)) return { error: "A folder with that name is already there.", status: 409 };
   mkdirSync(target);
-  // The parent was swapped between the check and mkdir (Codex r6): the new folder must still be inside the root.
+  // The parent was swapped between the check and mkdir: the new folder must still be inside the root.
   const made = realpathSync(target);
   if (!made.startsWith(root + sep)) return { error: "That folder isn't available.", status: 404 };
-  const base = parent.split("/").filter(Boolean).join("/");
   return { path: base ? `${base}/${clean}` : clean };
 }
 
 interface DocUser {
   userId: string;
   admin?: boolean;
+  operator?: boolean;
 }
 
 export function registerDocTreeRoutes(app: Hono<any>, deps: { resolveUser: (c: Context) => DocUser | null; root?: () => string | null }): void {
@@ -232,20 +248,20 @@ export function registerDocTreeRoutes(app: Hono<any>, deps: { resolveUser: (c: C
     await next();
     c.res.headers.set("Cache-Control", "no-store");
   });
-  const gate = (c: Context): { root: string } | Response => {
+  const gate = (c: Context): { root: string; sys: boolean } | Response => {
     const u = deps.resolveUser(c);
     if (!u) return c.json({ error: "Unauthorized" }, 401);
     if (!u.admin) return c.json({ error: "Forbidden" }, 403);
     const root = rootOf();
     if (!root) return c.json({ error: "No AHI folder on this server." }, 404);
-    return { root };
+    return { root, sys: u.operator === true };
   };
 
   app.get("/app/docs/tree", (c) => {
     const g = gate(c);
     if (g instanceof Response) return g;
     const rel = c.req.query("path") ?? "";
-    const entries = listDocs(g.root, rel);
+    const entries = listDocs(g.root, rel, g.sys);
     if (!entries) return c.json({ error: "Not found" }, 404);
     return c.json({ root: rootLabel(g.root), path: rel.split("/").filter(Boolean).join("/"), entries });
   });
@@ -253,7 +269,7 @@ export function registerDocTreeRoutes(app: Hono<any>, deps: { resolveUser: (c: C
   app.get("/app/docs/preview", (c) => {
     const g = gate(c);
     if (g instanceof Response) return g;
-    const p = previewDoc(g.root, c.req.query("path") ?? "");
+    const p = previewDoc(g.root, c.req.query("path") ?? "", g.sys);
     return p ? c.json(p) : c.json({ error: "Not found" }, 404);
   });
 
@@ -261,13 +277,11 @@ export function registerDocTreeRoutes(app: Hono<any>, deps: { resolveUser: (c: C
     const g = gate(c);
     if (g instanceof Response) return g;
     const rel = c.req.query("path") ?? "";
-    const p = previewDoc(g.root, rel);
-    if (!p || (p.kind !== "image" && p.kind !== "pdf")) return c.json({ error: "Not found" }, 404);
-    const fd = openInside(g.root, resolveDoc(g.root, rel, "file") ?? "");
+    const p = previewDoc(g.root, rel, g.sys);
+    if (!p || p.kind === "text" || p.kind === "none") return c.json({ error: "Not found" }, 404);
+    const fd = openInside(g.root, resolveDoc(g.root, rel, "file", g.sys) ?? "");
     if (fd === null) return c.json({ error: "Not found" }, 404);
-    return new Response(Readable.toWeb(createReadStream("", { fd })) as ReadableStream, {
-      headers: { "Content-Type": p.type, "Content-Length": String(p.size), "Content-Disposition": "inline", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" },
-    });
+    return sendFile(fd, { "Content-Type": p.type, "Content-Disposition": "inline", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" }, { method: c.req.method, range: c.req.header("range") });
   });
 
   app.post("/app/docs/folders", async (c) => {
@@ -282,7 +296,7 @@ export function registerDocTreeRoutes(app: Hono<any>, deps: { resolveUser: (c: C
     }
     const parent = typeof body?.parent === "string" ? body.parent : "";
     const name = typeof body?.name === "string" ? body.name : "";
-    const r = addDocFolder(g.root, parent, name);
+    const r = addDocFolder(g.root, parent, name, g.sys);
     return "error" in r ? c.json({ error: r.error }, r.status) : c.json({ ok: true, path: r.path });
   });
 }

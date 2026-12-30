@@ -8,7 +8,7 @@ import { formatSeamLine, PlayoutModel, type PieceReason } from "./voice/seam-log
    voice-tts-eleven-http.ts — a call's voice on eleven_v4_turbo, one HTTP
    request per sentence.
 
-   Why not the socket (10/13): ElevenLabs refuses the whole v4 family (and v3)
+   Why not the socket: ElevenLabs refuses the whole v4 family (and v3)
    on `stream-input` and `multi-stream-input` with a 400 at the handshake, so a
    socket call silently drops to flash v2.5 — and the owner hears the difference.
    v4_turbo IS served on the HTTP stream endpoints, ~200 ms to first audio. So
@@ -48,6 +48,8 @@ const MAX_IN_FLIGHT = 2;
 const PREVIOUS_TEXT_CHARS = 300;
 /** Failed turns before the call stops trying v4 and stays on the socket. */
 const STICKY_AFTER_FAILED_TURNS = 2;
+/** Not for the whole call: after this long with no new failure, v4 is tried again. */
+const STICKY_RETRY_MS = 60_000;
 /** While a turn waits on the model, keep the TLS connection to ElevenLabs warm this often. */
 const KEEP_WARM_EVERY_MS = 3_000;
 const KEEP_WARM_MAX = 20;
@@ -55,7 +57,7 @@ const KEEP_WARM_MAX = 20;
  * Once a sentence's whole text has its audio (every character aligned), how
  * long its response may stay open before the sentence is finished anyway.
  * Later sentences are released only behind it, so a response that lingers
- * after its last audio holds them all (call-pauses diagnosis #4/#6).
+ * after its last audio holds them all.
  */
 const COMPLETE_TIMEOUT_MS = 1_000;
 
@@ -293,6 +295,7 @@ export class ElevenHttpTtsStream implements CallTtsStream {
   private turn: Turn | null = null;
   private turnCount = 0;
   private failedTurns = 0;
+  private lastFailAt = 0;
   /** The flash socket path — the fallback, and the whole call once sticky. */
   private readonly socket: ElevenTtsStream;
   private socketReady = false;
@@ -319,6 +322,7 @@ export class ElevenHttpTtsStream implements CallTtsStream {
 
   /** True once two turns have failed on v4: the call now speaks on the socket only. */
   get sticky(): boolean {
+    if (this.failedTurns >= STICKY_AFTER_FAILED_TURNS && Date.now() - this.lastFailAt >= STICKY_RETRY_MS) this.failedTurns = 0;
     return this.failedTurns >= STICKY_AFTER_FAILED_TURNS;
   }
 
@@ -675,11 +679,12 @@ export class ElevenHttpTtsStream implements CallTtsStream {
     if (!t.failed) {
       t.failed = true;
       this.failedTurns++;
+      this.lastFailAt = Date.now();
     }
     console.warn(
       `${this.tag} t${t.number} s${j.index + 1} ${j.model} FAILED (${reason.slice(0, 160)}) — ` +
         `the rest of the turn speaks on ${this.cfg.fallbackModel} over the socket` +
-        (this.sticky ? "; the call stays there from now on" : ""),
+        (this.sticky ? `; flash until ${STICKY_RETRY_MS / 1000}s pass without a failure` : ""),
     );
     this.toSocket(t, rest, reason);
     this.release(t);

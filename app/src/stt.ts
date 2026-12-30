@@ -1,5 +1,5 @@
 /* ============================================================
-   stt.ts — H-026 Phase 7
+   stt.ts
    Google Cloud Speech-to-Text client.
 
    Two paths:
@@ -183,10 +183,10 @@ export function startStreamingRecognize(
       const alt = result.alternatives?.[0];
       if (!alt?.transcript) return;
       if (result.isFinal) {
-        console.log("[stt-final]", JSON.stringify(alt.transcript.trim().slice(0, 80)));
+        console.log("[stt-final]", `${alt.transcript.trim().length} characters`);
         cb.onFinal?.(alt.transcript.trim());
       } else {
-        console.log("[stt-interim]", JSON.stringify(alt.transcript.trim().slice(0, 80)));
+        console.log("[stt-interim]", `${alt.transcript.trim().length} characters`);
         cb.onInterim?.(alt.transcript.trim());
       }
     })

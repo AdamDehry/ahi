@@ -15,7 +15,7 @@ test("a Cartesia-only install transcribes a voice note through Cartesia's batch 
     seen.push({ url, init });
     return new Response(JSON.stringify({ text: "hello there", language: "en", duration: 1.2 }), { status: 200 });
   }) as unknown as typeof fetch;
-  const r = await transcribeAudio(Buffer.from("OggS"), "audio/ogg", { env: { CARTESIA_API_KEY: "synthetic" }, fetchImpl });
+  const r = await transcribeAudio(Buffer.from("OggS"), "audio/ogg", undefined, { env: { CARTESIA_API_KEY: "synthetic" }, fetchImpl });
   assert.deepEqual(r, { text: "hello there", language: "en", duration: 1.2 });
   assert.equal(seen.length, 1);
   assert.equal(seen[0].url, "https://api.cartesia.ai/stt");
@@ -27,6 +27,6 @@ test("a Cartesia-only install transcribes a voice note through Cartesia's batch 
 
 test("a refused Cartesia call and a missing key are errors that say what to do", async () => {
   const fetchImpl = (async () => new Response("no", { status: 401 })) as unknown as typeof fetch;
-  await assert.rejects(transcribeAudio(Buffer.from("x"), "audio/ogg", { env: { CARTESIA_API_KEY: "synthetic" }, fetchImpl }), /HTTP 401/);
-  await assert.rejects(transcribeAudio(Buffer.from("x"), "audio/ogg", { env: {} }), /OpenAI or Cartesia key/);
+  await assert.rejects(transcribeAudio(Buffer.from("x"), "audio/ogg", undefined, { env: { CARTESIA_API_KEY: "synthetic" }, fetchImpl }), /HTTP 401/);
+  await assert.rejects(transcribeAudio(Buffer.from("x"), "audio/ogg", undefined, { env: {} }), /OpenAI or Cartesia key/);
 });

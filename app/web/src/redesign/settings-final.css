@@ -180,7 +180,7 @@
 .rd-app.phone .rd-settings-nav { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 0 0 14px; }
 .rd-app.phone .rd-settings-nav button { white-space: nowrap; flex: none; }
 .rd-app.phone .rd-settings-nav .rd-settings-ws { display: none; }
-/* The owner's Settings ruling: the reference geometry, measured from the Codex concept at 1100/1280/1440/1920.
+/* The page's measures, at 1100/1280/1440/1920.
    79px outer gutters both sides at every width; the Settings block (header + nav + content) capped at 1140px and
    centred, so very wide windows grow both gutters evenly; nav 170px, 45px to the content; the content's heading
    sits level with the first nav button. Desktop only (the phone keeps its own stacked layout). */

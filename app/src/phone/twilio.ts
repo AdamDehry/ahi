@@ -63,7 +63,7 @@ export function twilioSettings(
 }
 
 /**
- * A US number in any common spelling → E.164 ("+19545551234"). Anything that
+ * A US number in any common spelling → E.164 ("+12125551234"). Anything that
  * is not a plausible number comes back as "" so it can never match.
  */
 export function normalizePhone(raw: string | null | undefined): string {

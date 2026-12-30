@@ -33,7 +33,7 @@
   /* The SURFACE covers the whole window; the CONTENT keeps the thread's
      760px measure (3G) by padding, not by narrowing the surface. A centred
      760px surface left the chat showing through on both sides of a desktop
-     window (10/15: desktop-call-view). The padding is 0 at phone widths,
+     window. The padding is 0 at phone widths,
      so the phone layout is the same box it always was. */
   padding-inline: max(0px, calc((100% - 760px) / 2));
   display: flex;
@@ -577,31 +577,6 @@
   .voice .kw.now { color: inherit; }   /* fill stays, flash goes */
 }
 
-/* ── Work lines (part five) ─────────────────────────────────────────────
-   Shown, never spoken. Muted and italic with a hairline rule, so they read
-   as notes beside the conversation, not as something Michael said. Hebrew
-   is never slanted (3J). */
-.voice .vwork {
-  margin: 6px 0 2px;
-  padding-block: 4px 2px; padding-inline: 10px 0;
-  border-inline-start: 1px solid var(--v-hairline);
-  color: var(--v-muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.voice .vwork-label {
-  display: block;
-  font-size: 8px;
-  letter-spacing: 0.18em;
-  opacity: 0.75;
-  margin-bottom: 2px;
-}
-.voice .vwork-line {
-  font-style: italic;
-  overflow-wrap: anywhere;
-}
-.voice .vwork-line { unicode-bidi: plaintext; }
-.voice .vwork-line.has-hebrew { font-style: normal; }
 /* The agent's reply and its work lines stay one left-aligned unit. */
 .voice .vturn-agent-wrap {
   align-self: flex-start;
@@ -663,6 +638,10 @@
 .voice .drop-error { font-size: 9px; color: var(--v-warn); letter-spacing: 0.1em; text-align: center; }
 .voice .vturn-user.dropped { border-style: dashed; }
 .voice .drop-tag {
+  display: block; font-size: 8px; letter-spacing: 0.18em; color: var(--v-muted); margin-bottom: 4px;
+}
+/* The talker's own reply (CALL_TALKER): a real message, labelled, before the full reply. */
+.voice .vquick-tag {
   display: block; font-size: 8px; letter-spacing: 0.18em; color: var(--v-muted); margin-bottom: 4px;
 }
 .voice .drop-img {
@@ -771,7 +750,7 @@
 /* On the chat view the composer sits where the pill does: lift it clear.
    The composer row is the only thing with that class, so the page can tell
    by containment — no prop threading, no view enum in the pill. The call
-   sits outside both shells since 10/23, so the page is what contains it. */
+   sits outside both shells, so the page is what contains it. */
 body:has(.composer-row) .call-pill {
   --cp-bottom: calc(var(--composer-min-h, 50px) + 44px + env(safe-area-inset-bottom));
 }

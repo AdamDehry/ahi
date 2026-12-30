@@ -11,7 +11,7 @@ marked.setOptions({ gfm: true, breaks: true });
 // HTML, not JSX. The click behavior is ONE delegated document listener
 // (App.tsx initCodeCopy) — nothing per-render, so the memo cache and the
 // streaming stable/tail split are untouched.
-const COPY_ICON_SVG =
+export const COPY_ICON_SVG =
   '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<rect x="5" y="5" width="9" height="9" rx="1.5"></rect>' +
   '<path d="M3.5 10.5H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5"></path></svg>';
@@ -34,8 +34,24 @@ marked.use({
 
 function parse(text: string): string {
   const html = marked.parse(text || "", { async: false }) as string;
-  return DOMPurify.sanitize(html, { ADD_ATTR: ["target"] });
+  return clean(html);
 }
+
+/**
+ * Words from a message, a mail or a file, safe to draw. Nothing in them is a control of the app or can pass for one: no
+ * marks of ours (data-…), no names our own fields go by, and no field to type in. What stays of a task list is its ticks.
+ */
+export function clean(html: string, no: { tags?: string[]; attr?: string[] } = {}): string {
+  return DOMPurify.sanitize(html, {
+    ADD_ATTR: ["target"],
+    ALLOW_DATA_ATTR: false,
+    FORBID_TAGS: ["form", "textarea", "select", "option", "datalist", "dialog", ...(no.tags ?? [])],
+    FORBID_ATTR: ["id", "name", "for", "form", "tabindex", "contenteditable", "popover", "popovertarget", "popovertargetaction", "accesskey", ...(no.attr ?? [])],
+  });
+}
+DOMPurify.addHook?.("uponSanitizeElement", (el, { tagName }) => {
+  if (tagName === "input" && !((el as Element).getAttribute?.("type") === "checkbox" && (el as Element).hasAttribute("disabled"))) (el as Element).remove();
+});
 
 // Memoized parse — completed messages render once per unique text, ever.
 // LRU-capped so a long session can't grow unbounded.

@@ -1,5 +1,5 @@
 /**
- * Back / Forward for the redesign (slice 1, NAV contract).
+ * Back / Forward for the redesign.
  *
  * The store stays the single source of truth. Every navigation-relevant change
  * pushes one browser history entry (`#/page/sub/id`); Back/Forward (the browser's,

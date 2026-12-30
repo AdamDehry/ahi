@@ -1,8 +1,8 @@
 /** Single global "now playing" (3d2 §9d): starting any audio pauses
  *  whatever else is playing — voice notes and the TTS reply alike. */
-let current: HTMLAudioElement | null = null;
+let current: HTMLMediaElement | null = null;
 
-export function claimPlayback(audio: HTMLAudioElement): void {
+export function claimPlayback(audio: HTMLMediaElement): void {
   if (current && current !== audio && !current.paused) current.pause();
   current = audio;
 }

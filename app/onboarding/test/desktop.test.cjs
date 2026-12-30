@@ -8,6 +8,8 @@ const {allowedCall,signIn,linuxAutostart}=require('../src/desktop.cjs');
 test('only the setup screens reach every action; the start screen reaches start and setup; AHI\'s pages reach nothing',()=>{
   const urls={setupUrl:'file:///app/ui/index.html',startUrl:'file:///app/ui/start.html'};
   assert.equal(allowedCall(urls.setupUrl,'complete',urls),true);
+  for(const m of ['vault-retry','vault-copy','signup:vault-retry'])assert.equal(allowedCall(urls.setupUrl,m,urls),true,m);
+  assert.equal(allowedCall(urls.startUrl,'vault-retry',urls),false);
   assert.equal(allowedCall(urls.startUrl,'start',urls),true);
   assert.equal(allowedCall(urls.startUrl,'setup',urls),true);
   assert.equal(allowedCall(urls.startUrl,'voice',urls),false);
@@ -29,7 +31,7 @@ test('the window signs in through the server\'s own login, confirms it, and neve
   await assert.rejects(signIn(server({'/ui/session':[401],'/ui/login':[401]}).fetcher,url,'old-token'),/did not accept/);
   await assert.rejects(signIn(server({'/ui/session':[401],'/ui/login':[200]}).fetcher,url,'owner-token'),/could not stay signed in/);
   await assert.rejects(signIn(async()=>{throw Error('redirect or timeout');},url,'owner-token'),/did not answer the sign-in/);
-  await assert.rejects(signIn(s.fetcher,url,null),/no owner key/);
+  await assert.rejects(signIn(s.fetcher,url,null),/sign-in file/);
   // A stalled server is cut off by the time bound, not waited on forever.
   const stalled=(_u,o)=>new Promise((_r,reject)=>o.signal.addEventListener('abort',()=>reject(o.signal.reason)));
   const awake=setTimeout(()=>{},5000); // AbortSignal.timeout's timer does not hold a bare test process open

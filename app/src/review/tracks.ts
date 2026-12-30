@@ -10,7 +10,7 @@
  *      (numbered lines, NO checkboxes, so the chain parser never fires on it):
  *
  *        <!-- OPEN-TRACKS:BEGIN -->
- *        1. Phase D business application [trk:phase-d] — done: round 1, consent v3 · left: review → migration → CRM → website · builds: 20261005-222902-business-app
+ *        1. New booking page [trk:booking] — done: the form · left: review → payment → website · builds: 20260105-101500-booking-page
  *        2. CRM speed pass — left: measure first; loading states; fix the slowest
  *        <!-- OPEN-TRACKS:END -->
  *

@@ -1,9 +1,11 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
-import { resolve, dirname } from "path";
+import { atomicWriteJson } from "./multi-user-paths.js";
+import { isMaps, readState, showState } from "./state-read.js";
+import { resolve } from "path";
 import type { BotConfig, TTSProvider } from "./config.js";
 import { CARTESIA_VOICE_IDS } from "./config.js";
 import { gatewayStateRoot } from "./multi-user-paths.js";
 import { normalizeClaudeModel } from "./claude-models.js";
+import { setAgentBrain } from "./runtimes/prefs.js";
 
 interface SettingsOverride {
   model?: string;
@@ -17,6 +19,12 @@ interface SettingsOverride {
   voiceModeEnabled?: boolean;
   /** Explicit voice-mode model override. Absent = the chat model (one Michael). */
   voiceModeModel?: string;
+  /**
+   * The agent's default brain when it is not Claude ("codex:gpt-6.3-astra",
+   * "gemini:gemini-pro-latest"; runtimes/types.ts). Empty/absent = Claude with
+   * `model`. `model` stays the Claude model a fallback turn uses.
+   */
+  brain?: string;
 }
 
 type SettingsStore = Record<string, SettingsOverride>;
@@ -27,25 +35,16 @@ type OverrideField = keyof SettingsOverride;
 // its own test settings into production's next boot. Moves with the state root.
 const SETTINGS_FILE = resolve(gatewayStateRoot(), "bot-settings.json");
 
-function load(): SettingsStore {
-  if (existsSync(SETTINGS_FILE)) {
-    try {
-      return JSON.parse(readFileSync(SETTINGS_FILE, "utf-8"));
-    } catch {}
-  }
-  return {};
-}
-
 function save(store: SettingsStore): void {
-  mkdirSync(dirname(SETTINGS_FILE), { recursive: true });
-  writeFileSync(SETTINGS_FILE, JSON.stringify(store, null, 2));
+  atomicWriteJson(SETTINGS_FILE, store);
 }
 
 /** Apply saved overrides to bot configs at startup */
 export function applySavedSettings(bots: BotConfig[]): void {
-  const store = load();
+  const store = showState<SettingsStore>(SETTINGS_FILE, isMaps) ?? {};
   for (const bot of bots) {
     const overrides = store[bot.name];
+    setAgentBrain(bot.name, overrides?.brain);
     if (overrides) {
       // Explicit boolean, NOT a truthy check — `false` is the value that
       // matters here and a truthy test would silently discard it.
@@ -95,7 +94,7 @@ export function applySavedSettings(bots: BotConfig[]): void {
 
 /** Persist a setting change */
 export function saveBotSetting(botName: string, field: OverrideField, value: string): void {
-  const store = load();
+  const store = readState<SettingsStore>(SETTINGS_FILE, isMaps) ?? {};
   if (!store[botName]) store[botName] = {};
   (store[botName] as Record<string, string>)[field] = value;
   save(store);

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import KaraokeLine from "./KaraokeLine";
+import ReferenceBlocks from "./ReferenceBlocks";
 import type { VoiceTurn } from "../../lib/voicelayer";
 import { useT, type Key } from "../../i18n";
 
@@ -27,26 +28,6 @@ const GATE_TAGS: Record<string, Key> = {
  * screen-share surface BESIDE this pane, and that should be a layout change
  * rather than a rebuild.
  */
-/**
- * Work lines (part five): what the agent did and found, shown under its
- * reply and visibly NOT spoken — muted, italic, a hairline rule and a label.
- */
-function WorkLines({ lines }: { lines: string[] }) {
-  const t = useT();
-  const shown = lines.map((l) => l.trim()).filter(Boolean);
-  if (!shown.length) return null;
-  return (
-    <div className="vwork" aria-label={t("voice.workNotesLabel")}>
-      <span className="vwork-label mono">{t("voice.notSpoken")}</span>
-      {shown.map((line, i) => (
-        <div key={i} dir="auto" className={`vwork-line${HEBREW.test(line) ? " has-hebrew" : ""}`}>
-          {line}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export default function VoiceTranscript({
   turns,
   provisional,
@@ -108,14 +89,15 @@ export default function VoiceTranscript({
               {turn.image && <img className="drop-img" src={turn.image} alt={t("voice.droppedImageAlt")} />}
               <span dir="auto">{turn.text}</span>
             </div>
-          ) : turn.failed ? (
+          ) : turn.cutAt !== undefined || turn.hold ? null : turn.failed ? (
             <div key={turn.id} className="vturn-agent failed">
               <span className="fail-msg" dir="auto">⚠ {turn.failed}</span>
             </div>
           ) : (
             <div key={turn.id} className="vturn-agent-wrap">
+              {turn.quick && <span className="vquick-tag mono">QUICK REPLY</span>}
               <KaraokeLine state={turn.karaoke} settled={turn.settled} interrupted={turn.interrupted} onGrow={keepInView} />
-              <WorkLines lines={turn.work} />
+              <ReferenceBlocks lines={turn.work} />
             </div>
           ),
         )}

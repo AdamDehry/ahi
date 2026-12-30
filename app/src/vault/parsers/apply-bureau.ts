@@ -1,40 +1,21 @@
 /**
- * A parsed credit report meets the ledger. Every open tradeline with a
- * balance either updates the account it matches (figure, as-of, minimum,
- * status note; source "bureau", confidence high) or becomes a new account
- * under the owner personally — a consumer report is personal by definition — with
- * a "new_tradeline" flag so the owner can re-tag or merge it. Closed, zero-balance
- * tradelines that match an account mark it inactive; unmatched closed ones
- * are ignored (history, not a debt).
+ * A parsed credit report meets the ledger. A line of a report becomes an account once, under the owner personally (a
+ * consumer report is personal), with a "new_tradeline" flag so the owner can say whose it is. From then on that
+ * account carries the line's mark, and only by that mark does a later report touch it: never by the creditor's name,
+ * for one bank can hold a personal card, a business card and one closed years ago.
  *
- * Matching is by creditor alias against the ledger's institution text, never
- * by account number (the parser does not read one). When several open
- * tradelines share a creditor (JPMCB CARD ×2), the one with the larger
- * balance takes the larger seeded balance; the rest become new rows.
+ * A new line that looks like a debt that is here already is kept beside it and asked about (`like`); it is in no total
+ * until the owner says. An older report changes nothing, a bank's own figure stays the bank's, and a balance the report
+ * does not give stays what it was.
  */
 import { raiseFlag } from "../drift.js";
-import { redact } from "../mask.js";
+import { sameBank } from "../link.js";
+import { redact, safeDigest } from "../mask.js";
 import type { Account, Ledger } from "../types.js";
 import type { CreditReport, Tradeline } from "./credit-report.js";
 
-/** creditor substring (upper) → institution substrings (lower) in the ledger. */
-export const ALIASES: Array<{ creditor: RegExp; institution: RegExp; subtype?: string }> = [
-  { creditor: /DEPT OF ED|GLELSI|USDOE|NELNET/, institution: /dept\. of education|department of education|glelsi|student/, subtype: "student_loan" },
-  { creditor: /LIGHTSTREAM/, institution: /lightstream/, subtype: "personal_loan" },
-  { creditor: /DISCOVER/, institution: /discover/, subtype: "credit_card" },
-  { creditor: /JPMCB CARD|CHASE CARD|JPMCB/, institution: /sapphire|chase card|chase sapphire/, subtype: "credit_card" },
-  { creditor: /SERVICEMAC|ROSEGATE|RGT\//, institution: /amerihome|servicemac|rosegate/, subtype: "mortgage" },
-  { creditor: /GENESIS|^GF$|HYUNDAI (MOTOR|CAPITAL|FINC)/, institution: /genesis/, subtype: "vehicle_lease" },
-  { creditor: /SUMMIT A\*?R|SUMMIT A R/, institution: /summit|sixt/, subtype: "collection" },
-  { creditor: /CHRYSLER/, institution: /chrysler/, subtype: "auto_loan" },
-  { creditor: /TRUIST/, institution: /truist/, subtype: "mortgage" },
-  { creditor: /TD BANK|TD BK/, institution: /td bank/, subtype: "home_equity_loan" },
-];
-
 export function subtypeFor(t: Tradeline): string {
   const a = (t.account_type ?? "").toLowerCase();
-  const alias = ALIASES.find((x) => x.creditor.test(t.creditor));
-  if (alias?.subtype) return alias.subtype;
   if (a.includes("collection")) return "collection";
   if (a.includes("revolving")) return "credit_card";
   if (a.includes("lease")) return "vehicle_lease";
@@ -43,11 +24,25 @@ export function subtypeFor(t: Tradeline): string {
   return a.replace(/\s+/g, "_") || "unknown";
 }
 
+/** What a line is known by from one report to the next: all of it, and without the limit, which moves. */
+const marksOf = (t: Tradeline): string[] => [t.fingerprint, ...(t.date_opened ? [`o-${safeDigest(`${t.creditor.replace(/[^A-Z0-9]/g, "").slice(0, 6)}|${t.date_opened}`).slice(0, 16)}`] : [])];
+/** Is there anything on this line that tells it from another one of the same bank? Its name alone, or a limit many cards have, is no evidence. */
+const provable = (t: Tradeline): boolean => !!t.date_opened || t.original_balance !== null;
+/** A debt that may be this very one: the same bank by name, or the same kind with the same sum. */
+function looksLike(ledger: Ledger, t: Tradeline, but: Set<string>): Account | null {
+  const kind = subtypeFor(t), near = (a: Account) => Math.abs((a.figure.amount ?? Infinity) - t.balance!);
+  return ledger.accounts
+    .filter((a) => a.kind === "liability" && a.active && !a.left_at && !but.has(a.id) && (sameBank(t.creditor, a.institution) || (a.subtype === kind && near(a) <= Math.max(1, t.balance! / 100))))
+    .sort((x, y) => near(x) - near(y))[0] ?? null;
+}
+
 export interface ApplyResult {
   updated: string[];
   created: string[];
   closed: string[];
   ignored: string[];
+  /** Open lines the report gives no balance for. Nothing was put in for them. */
+  unknown: string[];
 }
 
 let seq = 0;
@@ -68,36 +63,60 @@ function statusNote(t: Tradeline, bureau: string): string {
 }
 
 export function applyBureau(ledger: Ledger, report: CreditReport, now: Date, enteredBy = `bureau:${report.bureau.toLowerCase()}`): ApplyResult {
-  const res: ApplyResult = { updated: [], created: [], closed: [], ignored: [] };
+  const res: ApplyResult = { updated: [], created: [], closed: [], ignored: [], unknown: [] };
   const at = now.toISOString();
   const asOf = (t: Tradeline) => t.balance_updated ?? report.generated_on ?? at.slice(0, 10);
-  const taken = new Set<string>();
+  const figure = (t: Tradeline): Account["figure"] => ({ amount: t.balance, as_of: asOf(t), source: "bureau", confidence: "high", entered_by: enteredBy, entered_at: at });
+  // A mark that two lines of this report share tells neither of them apart.
+  const seen = new Map<string, number>();
+  for (const m of report.tradelines.flatMap(marksOf)) seen.set(m, (seen.get(m) ?? 0) + 1);
+  const mine = new Set<string>();
+  // An account made by an earlier version carries its mark only on the flag it was announced with.
+  const bears = (a: Account, m: string) => !!a.lines?.includes(m) || ledger.flags.some((f) => f.account_id === a.id && f.key === `new_tradeline:${m}`);
 
-  // Open tradelines, largest balance first so a shared creditor maps the big one to the big seed row.
-  const open = report.tradelines.filter((t) => t.open_closed === "open" || (t.section === "open" && (t.balance ?? 0) > 0)).sort((a, b) => (b.balance ?? 0) - (a.balance ?? 0));
-  for (const t of open) {
-    const alias = ALIASES.find((x) => x.creditor.test(t.creditor));
-    const candidates = alias
-      ? ledger.accounts.filter((a) => a.kind === "liability" && !taken.has(a.id) && alias.institution.test(a.institution.toLowerCase())).sort((x, y) => (y.figure.amount ?? 0) - (x.figure.amount ?? 0))
-      : [];
-    const target = candidates[0];
-    if (target) {
-      taken.add(target.id);
-      const newer = !target.figure.as_of || asOf(t) >= target.figure.as_of;
-      if (newer) {
-        target.figure = { amount: t.balance, as_of: asOf(t), source: "bureau", confidence: "high", entered_by: enteredBy, entered_at: at };
-        if (t.monthly_payment !== null) target.min_payment = t.monthly_payment;
-        target.active = true;
-        target.updated_at = at;
+  for (const t of report.tradelines) {
+    // The day alone does not make two loans of one bank one: where what they began with is known of both, that has to agree.
+    const carries = (a: Account, m: string) => bears(a, m) && (m === t.fingerprint || a.original === undefined || t.original_balance === null || a.original === t.original_balance);
+    const marks = marksOf(t), sure = marks.filter((m) => seen.get(m) === 1), holders = (m: string) => ledger.accounts.filter((a) => !mine.has(a.id) && carries(a, m));
+    const known = provable(t) ? marks.map((m) => holders(m)[0]).find((a) => !!a) : undefined;
+    if (!provable(t)) {
+      // Nothing says which one it is. The same sum under the same name is taken as here already; it changes, closes and zeroes nothing.
+      const here = ledger.accounts.find((a) => !mine.has(a.id) && a.active && carries(a, t.fingerprint) && (t.balance === null || Math.abs((a.figure.amount ?? Infinity) - t.balance) <= 1));
+      if (here) {
+        mine.add(here.id);
+        res.ignored.push(t.creditor);
+        continue;
       }
-      target.note = [target.note, statusNote(t, report.bureau)].filter(Boolean).join(" · ");
-      res.updated.push(target.id);
+    }
+    if (known) {
+      mine.add(known.id);
+      // Known only by a mark that one line of this report and one account here have.
+      if (!sure.some((m) => { const h = ledger.accounts.filter((a) => carries(a, m)); return h.length === 1 && h[0] === known; })) {
+        res.ignored.push(t.creditor);
+        continue;
+      }
+      known.lines = [...new Set([...(known.lines ?? []), ...sure])];
+      if (t.original_balance !== null) known.original ??= t.original_balance;
+      const note = statusNote(t, report.bureau), newer = !known.figure.as_of || asOf(t) >= known.figure.as_of;
+      if (!known.note?.includes(note)) known.note = [known.note, note].filter(Boolean).join(" · ");
+      if (!newer || known.connection_id || t.balance === null) {
+        res.ignored.push(t.creditor);
+        continue;
+      }
+      known.figure = figure(t);
+      if (t.monthly_payment !== null) known.min_payment = t.monthly_payment;
+      // Closed with nothing owed: over. Closed and owed (a charge-off): the debt is real.
+      known.active = t.open_closed !== "closed" || t.balance > 0;
+      known.updated_at = at;
+      (known.active ? res.updated : res.closed).push(known.id);
       continue;
     }
+    if (t.balance === null && t.open_closed === "open") res.unknown.push(t.creditor);
     if ((t.balance ?? 0) <= 0) {
       res.ignored.push(t.creditor);
       continue;
     }
+    const like = looksLike(ledger, t, mine);
     const acc: Account = {
       id: newId(now),
       owner: "owner",
@@ -108,7 +127,10 @@ export function applyBureau(ledger: Ledger, report: CreditReport, now: Date, ent
       subtype: subtypeFor(t),
       institution: redact(t.original_creditor ? `${t.creditor} (for ${t.original_creditor})` : t.creditor),
       last4: null,
-      figure: { amount: t.balance, as_of: asOf(t), source: "bureau", confidence: "high", entered_by: enteredBy, entered_at: at },
+      figure: figure(t),
+      ...(like ? { like: like.id } : {}),
+      lines: marks,
+      ...(t.original_balance !== null ? { original: t.original_balance } : {}),
       apr_pct: null,
       apr_text: null,
       min_payment: t.monthly_payment,
@@ -123,40 +145,16 @@ export function applyBureau(ledger: Ledger, report: CreditReport, now: Date, ent
       has_secret_number: false,
     };
     ledger.accounts.push(acc);
-    taken.add(acc.id);
+    mine.add(acc.id);
     res.created.push(acc.id);
     raiseFlag(ledger, now, {
       kind: "new_tradeline",
       account_id: acc.id,
       owner: "owner",
       key: `new_tradeline:${t.fingerprint}`,
-      title: `${t.creditor} is on your ${report.bureau} report and not in the vault`,
-      detail: `Balance $${Math.round(t.balance ?? 0).toLocaleString("en-US")} as of ${asOf(t)}. Added under the owner; re-tag the owner or merge it into an existing account.`,
+      title: `${t.creditor} is on your ${report.bureau} report`,
+      detail: `Balance $${Math.round(t.balance ?? 0).toLocaleString("en-US")} as of ${asOf(t)}. ${like ? `It looks the same as ${like.institution}, so it is in no total until you say if it is.` : "It was not here, so it was added as yours. Open it to say whose it is."}`,
     });
-  }
-
-  // Closed tradelines: close the matching account; never create.
-  // Charge-offs and collections (closed but owed) match before the zero-balance history rows.
-  const closed = report.tradelines.filter((t) => t.open_closed === "closed" && !open.includes(t)).sort((a, b) => (b.balance ?? 0) - (a.balance ?? 0));
-  for (const t of closed) {
-    const alias = ALIASES.find((x) => x.creditor.test(t.creditor));
-    const target = alias ? ledger.accounts.find((a) => a.kind === "liability" && !taken.has(a.id) && alias.institution.test(a.institution.toLowerCase())) : null;
-    if (!target) {
-      res.ignored.push(t.creditor);
-      continue;
-    }
-    taken.add(target.id);
-    if ((t.balance ?? 0) === 0) {
-      target.active = false;
-      target.figure = { amount: 0, as_of: asOf(t), source: "bureau", confidence: "high", entered_by: enteredBy, entered_at: at };
-    } else {
-      // Closed but owed (a charge-off): the debt is real, the account is not usable.
-      target.figure = { amount: t.balance, as_of: asOf(t), source: "bureau", confidence: "high", entered_by: enteredBy, entered_at: at };
-      target.active = true;
-    }
-    target.note = [target.note, statusNote(t, report.bureau)].filter(Boolean).join(" · ");
-    target.updated_at = at;
-    res.closed.push(target.id);
   }
   return res;
 }

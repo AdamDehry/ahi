@@ -1,6 +1,6 @@
 /* ============================================================
    phone-idle-working.test.ts — the phone leg's idle fuse learns "working"
-   (always-on slice 1, goal A2; the follow-up fenced off in voice-call-drop §6).
+   (src/voice/floor.ts).
 
    Before: the idle timer was re-armed by caller speech and by audio sent to
    the caller only. A turn silent for idleMs — Michael running tools — got

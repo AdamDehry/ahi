@@ -1,10 +1,11 @@
+import { fetchAs, WRONG_USER_STATUS } from "./as";
 import type { SentAnswer } from "./answers";
 import { t } from "../i18n";
-import type { Bill, BillSettings, Clip, CostEntry, FileEntry, McFile, McL2Entry, McL3Detail, MessageEvent, UserPublic } from "./types";
+import type { Bill, BillSettings, Clip, CostEntry, FileEntry, McFile, McL2Entry, McL3Detail, MessageAbout, MessageEvent, UserPublic } from "./types";
 
 async function getJson<T>(url: string): Promise<T | null> {
   try {
-    const res = await fetch(url);
+    const res = await fetchAs(url);
     if (!res.ok) return null;
     return (await res.json()) as T;
   } catch {
@@ -15,7 +16,7 @@ async function getJson<T>(url: string): Promise<T | null> {
 /** GET JSON, never from the HTTP cache; null on any failure. */
 export async function getFresh<T>(url: string): Promise<T | null> {
   try {
-    const r = await fetch(url, { cache: "no-store" });
+    const r = await fetchAs(url, { cache: "no-store" });
     return r.ok ? ((await r.json()) as T) : null;
   } catch {
     return null;
@@ -26,44 +27,48 @@ export async function getFresh<T>(url: string): Promise<T | null> {
 // (vite.config.ts), so the ahi_token cookie set by /ui/login flows on every
 // request including the WS upgrade.
 
-export async function login(token: string): Promise<UserPublic | null> {
+export async function login(token: string, signal?: AbortSignal): Promise<UserPublic | null> {
   const res = await fetch("/ui/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token }),
+    signal,
   });
   // A refused token is null; anything else that fails (server down, tunnel error) throws, so the
   // sign-in screen can tell "unavailable" apart from "not recognized".
   if (res.status === 401 || res.status === 403) return null;
   if (!res.ok) throw new Error(`sign-in unavailable (${res.status})`);
-  const body = await res.json().catch(() => null);
-  return body?.user ?? null;
+  return ((await res.json()) as { user?: UserPublic }).user ?? null;
 }
 
-export async function fetchSession(): Promise<UserPublic | null> {
+/** Who is signed in; null = nobody, undefined = the gateway could not be asked. */
+export async function fetchSession(): Promise<UserPublic | null | undefined> {
   try {
     const res = await fetch("/ui/session");
-    if (!res.ok) return null;
+    if (res.status === 401 || res.status === 403) return null;
+    if (!res.ok) return undefined;
     const body = await res.json();
     return body.user ?? null;
+  } catch {
+    return undefined;
+  }
+}
+
+/** One conversation's last `limit` messages, or null when it could not be asked. */
+export async function fetchMessages(bot: string, limit = 200): Promise<MessageEvent[] | null> {
+  try {
+    const res = await fetchAs(`/ui/messages?bot=${encodeURIComponent(bot)}&limit=${limit}`);
+    const body: unknown = res.ok ? await res.json() : null;
+    return Array.isArray(body) ? body : null;
   } catch {
     return null;
   }
 }
-
-export async function logout(): Promise<void> {
-  await fetch("/ui/logout", { method: "POST" }).catch(() => {});
-}
-
-/** Deepen one thread's history. The WS `history` frame only carries the
- *  last 100 messages across ALL bots — this backfills a single bot when
- *  its thread is opened. */
-export async function fetchMessages(bot: string, limit = 200): Promise<MessageEvent[]> {
+/** What was deleted lately, here or on another device. */
+export async function fetchDeleted(): Promise<Array<{ bot: string; id: string }>> {
   try {
-    const res = await fetch(`/ui/messages?bot=${encodeURIComponent(bot)}&limit=${limit}`);
-    if (!res.ok) return [];
-    const body = await res.json();
-    return Array.isArray(body) ? body : [];
+    const res = await fetchAs("/app/messages/gone");
+    return res.ok ? (((await res.json()) as { gone?: Array<{ bot: string; id: string }> }).gone ?? []) : [];
   } catch {
     return [];
   }
@@ -76,7 +81,10 @@ export type SendResult =
   | { ok: false; kind: "rejected"; error: string }
   /** The request never got an answer (offline, tunnel blip) — keep the
    *  message queued and flush on reconnect. */
-  | { ok: false; kind: "network" };
+  | { ok: false; kind: "network" }
+  /** The gateway says this browser is now signed in as someone else (another tab did it): nothing was
+   *  stored. Keep the message for its owner and re-check the session. */
+  | { ok: false; kind: "wrong-user" };
 
 // ── Tool pages (contract: AUDIT.md §2.1 — all cookie-authed) ─────────
 
@@ -192,8 +200,11 @@ export function deleteCostCategoryApi(key: string) {
   return jsonOp(`/ui/cost-categories/${encodeURIComponent(key)}`, "DELETE");
 }
 
+/** The list went on from a copy of that day; `kept`: the damaged one is still there. */
+export let costsFromCopy: { day: string; kept: boolean } | null = null;
 export async function fetchCosts(): Promise<CostEntry[]> {
-  const body = await getJson<{ entries?: CostEntry[] }>("/ui/costs");
+  const body = await getJson<{ entries?: CostEntry[]; from_copy?: typeof costsFromCopy }>("/ui/costs");
+  costsFromCopy = body?.from_copy ?? null;
   return body?.entries ?? [];
 }
 
@@ -238,7 +249,7 @@ export async function deleteCost(id: string): Promise<boolean> {
  */
 export type VoiceUploadResult =
   | { ok: true; transcript?: string }
-  | { ok: false; kind: "rejected" | "network"; status?: number; error: string };
+  | { ok: false; kind: "rejected" | "network" | "wrong-user"; status?: number; error: string };
 
 /**
  * A status the same request could survive next time. 401 belongs here: the
@@ -264,6 +275,9 @@ export async function uploadVoiceNote(
   blob: Blob,
   durationSec: number,
   clientMessageId: string,
+  /** The user this note belongs to: the gateway refuses it if someone else is signed in by now. */
+  as?: string,
+  about?: MessageAbout,
 ): Promise<VoiceUploadResult> {
   const form = new FormData();
   form.append("audio", blob, "voice-note.webm");
@@ -275,6 +289,8 @@ export async function uploadVoiceNote(
   // "Sending…" forever and every later sweep queued behind it.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), voiceUploadTimeoutMs(blob.size));
+  if (as) form.append("as", as);
+  if (about) form.append("source", JSON.stringify(about));
   try {
     const res = await fetch("/ui/voice-send", { method: "POST", body: form, signal: controller.signal });
     const body = await res.json().catch(() => ({}));
@@ -282,7 +298,7 @@ export async function uploadVoiceNote(
       const error = (body as { error?: string }).error || `HTTP ${res.status}`;
       return {
         ok: false,
-        kind: isRetryableStatus(res.status) ? "network" : "rejected",
+        kind: res.status === WRONG_USER_STATUS ? "wrong-user" : isRetryableStatus(res.status) ? "network" : "rejected",
         status: res.status,
         error,
       };
@@ -332,13 +348,27 @@ export function fetchFitnessDay(id: string): Promise<McL3Detail | null> {
 
 export interface BotSettings {
   name: string;
+  /** The agent's brain: a Claude id, or "codex:…" / "gemini:…" (gateway runtimes/types.ts). */
   model: string;
   voice: string;
+  /** Runtimes this agent may think on (absent on an older gateway = Claude only). */
+  runtimes?: string[];
+}
+
+/** One runtime's models, refreshed by the gateway from the runtime itself. */
+export interface ModelGroup {
+  runtime: string;
+  label: string;
+  /** quick = shown in the chat's brain switch (newest generation + Gemini's Auto); Settings shows them all. */
+  models: Array<{ value: string; label: string; quick?: boolean }>;
+  source: string;
 }
 
 export interface SettingsPayload {
   bots: BotSettings[];
   availableModels: string[];
+  /** Grouped by provider (Claude / Codex / Gemini); absent on an older gateway. */
+  modelGroups?: ModelGroup[];
   // `bots` limits a group to specific agents (e.g. ElevenLabs is
   // michael-only); absent = available to every bot.
   voiceGroups: Array<{ label: string; voices: string[]; bots?: string[] }>;
@@ -398,6 +428,9 @@ export async function sendMessage(
   clientMessageId: string,
   attachmentIds?: string[],
   answers?: SentAnswer[],
+  /** The user this message belongs to: the gateway refuses it if someone else is signed in by now. */
+  as?: string,
+  about?: MessageAbout,
 ): Promise<SendResult> {
   try {
     const res = await fetch("/app/send", {
@@ -411,9 +444,14 @@ export async function sendMessage(
         clientMessageId,
         ...(attachmentIds?.length ? { attachments: attachmentIds } : {}),
         ...(answers?.length ? { answers } : {}),
+        ...(as ? { as } : {}),
+        ...(about ? { source: about } : {}),
       }),
     });
     if (!res.ok) {
+      if (res.status === WRONG_USER_STATUS) return { ok: false, kind: "wrong-user" };
+      // A gateway that is restarting or signed out has not refused the message: keep it and try again.
+      if (isRetryableStatus(res.status)) return { ok: false, kind: "network" };
       const err = await res.json().catch(() => ({}));
       return { ok: false, kind: "rejected", error: err.error || `HTTP ${res.status}` };
     }
@@ -436,6 +474,7 @@ export async function stopMessage(bot: string): Promise<boolean> {
   }
 }
 
+/** True only when the gateway actually steered (it does not while a voice note's words are still coming in). */
 export async function steerMessage(bot: string): Promise<boolean> {
   try {
     const res = await fetch("/app/steer", {
@@ -443,7 +482,9 @@ export async function steerMessage(bot: string): Promise<boolean> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ bot }),
     });
-    return res.ok;
+    if (!res.ok) return false;
+    const body = (await res.json().catch(() => ({}))) as { steered?: boolean };
+    return body.steered !== false; // an older gateway that says nothing steered as it always did
   } catch {
     return false;
   }
@@ -457,22 +498,49 @@ export async function fetchBills(): Promise<{ bills: Bill[]; settings: BillSetti
 
 export type BillPayload = Partial<Omit<Bill, "id" | "createdAt" | "updatedAt" | "updatedBy">>;
 
-async function billJson(url: string, method: string, body?: unknown): Promise<{ ok: boolean; error?: string }> {
+/** JSON request → `{ ok, error? }` plus whatever the server sent back on success. Never throws. */
+type JsonResult<T> = { ok: boolean; error?: string } & Partial<T>;
+
+export async function requestJson<T extends object = object>(url: string, method: string, body?: unknown): Promise<JsonResult<T>> {
   try {
     const res = await fetch(url, {
       method,
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (res.ok) return { ok: true };
-    const j = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, error: j.error || t("chat.errFailedStatus", { status: String(res.status) }) };
+    const j = (await res.json().catch(() => ({}))) as JsonResult<T>;
+    if (res.ok) return { ...j, ok: true };
+    return { ok: false, error: j.error || t("chat.errFailedStatus", { status: String(res.status) }) } as JsonResult<T>;
   } catch {
-    return { ok: false, error: t("chat.errOfflineTryAgain") };
+    return { ok: false, error: t("chat.errOfflineTryAgain") } as JsonResult<T>;
   }
 }
 
+const billJson = (url: string, method: string, body?: unknown) => requestJson(url, method, body);
 export const createBill = (b: BillPayload) => billJson("/app/bills", "POST", b);
 export const updateBill = (id: string, b: BillPayload) => billJson(`/app/bills/${encodeURIComponent(id)}`, "PUT", b);
 export const deleteBill = (id: string) => billJson(`/app/bills/${encodeURIComponent(id)}`, "DELETE");
 export const saveBillSettings = (s: Partial<BillSettings>) => billJson("/app/bills/settings", "PUT", s);
+
+/** Which brain this chat with an agent thinks on (gateway /ui/brain). */
+export interface BrainState {
+  bot: string;
+  value: string;
+  label: string;
+  runtime: string;
+  /** "chat" = switched in this chat · "agent" = the agent's Settings default · "none" = Claude, as always. */
+  source: "chat" | "agent" | "none";
+  agentDefault: string;
+  canSwitch: boolean;
+  modelGroups?: ModelGroup[];
+}
+
+export function fetchBrain(bot: string): Promise<BrainState | null> {
+  return getJson<BrainState>(`/ui/brain?bot=${encodeURIComponent(bot)}`);
+}
+
+/** Switch this chat's brain (null = back to the agent's default). Returns the new state or an error line. */
+export async function setBrain(bot: string, value: string | null): Promise<BrainState | { error: string }> {
+  const r = await requestJson<BrainState>("/ui/brain", "POST", { bot, value });
+  return r.ok ? (r as BrainState) : { error: r.error ?? "Failed" };
+}

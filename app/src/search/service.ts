@@ -242,6 +242,11 @@ export class SearchService {
     }
   }
 
+  /** What a search from before found, while it is kept. Never asks anybody again. */
+  known(kind: SearchKind, rawQuery: string): SearchResults | null {
+    return this.cached(`${kind}:${normalizeQuery(String(rawQuery ?? "").replace(/\s+/g, " ").trim())}`);
+  }
+
   /**
    * Run one search for `userId` (rate-limited per user; `by` is who asked —
    * the user or an agent acting for them). The query keeps its own casing in

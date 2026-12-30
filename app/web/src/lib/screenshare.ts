@@ -17,8 +17,8 @@ import { sendVoiceControl } from "./voicebus";
    tells the gateway, and the gateway drops the frame. No clicking or control
    of any kind exists on this path.
 
-   SCREEN WATCH (10/30, src/voice/screen-watch.ts). Michael now sees the
-   frames through what the owner says, not one at the end, so this side sends the
+   SCREEN WATCH (src/voice/screen-watch.ts). Michael sees the
+   frames through what is said, not one at the end, so this side sends the
    moments that matter: a 48x27 thumbnail is checked every 250 ms against the
    last frame SENT; a big change (a click, a page change: 6%+ of the screen)
    goes out within ~300 ms, any smaller change (the pointer moving onto
@@ -28,7 +28,7 @@ import { sendVoiceControl } from "./voicebus";
    drop near-duplicates. Clicks in other apps are invisible to a web page;
    the change they make on screen is what is caught.
 
-   B5 (10/14): every share attempt carries a generation. Stopping — the STOP
+   Every share attempt carries a generation. Stopping — the STOP
    button, hang-up, unmount — bumps it even while the browser's picker is
    still open, so a picker accepted AFTER the call ended stops the tracks it
    was handed and installs nothing. Each control and frame also names the
@@ -157,6 +157,8 @@ let generation = 0;
 export function isSharingScreen(): boolean {
   return share !== null;
 }
+/** The screen being shared, for a small picture of it in the call. */
+export const sharedStream = (): MediaStream | null => share?.stream ?? null;
 
 /**
  * Open the browser's picker and start sharing. Resolves true once sharing,
@@ -288,7 +290,7 @@ function grab(s: Share, bot: string): void {
   s.encoding = true;
   let settled = false;
   // A browser that never calls back (a lost toBlob or read) must not stall capture: after 5 s the
-  // lock is released and this frame's late callbacks are ignored (Codex r3).
+  // lock is released and this frame's late callbacks are ignored.
   const deadline = window.setTimeout(() => release(false), ENCODE_DEADLINE_MS);
   const release = (sentOk: boolean): void => {
     if (settled) return;

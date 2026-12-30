@@ -51,6 +51,7 @@ export const en = {
   "connections.detailsOf": "{name} details",
   "connections.closeDetails": "Close details",
   "connections.note": "You choose the accounts, access, and agents for every connection. Keys stay on the server; this page only shows status.",
+  "connections.noServer": "Couldn't reach the server — try again.",
 } satisfies Record<string, string>;
 
 export const he: Record<keyof typeof en, string> = {
@@ -105,4 +106,5 @@ export const he: Record<keyof typeof en, string> = {
   "connections.detailsOf": "פרטי {name}",
   "connections.closeDetails": "סגירת הפרטים",
   "connections.note": "אתם בוחרים את החשבונות, ההרשאות והסוכנים לכל חיבור. המפתחות נשארים בשרת; הדף הזה רק מציג מצב.",
+  "connections.noServer": "לא הצלחנו להגיע לשרת — נסו שוב.",
 };

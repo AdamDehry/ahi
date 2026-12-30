@@ -18,6 +18,8 @@
  * rows and 10 pictures.
  */
 
+import { isIP } from "node:net";
+
 export type SearchKind = "web" | "images";
 export type ProviderName = "serper" | "serpapi";
 
@@ -29,6 +31,8 @@ export interface WebResult {
   domain: string;
   /** A favicon URL; served to the app through the image proxy only. */
   favicon?: string;
+  /** A picture of the page, when the search had one; served through the image proxy only. */
+  image?: string;
   date?: string;
 }
 
@@ -112,25 +116,26 @@ export function domainOf(u: string): string {
 
 /** Serper returns no favicons; Google's favicon service has one for any domain. */
 export function faviconFor(domain: string): string | undefined {
-  return domain ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64` : undefined;
+  return domain && !isIP(domain) ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64` : undefined;
 }
 
 function posInt(n: unknown): number | undefined {
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
 }
 
-function webRow(r: Record<string, unknown>, favicon: unknown): WebResult | null {
+function webRow(r: Record<string, unknown>, favicon: unknown, picture: unknown): WebResult | null {
   const link = safeHttpUrl(r?.link);
   if (!link) return null;
   const domain = domainOf(link);
   const icon = safeHttpUrl(favicon) ?? faviconFor(domain);
-  const date = clip(r.date, 40) || undefined;
+  const date = clip(r.date, 40) || undefined, image = safeHttpUrl(picture);
   return {
     title: clip(r.title, 200) || domain,
     link,
     snippet: clip(r.snippet, 300),
     domain,
     ...(icon ? { favicon: icon } : {}),
+    ...(image ? { image } : {}),
     ...(date ? { date } : {}),
   };
 }
@@ -166,7 +171,7 @@ function collect<T>(rows: unknown, make: (r: Record<string, unknown>) => T | nul
 /** Serper body → the card's shape. Tolerates missing fields. */
 export function normalizeSerper(kind: SearchKind, query: string, raw: unknown): SearchResults {
   const body = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  if (kind === "web") return { kind, query, web: collect(body.organic, (r) => webRow(r, undefined), MAX_WEB) };
+  if (kind === "web") return { kind, query, web: collect(body.organic, (r) => webRow(r, undefined, r.imageUrl), MAX_WEB) };
   return {
     kind,
     query,
@@ -177,7 +182,7 @@ export function normalizeSerper(kind: SearchKind, query: string, raw: unknown): 
 /** SerpApi body → the card's shape. */
 export function normalizeSerpApi(kind: SearchKind, query: string, raw: unknown): SearchResults {
   const body = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  if (kind === "web") return { kind, query, web: collect(body.organic_results, (r) => webRow(r, r.favicon), MAX_WEB) };
+  if (kind === "web") return { kind, query, web: collect(body.organic_results, (r) => webRow(r, r.favicon, r.thumbnail), MAX_WEB) };
   return {
     kind,
     query,

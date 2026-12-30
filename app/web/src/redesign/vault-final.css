@@ -277,6 +277,8 @@
 .rd-page[data-page="vault"] .rd-page-actions { padding-top: 10px; }
 /* Finance dialogs (cost, bill, reminders) at FINAL's core modal measures: 520 wide, 12 px labels, 14 px fields. */
 :root:has(.rd-app) .vault-dialog-layer .modal.vault-dialog.fin-dialog { width: 520px; max-height: min(600px, calc(100dvh - 48px)); }
+/* Phone: never taller than the layer it is centred in, which the keyboard shortens. */
+:root:has(.rd-app.phone) .vault-dialog-layer .modal.vault-dialog.fin-dialog { max-height: min(600px, calc(100% - 16px)); }
 .vault-dialog-layer .fin-dialog .modal-field { margin-bottom: 18px; }
 .vault-dialog-layer .fin-dialog .modal-field > .mono-label { font-size: 12px; font-weight: 400; color: var(--text); margin-bottom: 7px; }
 .vault-dialog-layer .fin-dialog .modal-field input, .vault-dialog-layer .fin-dialog .modal-field select { min-height: 44px; font-size: 14px; padding: 11px 12px; border-radius: 8px; }

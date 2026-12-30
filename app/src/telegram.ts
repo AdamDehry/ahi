@@ -12,16 +12,19 @@ import { existsSync } from "fs";
 import { extname, basename } from "path";
 import { loadOffset, saveOffset } from "./polling-offset.js";
 import { lookupByChatId, lookupByUserId } from "./users.js";
+import { heldTurn } from "./app-next/turn.js";
+import { takeStudioLines } from "./studio/sentinel.js";
 import { resolveSentinelPath, takeBillLines, takeSentinelFiles } from "./chat-files/sentinel.js";
 import { withBotSlot, ConcurrencyCapError } from "./concurrency.js";
 import { drainStaleBacklog } from "./backlog-drain.js";
 import { trackTurn, UNTRACKED, type TrackedTurn } from "./turn-journal.js";
 import { isDiskFullError, notifyDegraded } from "./degraded-notifier.js";
 import { mediaRef, registerMedia, saveTelegramMediaFile, type MediaRef } from "./media-store.js";
+import { NOBODY } from "./person-names.js";
 
 /**
  * Resolve a telegram chat id to `{ userId, senderName }` for message
- * attribution. Falls back to `"unknown"` for both when the sender isn't
+ * attribution. Falls back to nobody, shown as "unknown", when the sender isn't
  * in users.json — the event is still persisted and broadcast, but lands
  * in the `unknown` bucket instead of polluting a real user's thread.
  */
@@ -29,7 +32,7 @@ function attribution(chatId: number): { userId: string; senderName: string } {
   const user = lookupByChatId(chatId);
   return user
     ? { userId: user.userId, senderName: user.name }
-    : { userId: "unknown", senderName: "unknown" };
+    : { userId: NOBODY, senderName: "unknown" };
 }
 
 function scopedStreamEvent(event: Record<string, unknown>, attr: { userId: string; senderName: string }): Record<string, unknown> {
@@ -46,7 +49,13 @@ export interface BotInstance {
 
 type ChatAction = "typing" | "record_voice" | "upload_voice" | "upload_document" | "upload_photo";
 
-function keepAction(ctx: Context, action: ChatAction): () => void {
+/** What sending a file takes: a chat that is being answered has it, and so does a reply taken up again after a restart. */
+export interface FileRoad {
+  replyWithChatAction(action: ChatAction): Promise<unknown>;
+  replyWithPhoto(file: InputFile): Promise<unknown>;
+  replyWithDocument(file: InputFile): Promise<unknown>;
+}
+function keepAction(ctx: Pick<FileRoad, "replyWithChatAction">, action: ChatAction): () => void {
   const interval = setInterval(() => {
     ctx.replyWithChatAction(action).catch(() => {});
   }, 4000);
@@ -96,10 +105,6 @@ function tagMessageForBot(
   return `[from: ${identity}]\n${message}`;
 }
 
-// a learning agent sends PDF transcription for long responses
-const PDF_TRANSCRIPTION_BOTS = new Set<string>([]);
-const PDF_THRESHOLD_CHARS = 1500;
-
 // Zali: don't voice-respond if response contains code
 function containsCode(text: string): boolean {
   return /```[\s\S]*?```/.test(text) || /`[^`]+`/.test(text) && text.split("`").length > 4;
@@ -113,7 +118,7 @@ function shouldVoiceRespond(botName: string, response: string, inputWasVoice: bo
     // Zali: voice only if input was voice AND response is conversational (no code)
     return inputWasVoice && !containsCode(response);
   }
-  // a learning agent, Miriam: always voice regardless of input
+  // Miriam: always voice regardless of input
   if (ALWAYS_VOICE_BOTS.has(botName)) {
     return true;
   }
@@ -124,7 +129,8 @@ function shouldVoiceRespond(botName: string, response: string, inputWasVoice: bo
 /**
  * Scan the agent response for `[[send_file: /abs/path]]` sentinels, upload
  * each referenced file to Telegram (as photo for images, document otherwise),
- * and return the response with the sentinel lines stripped.
+ * and return the response with the sentinel lines stripped. `unsent`: one
+ * short line for him where a file was not there or could not be sent.
  *
  * Contract with agents: place the sentinel on its own line. Only absolute
  * paths are accepted — relative paths are ignored (and stripped) to avoid
@@ -137,11 +143,12 @@ const SEND_FILE_RE = /^[ \t]*\[\[send_file:\s*([^\]\n]+?)\s*\]\][ \t]*$/gm;
 const PHOTO_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 
 export async function deliverSentinelFiles(
-  ctx: Context,
+  ctx: FileRoad,
   botName: string,
   response: string,
-): Promise<string> {
+): Promise<{ text: string; unsent: string | null }> {
   const paths: string[] = [];
+  let failed = 0;
   // Collect all matches first so we can strip them in one pass
   let match: RegExpExecArray | null;
   const re = new RegExp(SEND_FILE_RE.source, "gm");
@@ -150,10 +157,10 @@ export async function deliverSentinelFiles(
     if (p.startsWith("/") && existsSync(p)) {
       paths.push(p);
     } else {
+      failed++;
       console.warn(`[${botName}] send_file sentinel ignored (not abs or missing): ${p}`);
     }
   }
-  if (paths.length === 0) return response;
 
   // Strip ALL sentinel lines (even ones whose paths we rejected) so the user
   // never sees the internal syntax.
@@ -173,12 +180,13 @@ export async function deliverSentinelFiles(
       }
       console.log(`[${botName}] Delivered file: ${path}`);
     } catch (err) {
+      failed++;
       console.error(`[${botName}] Failed to send file ${path}:`, err);
     } finally {
       stopAction();
     }
   }
-  return cleaned;
+  return { text: cleaned, unsent: failed ? `${failed > 1 ? `${failed} files` : "The file"} could not be sent here.` : null };
 }
 
 /**
@@ -188,67 +196,6 @@ export async function deliverSentinelFiles(
  */
 function appReplyText(response: string, bot: string, userId: string): string {
   return takeSentinelFiles(response, { userId, admin: lookupByUserId(userId)?.admin, bot });
-}
-
-function generatePdfBuffer(title: string, text: string): Buffer {
-  // Minimal PDF generation — plain text content
-  const escapedText = text
-    .replace(/\\/g, "\\\\")
-    .replace(/\(/g, "\\(")
-    .replace(/\)/g, "\\)");
-
-  // Split into lines that fit ~80 chars
-  const lines: string[] = [];
-  for (const paragraph of escapedText.split("\n")) {
-    if (paragraph.length === 0) {
-      lines.push("");
-      continue;
-    }
-    const words = paragraph.split(" ");
-    let current = "";
-    for (const word of words) {
-      if (current.length + word.length + 1 > 80) {
-        lines.push(current);
-        current = word;
-      } else {
-        current = current ? current + " " + word : word;
-      }
-    }
-    if (current) lines.push(current);
-  }
-
-  const textLines = lines
-    .map((line, i) => `BT /F1 10 Tf 50 ${750 - i * 14} Td (${line}) Tj ET`)
-    .join("\n");
-
-  const content = `1 0 obj
-<< /Type /Catalog /Pages 2 0 R >>
-endobj
-2 0 obj
-<< /Type /Pages /Kids [3 0 R] /Count 1 >>
-endobj
-3 0 obj
-<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
-endobj
-4 0 obj
-<< /Length ${textLines.length} >>
-stream
-${textLines}
-endstream
-endobj
-5 0 obj
-<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
-endobj
-xref
-0 6
-0000000000 65535 f
-trailer
-<< /Size 6 /Root 1 0 R >>
-startxref
-0
-%%EOF`;
-
-  return Buffer.from(`%PDF-1.4\n${content}`, "utf-8");
 }
 
 function estimateVoiceDurationSec(text: string): number {
@@ -329,7 +276,8 @@ export async function sendResponse(
   // and strip the sentinel lines from what the user sees. If the response
   // becomes empty after stripping (agent sent only a file, no prose), we're
   // already done.
-  response = await deliverSentinelFiles(ctx, botName, response);
+  const { text, unsent } = await deliverSentinelFiles(ctx, botName, response);
+  response = [text, unsent].filter(Boolean).join("\n\n");
   if (!response.trim()) {
     return result;
   }
@@ -340,7 +288,7 @@ export async function sendResponse(
     try {
       // Format response for voice: clean speech + structured text summary
       const { speakable, textSummary } = formatForVoice(response);
-      const mediaUserId = userId || (ctx.chat ? attribution(ctx.chat.id).userId : "unknown");
+      const mediaUserId = userId || (ctx.chat ? attribution(ctx.chat.id).userId : NOBODY);
 
       // Telegram voice caption limit is 1024 chars
       const CAPTION_LIMIT = 1024;
@@ -396,21 +344,6 @@ export async function sendResponse(
       if (textSummary && textSummary.length > CAPTION_LIMIT) {
         await ctx.replyWithChatAction("typing").catch(() => {});
         await sendChunkedText(ctx, textSummary, 4000);
-      }
-
-      // PDF transcription for long responses (agents in PDF_TRANSCRIPTION_BOTS)
-      if (PDF_TRANSCRIPTION_BOTS.has(botName) && response.length > PDF_THRESHOLD_CHARS) {
-        const stopDoc = keepAction(ctx, "upload_document");
-        let pdf;
-        try {
-          pdf = generatePdfBuffer(`${botName} — Response`, response);
-        } finally {
-          stopDoc();
-        }
-        await ctx.replyWithDocument(
-          new InputFile(pdf, `${botName}-response.pdf`),
-          { caption: "Full transcription" }
-        );
       }
 
       return result;
@@ -637,7 +570,8 @@ export function createBot(botCfg: BotConfig, gatewayCfg: GatewayConfig): BotInst
         const prompt = tagMessageForBot(transcription.text, name, ctx, gatewayCfg);
         turn = trackTurn({ bot: name, userId: voiceAttr.userId, chatId, surface: "telegram", inputWasVoice: true, messageId: inEvent.meta?.messageId ?? null, prompt, said: transcription.text, startedAt: now });
         const result = await withBotSlot(name, () =>
-          invokeAgent({
+          heldTurn(lookupByUserId(voiceAttr.userId), name, undefined, (held) => invokeAgent({
+            ...held,
             chatId,
             botName: name,
             message: prompt,
@@ -646,7 +580,7 @@ export function createBot(botCfg: BotConfig, gatewayCfg: GatewayConfig): BotInst
             model,
             onStreamEvent: (e) => broadcastEvent(scopedStreamEvent(e, voiceAttr)),
             thread: { userId: voiceAttr.userId, excludeMessageId: inEvent.meta?.messageId ?? null },
-          }),
+          })),
         );
 
         // LOST-OUTBOUND FIX: persist the reply BEFORE attempting
@@ -657,7 +591,7 @@ export function createBot(botCfg: BotConfig, gatewayCfg: GatewayConfig): BotInst
         // handler) and is upgraded in place to voice once TTS succeeds — the
         // dashboard's P0 upsert pattern.
         // Bill lines are applied once and never reach either surface.
-        result.response = takeBillLines(result.response, { userId: voiceAttr.userId, bot: name });
+        result.response = takeStudioLines(takeBillLines(result.response, { userId: voiceAttr.userId, bot: name, may: result.may }), { userId: voiceAttr.userId, bot: name, may: result.may });
         const outRecord: MessageEvent = { type: "message", bot: name, direction: "out", contentType: "text", text: appReplyText(result.response, name, voiceAttr.userId), timestamp: new Date().toISOString(), chatId, userId: voiceAttr.userId, senderName: voiceAttr.senderName, source: "telegram" };
         if (outRecord.text) broadcast(outRecord); // stamps meta.messageId for the voice upgrade below
         turn.done(); // the reply is in the thread — a restart from here must not redo the turn
@@ -708,21 +642,23 @@ export function createBot(botCfg: BotConfig, gatewayCfg: GatewayConfig): BotInst
     const message = ctx.message.text;
     const chatId = ctx.chat.id;
 
-    console.log(`[${name}] ${chatId}: ${message.substring(0, 100)}`);
+    console.log(`[${name}] ${chatId}: a message of ${message.length} characters`);
 
     // Track for dashboard
     const now = new Date().toISOString();
     if (instance) { instance.lastChatId = chatId; instance.lastMessageTime = now; }
     const textAttr = attribution(chatId);
     const inEvent: MessageEvent = { type: "message", bot: name, direction: "in", contentType: "text", text: message, timestamp: now, chatId, userId: textAttr.userId, senderName: textAttr.senderName, source: "telegram" };
-    broadcast(inEvent);
-    const prompt = tagMessageForBot(message, name, ctx, gatewayCfg);
-    const turn = trackTurn({ bot: name, userId: textAttr.userId, chatId, surface: "telegram", inputWasVoice: false, messageId: inEvent.meta?.messageId ?? null, prompt, said: message, startedAt: now });
+    let turn: TrackedTurn = UNTRACKED;
 
     const stopTyping = keepAction(ctx, "typing");
     try {
+      broadcast(inEvent); // inside: a message that could not be stored is answered with "try again", not with silence
+      const prompt = tagMessageForBot(message, name, ctx, gatewayCfg);
+      turn = trackTurn({ bot: name, userId: textAttr.userId, chatId, surface: "telegram", inputWasVoice: false, messageId: inEvent.meta?.messageId ?? null, prompt, said: message, startedAt: now });
       const result = await withBotSlot(name, () =>
-        invokeAgent({
+        heldTurn(lookupByUserId(textAttr.userId), name, undefined, (held) => invokeAgent({
+            ...held,
           chatId,
           botName: name,
           message: prompt,
@@ -731,10 +667,10 @@ export function createBot(botCfg: BotConfig, gatewayCfg: GatewayConfig): BotInst
           model,
           onStreamEvent: (e) => broadcastEvent(scopedStreamEvent(e, textAttr)),
           thread: { userId: textAttr.userId, excludeMessageId: inEvent.meta?.messageId ?? null },
-        }),
+        })),
       );
 
-      result.response = takeBillLines(result.response, { userId: textAttr.userId, bot: name });
+      result.response = takeStudioLines(takeBillLines(result.response, { userId: textAttr.userId, bot: name, may: result.may }), { userId: textAttr.userId, bot: name, may: result.may });
       const shown = appReplyText(result.response, name, textAttr.userId);
       if (shown) broadcast({ type: "message", bot: name, direction: "out", contentType: "text", text: shown, timestamp: new Date().toISOString(), chatId, userId: textAttr.userId, senderName: textAttr.senderName, source: "telegram" });
       turn.done();
@@ -807,7 +743,8 @@ export function createBot(botCfg: BotConfig, gatewayCfg: GatewayConfig): BotInst
       const prompt = tagMessageForBot(message, name, ctx, gatewayCfg);
       turn = trackTurn({ bot: name, userId: photoAttr.userId, chatId, surface: "telegram", inputWasVoice: false, messageId: inEvent.meta?.messageId ?? null, prompt, said: caption || "[photo]", startedAt: now });
       const result = await withBotSlot(name, () =>
-        invokeAgent({
+        heldTurn(lookupByUserId(photoAttr.userId), name, undefined, (held) => invokeAgent({
+            ...held,
           chatId,
           botName: name,
           message: prompt,
@@ -816,10 +753,10 @@ export function createBot(botCfg: BotConfig, gatewayCfg: GatewayConfig): BotInst
           model,
           onStreamEvent: (e) => broadcastEvent(scopedStreamEvent(e, photoAttr)),
           thread: { userId: photoAttr.userId, excludeMessageId: inEvent.meta?.messageId ?? null },
-        }),
+        })),
       );
 
-      result.response = takeBillLines(result.response, { userId: photoAttr.userId, bot: name });
+      result.response = takeStudioLines(takeBillLines(result.response, { userId: photoAttr.userId, bot: name, may: result.may }), { userId: photoAttr.userId, bot: name, may: result.may });
       const shown = appReplyText(result.response, name, photoAttr.userId);
       if (shown) broadcast({ type: "message", bot: name, direction: "out", contentType: "text", text: shown, timestamp: new Date().toISOString(), chatId, userId: photoAttr.userId, senderName: photoAttr.senderName, source: "telegram" });
       turn.done();
@@ -894,7 +831,8 @@ export function createBot(botCfg: BotConfig, gatewayCfg: GatewayConfig): BotInst
       const prompt = tagMessageForBot(message, name, ctx, gatewayCfg);
       turn = trackTurn({ bot: name, userId: docAttr.userId, chatId, surface: "telegram", inputWasVoice: false, messageId: inEvent.meta?.messageId ?? null, prompt, said: caption || `[${doc.file_name}]`, startedAt: now });
       const result = await withBotSlot(name, () =>
-        invokeAgent({
+        heldTurn(lookupByUserId(docAttr.userId), name, undefined, (held) => invokeAgent({
+            ...held,
           chatId,
           botName: name,
           message: prompt,
@@ -903,10 +841,10 @@ export function createBot(botCfg: BotConfig, gatewayCfg: GatewayConfig): BotInst
           model,
           onStreamEvent: (e) => broadcastEvent(scopedStreamEvent(e, docAttr)),
           thread: { userId: docAttr.userId, excludeMessageId: inEvent.meta?.messageId ?? null },
-        }),
+        })),
       );
 
-      result.response = takeBillLines(result.response, { userId: docAttr.userId, bot: name });
+      result.response = takeStudioLines(takeBillLines(result.response, { userId: docAttr.userId, bot: name, may: result.may }), { userId: docAttr.userId, bot: name, may: result.may });
       const shown = appReplyText(result.response, name, docAttr.userId);
       if (shown) broadcast({ type: "message", bot: name, direction: "out", contentType: "text", text: shown, timestamp: new Date().toISOString(), chatId, userId: docAttr.userId, senderName: docAttr.senderName, source: "telegram" });
       turn.done();

@@ -253,7 +253,7 @@ WHAT EACH CATCHES
 | Harness scripts (Phase B/1, B/2, B/3, B/4 automation) | ✅ live — `scripts/run-audit.sh` |
 | Codex integration (B/3 + B/4 second-opinion) | ✅ live via `~/.claude/skills/codex-consult/codex_consult.sh` |
 | Bot findings reader (`gh pr view --comments` parser) | ✅ live — `scripts/read-pr-bot-comments.sh` |
-| BugBot install on the user's business CRM repo | unavailable until upgrade; reports note "BugBot not active" |
-| Cubic install on the user's business CRM repo | trial usable; PR comments/checks are pulled when present |
+| BugBot install on a private repo | needs a paid plan; without it reports note "BugBot not active" |
+| Cubic install on a private repo | trial usable; PR comments/checks are pulled when present |
 
-`Skill(audit-codebase)` is now an end-to-end triggerable workflow. First real audit target: the user's business CRM, output mirrored to `${AHI_AI_ROOT:-$HOME/ai}/builds/business-crm/audits/`.
+`Skill(audit-codebase)` is now an end-to-end triggerable workflow. Its output is mirrored to `${AHI_AI_ROOT:-$HOME/ai}/builds/<project>/audits/`.

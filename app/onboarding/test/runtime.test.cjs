@@ -37,6 +37,23 @@ test('install makes the owner key once, keeps it private, tailors the souls and 
   assert.equal(await fs.readFile(path.join(managed, 'agents', 'soul', 'MICHAEL.md'), 'utf8'), 'edited by Michael\n');
 });
 
+test('a first start on another AI that was cut off before the key was made can be finished; a home with a setting of its own is not taken for a new one', async (t) => {
+  const s = await seed();
+  t.after(() => fs.rm(s, { recursive: true, force: true }));
+  const cut = async (settings) => {
+    const managed = await fs.mkdtemp(path.join(os.tmpdir(), 'ahi-os-'));
+    t.after(() => fs.rm(managed, { recursive: true, force: true }));
+    await fs.mkdir(path.join(managed, 'state'), { recursive: true });
+    await fs.writeFile(path.join(managed, 'state', 'bot-settings.json'), settings);
+    return install({ managed, seed: s, owner: 'Dana', main: 'codex' });
+  };
+  const first = Object.fromEntries(['michael', 'zali', 'avi', 'miriam'].map((id) => [id, { brain: 'codex' }]));
+  assert.match((await cut(JSON.stringify(first))).token, /^[0-9a-f]{64}$/);
+  await assert.rejects(cut(JSON.stringify({ ...first, avi: { brain: 'claude' } })));
+  await assert.rejects(cut(JSON.stringify({ ...first, avi: { brain: 'codex', effort: 'high' } })));
+  await assert.rejects(cut('{'));
+});
+
 test('the server runs with every path inside the hidden OS folder and the brain\'s own sign-in home', () => {
   const env = serverEnv({ managed: '/h/AHI/AHI_OS', root: '/h/AHI', port: 18789, claude: { home: '/h/AHI/AHI_OS/providers/claude', bin: '/h/AHI/AHI_OS/tools/claude' } });
   assert.equal(env.AHI_AI_ROOT, '/h/AHI/AHI_OS');
@@ -194,7 +211,7 @@ test('start adopts a server already on the port only when it serves this same AH
   const opts = { node: process.execPath, serverDir: managed, managed, root: managed, token: key };
   assert.deepEqual(await start({ ...opts, port: mine.address().port }), { url: `http://localhost:${mine.address().port}/`, child: null });
   for (const s of [other, impostor, bare]) await assert.rejects(start({ ...opts, port: s.address().port }), /already using port/);
-  await assert.rejects(start({ ...opts, token: null, port: mine.address().port }), /no owner key/);
+  await assert.rejects(start({ ...opts, token: null, port: mine.address().port }), /sign-in file/);
 });
 
 test('a Node that cannot be launched is reported as a setup error, not a crash', async (t) => {

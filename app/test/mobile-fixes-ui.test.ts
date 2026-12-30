@@ -113,7 +113,7 @@ describe("dismissals persist per user", () => {
   });
 });
 
-describe("dismissals across two tabs of the same user (Codex review)", () => {
+describe("dismissals across two tabs of the same user", () => {
   it("another tab's dismissal shows here, and a later dismissal here never writes over it", async () => {
     await act(async () => actions.loggedOut());
     await act(async () => actions.loggedIn({ userId: "tabs", name: "T", admin: true, agents: ["michael"] } as never));

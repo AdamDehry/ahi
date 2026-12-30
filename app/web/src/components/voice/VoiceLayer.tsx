@@ -139,7 +139,7 @@ export default function VoiceLayer({
     // A call with nothing in it is not a call worth logging — entering voice
     // mode and immediately leaving should leave the thread as it was.
     //
-    // If this send goes nowhere (a dead socket — the exact case in R4-1), the
+    // If this send goes nowhere (a dead socket — the very case it is for), the
     // gateway writes the card from its own record of the call instead. The
     // `voiceStreamId` is what lets it tell "the client reported" from "the
     // client never could", so it never writes a second card for a call the
@@ -289,7 +289,7 @@ export default function VoiceLayer({
       {/* An interrupted call says so. Reporting a plain "CALL ENDED" for a
           call that was cut off is what left the owner unsure whether anything had
           survived — the turns that completed ARE saved, and the screen is
-          where he finds that out (R4-3). */}
+          where he finds that out. */}
       {phase === "ended" && (
         <div className="center-note mono">
           {interrupted
@@ -300,7 +300,7 @@ export default function VoiceLayer({
 
       {/* A call that cannot hear says so, in the same place the call's other
           states speak. Silence here is what left the owner talking to a dead line
-          for minutes after unmuting (2026-10-13). */}
+          for minutes after unmuting. */}
       {!preCall && phase !== "ended" && hearing !== "ok" && (
         <div className="center-note mono" role="status">
           {hearing === "lost"

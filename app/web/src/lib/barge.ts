@@ -1,12 +1,10 @@
 /* ============================================================
-   barge.ts — barge-in only on real speech (part seven, 10/13).
+   barge.ts — barge-in only on real speech.
 
    Until now a reply was cut the moment the mic heard ~200 ms of energy above
    0.02 RMS, and again whenever ANY utterance committed — a cough, a TV, a
-   one-word "awesome" — and the reply in the speaker was gone. At 18:33Z a
-   lone "Awesome." committed in the middle of a 15-second reply, the app
-   stopped all queued audio on that commit, and the owner heard the reply die
-   "though I didn't say anything".
+   one-word "awesome" — and the reply in the speaker was gone,
+   though nobody had interrupted it.
 
    Now:
      - mic ENERGY only ducks the reply (lowers it) for a moment: instant
@@ -25,10 +23,29 @@ export const DUCK_GAIN = 0.3;
 /** How long energy alone may hold the duck before the reply comes back up. */
 export const DUCK_HOLD_MS = 1500;
 
-const norm = (w: string): string => w.toLowerCase().replace(/[’']/g, "'").replace(/[^a-z0-9']/g, "");
+/** Letters of any script (Hebrew too), vowel points and accents dropped: "שָׁלוֹם" is "שלום". */
+const norm = (w: string): string =>
+  w
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[’']/g, "'")
+    .replace(/[^\p{L}\p{N}']/gu, "");
+
+const ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+const TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+const say = (n: number): string[] =>
+  n < 20 ? [ONES[n]] : n < 100 ? [TENS[Math.floor(n / 10)], ...(n % 10 ? [ONES[n % 10]] : [])] : [ONES[Math.floor(n / 100)], "hundred", ...(n % 100 ? say(n % 100) : [])];
+/** A number or a clock time as it is said ("5:17" → five seventeen, "5:05" → five oh five), so a voice saying it matches the digits. */
+const spoken = (raw: string): string[] => {
+  const m = raw.match(/^\W*(\d{1,3})(?::(\d{2}))?\W*$/);
+  if (!m) return [raw];
+  const mins = m[2] === undefined || m[2] === "00" ? [] : m[2][0] === "0" ? ["oh", ...say(Number(m[2]))] : say(Number(m[2]));
+  return [...say(Number(m[1])), ...mins];
+};
 
 export function wordsOf(text: string): string[] {
-  return text.split(/\s+/).map(norm).filter(Boolean);
+  return text.split(/\s+/).flatMap(spoken).map(norm).filter(Boolean);
 }
 
 /** Backchannel words: alone or together, they acknowledge — they never take the floor. */

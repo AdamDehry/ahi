@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { actions, useAppState } from "../store";
 import { clock, liveShip, type AttentionItem } from "../lib/ship";
+import { mayLink, useSetup } from "../lib/setup";
+import { setSettingsSection } from "../redesign/SettingsPage";
 import { IconClose } from "./icons";
 import { t, useT } from "../i18n";
 
@@ -32,12 +34,14 @@ export default function AttentionBar({ mobile = false }: { mobile?: boolean }) {
     return () => clearInterval(timer);
   }, [ticking]);
 
-  if (!user?.admin) return null;
+  const setup = useSetup();
+  const signedOut = setup && setup.brains.length > 0 && setup.brains.every((b) => !b.ready) ? setup.brains[0] : null;
+  if (!user?.admin && !signedOut) return null;
 
-  const items: AttentionItem[] = attention.filter((it) => !attentionDismissed.includes(it.key));
+  const items: AttentionItem[] = (user?.admin ? attention : []).filter((it) => !attentionDismissed.includes(it.key));
   // While a ship lands, the bar IS the restart visual; the others wait their turn underneath it.
   const shipLine = live && shipWatch ? shipRow(shipWatch.title, live, shipWatch.cardId) : null;
-  const rows = shipLine ? [shipLine] : items.slice(0, 2).map(itemRow);
+  const rows = [...(signedOut ? [signedOutRow(signedOut.label, mayLink())] : []), ...(shipLine ? [shipLine] : items.map(itemRow))].slice(0, 2);
   if (!rows.length) return null;
 
   return (
@@ -68,6 +72,23 @@ interface Row {
   action: string | null;
   onOpen: () => void;
   onDismiss: (() => void) | null;
+}
+
+/** No brain can answer: said on every screen until it can, so it has no "Not now". */
+function signedOutRow(name: string, owner: boolean): Row {
+  return {
+    key: "signed-out",
+    tone: "trouble",
+    dot: "warn",
+    line: t("setup.signedOutLine", { name }),
+    action: owner ? t("setup.signIn") : null,
+    onOpen: () => {
+      if (!owner) return;
+      setSettingsSection("setup");
+      actions.toggleSettings(true);
+    },
+    onDismiss: null,
+  };
 }
 
 function itemRow(it: AttentionItem): Row {

@@ -4,7 +4,7 @@ version: 0.4
 updated: 2026-12-15
 summary: One product or offer, a commercial or a paid-ad set (incl. drama-series ads and short mystery-hook ads), made with the owner step by step; A/B still a seed
 owner: avi
-sources: avi-video-pipeline "stills-first" · l7W3QzU8w5s (Higgsfield MCP marketing agency, May 2026) · film.md · Higgsfield drama-ads workflow (read 2026-11-25) · three ad builds (2026-11-25, 2026-12-01, 2026-12-15)
+sources: avi-video-pipeline "stills-first" · l7W3QzU8w5s (Higgsfield MCP marketing agency, May 2026) · film.md · Higgsfield drama-ads workflow · three ad builds
 ---
 
 # AD CAMPAIGN — the guide (seed)
@@ -38,8 +38,8 @@ Same studio loop as every guide: say the step → studio job → keep talking �
 
 ## Drama-series ads (ReelShort / DramaBox look) — added v0.2
 
-A story ad: two characters, one room, a problem the product ends, a hook into the next episode. What our
-first episode settled (11/25).
+A story ad: two characters, one room, a problem the product ends, a hook into the next episode. What a
+first episode settled.
 
 1. **Use Higgsfield's own `drama-ads` workflow as the reference for every prompt** (`get_workflow_instructions`
    `drama-ads`, then `get_workflow_bundle_file` for `references/sheet-realism.md`, `location.md`, `models.md`,
@@ -47,7 +47,7 @@ first episode settled (11/25).
    where they say so. Keep the project's process in film.md; their files are prompt writers.
 2. **Price with `get_drama_ads_config`** (purpose `film`, style `live-action`, items by role, three resolutions):
    free, live, and it names the models — live-action stills on `seedream_v5_pro` (≈2.5 credits each),
-   clips on `seedance_2_5` (3 / 7 / 16 credits a second at 480p / 720p / 1080p, 11/25). Pass its `drama_ads_id`
+   clips on `seedance_2_5` (3 / 7 / 16 credits a second at 480p / 720p / 1080p when measured). Pass its `drama_ads_id`
    on every generation.
 3. **Script rules that hold:** the first frame is a conflict between two people (a door bangs open); a cut on every
    line, 2.5–4 s; ≤ 2.8 words a second, synced lines ≤ 4 s, long explanation as V.O. over the product insert;
@@ -72,8 +72,8 @@ first episode settled (11/25).
 2. **Continuity from the published cut, not the plan.** Read the last episode's real exit line and light (a word-timed
    transcript of the published file): it fixes the time of day, the wardrobe and what the other characters know.
 3. **Quote = the live quote for the first pass + the last episode's measured multipliers.** Retakes and the owner's notes
-   (our first episode: 1.49× the first 480p pass); upscale at the measured per-second rate, never a flat quote (one
-   quoted 11 and charged 143.58). Show the basis line by line, and keep the arithmetic in a small script whose rates are
+   come on top of the first pass; upscale at the measured per-second rate, never a flat quote (it can be more than
+   ten times too low). Show the basis line by line, and keep the arithmetic in a small script whose rates are
    constants with their sources.
 4. **Anything that must read exactly is blank in the generation and filled in post:** a screen, a printed number, a
    wall clock (generate the clock plate with no hands; draw the time in post).
@@ -84,8 +84,7 @@ first episode settled (11/25).
 
 ## Short standalone ads (10–30 s) with a mystery hook — added v0.4
 
-From a short-ad build (12/15). The owner's ruling that day: **an ad is its own
-commercial, never a clip from an episode** ("especially an AI scene"). It needs a mystery hook that keeps the
+From a short-ad build. **An ad is its own commercial, never a clip from an episode**. It needs a mystery hook that keeps the
 viewer on edge until the reveal.
 
 1. **Pull the account's own numbers first.** Use Postiz `GET /public/v1/analytics/post/<id>?date=30`, then
@@ -113,11 +112,11 @@ viewer on edge until the reveal.
    script (live quotes, the measured retake multiplier, upscale only the seconds that make the cut). Kling and
    Seedance bill whole takes (≥ 4–5 s), so price by clip, not by seconds used. Send a phone-width PDF with the
    summary in the caption; spend nothing until the owner picks.
-6. **Standing ruling (owner, 12/15): ads use SAMPLE numbers, never a live deal.** Show a made-up sample payment
+6. **Ads use SAMPLE numbers, never a live deal.** Show a made-up sample payment
    on a sample sheet, with no real customer or price, composited in post onto a surface generated blank. Put
    fine print on the sheet or end card along the lines of "Sample numbers shown. Get the real numbers at
    <your site>." (Episodes keep their own real-number rule; ads don't.)
-7. **A new formula ships ONE ad first** (owner, 12/15, final word). Make it, send it to his WhatsApp and chat, and
+7. **A new formula ships ONE ad first** . Make it, send it to the owner, and
    stop. The rest of the set is made only after he says the formula works.
 
 ## Open — fold from the next tutorial

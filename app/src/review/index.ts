@@ -11,7 +11,7 @@ import { APP_URL } from "../app-url.js";
 import type { Context, Hono } from "hono";
 import { broadcast, broadcastEvent } from "../websocket.js";
 import { sendPushToUser } from "../push.js";
-import { getMessagesForUser } from "../message-store.js";
+import { getFullThreadForUser, getMessagesForUser } from "../message-store.js";
 import { lookupByUserId } from "../users.js";
 import type { BotInstance } from "../telegram.js";
 import { ReviewDesk } from "./desk.js";
@@ -25,21 +25,24 @@ import { ForemanTimeline } from "../foreman-messages/timeline.js";
 import { registerReviewRoutes, type ReviewUser } from "./routes.js";
 import { FeedDesk } from "./feed-desk.js";
 import { registerFeedRoutes } from "./feed-routes.js";
+import { registerWorkTreeRoutes } from "../work-tree/index.js";
 import { resolve } from "path";
-import { homedir } from "os";
+import { osPath } from "../ai-root.js";
 
 let active: ReviewDesk | null = null;
+let feedDesk: FeedDesk | null = null;
+export const activeFeed = (): FeedDesk | null => feedDesk;
 
 /** The Feed (start-button-feed): one list of what needs the owner, what is parked, and the ideas — with Start. */
 export function installFeed(app: Hono<any>, desk: ReviewDesk, resolveUser: (c: Context) => ReviewUser | null): FeedDesk | null {
   try {
-    const foremanRoot = process.env.FEED_FOREMAN_ROOT ? resolve(process.env.FEED_FOREMAN_ROOT) : resolve(homedir(), "AHI/AHI_OS/foreman");
+    const foremanRoot = process.env.FEED_FOREMAN_ROOT ? resolve(process.env.FEED_FOREMAN_ROOT) : osPath("foreman");
     const feed = new FeedDesk({
       desk,
       root: desk.store.root,
       foremanBuildsDir: defaultForemanBuildsDir(),
       briefsDir: process.env.FEED_BRIEFS_DIR ? resolve(process.env.FEED_BRIEFS_DIR) : resolve(foremanRoot, "briefs"),
-      ideasPath: process.env.FEED_IDEAS_PATH === "none" ? null : process.env.FEED_IDEAS_PATH ? resolve(process.env.FEED_IDEAS_PATH) : resolve(homedir(), "AHI/personal/creative/ideas-future-build/IDEAS.md"),
+      ideasPath: process.env.FEED_IDEAS_PATH === "none" ? null : process.env.FEED_IDEAS_PATH ? resolve(process.env.FEED_IDEAS_PATH) : osPath("mission-control/IDEAS.md"),
       launchScript: process.env.FEED_LAUNCH_SCRIPT ? resolve(process.env.FEED_LAUNCH_SCRIPT) : resolve(foremanRoot, "bin/build_from_brief.sh"),
       foremanRoot,
       cap: Number(process.env.FEED_SLOT_CAP ?? process.env.FM_CAP ?? 5) || 5,
@@ -47,6 +50,8 @@ export function installFeed(app: Hono<any>, desk: ReviewDesk, resolveUser: (c: C
       wake: (owner, text) => desk.wakeMichael(owner, text),
     });
     registerFeedRoutes(app, feed, { resolveUser });
+    // The work tree (projects, builds, fixes, routines): a read of the same ledger, for the app.
+    registerWorkTreeRoutes(app, { resolveUser, buildsView: (owner) => desk.buildsView(owner), buildsDir: defaultForemanBuildsDir(), foremanRoot });
     // A launch resolves out of process; fold its result in (and tell Michael) even when nobody has the app open.
     setInterval(() => {
       try {
@@ -110,7 +115,7 @@ export function installReviewDesk(
       foremanBuildsDir: defaultForemanBuildsDir(),
       foremanQueuePath: process.env.REVIEW_FOREMAN_QUEUE
         ? resolve(process.env.REVIEW_FOREMAN_QUEUE)
-        : resolve(homedir(), "AHI/AHI_OS/foreman/QUEUE.md"),
+        : osPath("foreman/QUEUE.md"),
       telegramCopy: process.env.REVIEW_TELEGRAM_COPY === "true",
       chatReplies: process.env.REVIEW_CHAT_REPLIES !== "false",
       // Read-only here: the Builds panel reads the status timelines the
@@ -123,7 +128,7 @@ export function installReviewDesk(
         // A new card: Michael says it in the chat, with a voice note — one
         // broadcast, so one push, whose tap opens the card.
         announce: async (msg) => {
-          await announceCard(
+          const sent = await announceCard(
             {
               voiceNote: async (bot, userId, text) => {
                 const cfg = instances.find((i) => i.config.name === bot)?.config;
@@ -148,7 +153,9 @@ export function installReviewDesk(
             },
             msg,
           );
+          return !!sent;
         },
+        saidAt: (userId, bot, turnId) => getFullThreadForUser(bot, userId).filter((m) => m.meta?.turnId === turnId).pop()?.timestamp ?? null,
         postAsAgent: ({ userId, bot, text, turnId }) => {
           const user = lookupByUserId(userId);
           broadcast({
@@ -187,7 +194,7 @@ export function installReviewDesk(
     });
     registerReviewRoutes(app, desk, { resolveUser });
     active = desk;
-    installFeed(app, desk, resolveUser);
+    feedDesk = installFeed(app, desk, resolveUser);
     // Gateway health alerts (degraded-notifier) land in Review → System —
     // never Telegram. Anything raised before this line was queued and lands now.
     setAlertSink({
@@ -203,6 +210,8 @@ export function installReviewDesk(
     setInterval(() => {
       void desk.drainWakes().catch((err) => console.error("[review] wake drain failed:", err));
       void desk.drainAlerts().catch((err) => console.error("[review] alert drain failed:", err));
+      // Cards a stop or a failure left unsaid.
+      void desk.drainAnnouncements().catch((err) => console.error("[review] announcement drain failed:", err));
     }, 60_000).unref();
     const pk = desk.passkeys.config;
     console.log(

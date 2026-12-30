@@ -1,11 +1,11 @@
 /* ============================================================
    say-text.ts — the last rewrite before any text reaches a TTS engine.
 
-   The engines read every period as a sentence end and pause on it. The owner,
-   10/14, on a voice note: "there's a Y. Orzechowitz Costco card" came out as
-   "there's a Y." <pause> "Orzechowitz Costco card" — the main issue was never
-   pause LENGTH, it was pauses in the wrong PLACE. The call splitter already
-   keeps "Y. Orzechowitz" in one piece (speech-boundary.ts); the period inside
+   The engines read every period as a sentence end and pause on it. On a
+   voice note "there's a J. Cohen library card" came out as "there's a J."
+   <pause> "Cohen library card": the fault is not the LENGTH of a pause, it is
+   a pause in the wrong PLACE. The call splitter already
+   keeps "J. Cohen" in one piece (speech-boundary.ts); the period inside
    the piece still made the engine stop.
 
    Applied once to every string sent to a TTS provider: voice notes at
@@ -13,8 +13,8 @@
    spoken feed hands them to the call stream (voice-tts-stream.ts). Two rules,
    conservative — everything else passes through byte-identical:
 
-     1. An initial before a name loses its period: "Y. Orzechowitz" →
-        "Y Orzechowitz", "A. B. Cohen" → "A B Cohen", "J. כהן" → "J כהן".
+     1. An initial before a name loses its period: "J. Cohen" →
+        "J Cohen", "A. B. Cohen" → "A B Cohen", "J. כהן" → "J כהן".
         The decision is the splitter's own (`capitalKind`), so a call cuts
         and speaks one way: "Plan B.", "vitamin D. Get…", "Plan B. Then…",
         "…you and I. Then", a list letter ("A. The cheaper one") and a
@@ -22,7 +22,7 @@
      2. A numbered line ("1. Buy milk") keeps its number with a comma:
         "1, Buy milk" — not "one." <pause>. Only where the SOURCE has a line
         start: a call piece that began mid-line ("…count? " | "7. That's
-        all.") passes `lineStart: false` (review round 2).
+        all.") passes `lineStart: false`.
 
    Titles and dotted abbreviations (Dr., a.m., e.g., U.S.) are untouched: the
    engines read those correctly. Hebrew text is untouched: rule 1 needs a

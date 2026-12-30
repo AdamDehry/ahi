@@ -27,7 +27,10 @@ import type { Context, Hono } from "hono";
 import type { MessageEvent } from "../websocket.js";
 import { buildCardEvent, type SearchCardMeta, type SearchService } from "./service.js";
 import type { SearchKind } from "./providers.js";
-import { FetchRefused, fetchPublicImage, type FetchedImage } from "./fetch-public.js";
+import { FetchRefused, type FetchedImage } from "./fetch-public.js";
+import { mine, tagOf } from "../private-cache.js";
+import { getPicture } from "../browser/road.js";
+import { looks, looksResponse } from "./page-looks.js";
 
 export interface SearchUser {
   userId: string;
@@ -103,7 +106,7 @@ export function attachName(query: string, index: number, mime: string): string {
 
 export function registerSearchRoutes(app: Hono<any>, deps: SearchRouteDeps): void {
   const svc = deps.service;
-  const fetchImage = deps.fetchImage ?? ((u: string) => fetchPublicImage(u));
+  const fetchImage = deps.fetchImage ?? getPicture;
   const serviceToken = deps.serviceToken ?? (() => process.env.REVIEW_DESK_TOKEN);
   const images = new ImageCache();
 
@@ -182,14 +185,25 @@ export function registerSearchRoutes(app: Hono<any>, deps: SearchRouteDeps): voi
   app.get("/app/search/img", async (c) => {
     const user = deps.resolveUser(c);
     if (!user) return c.json({ error: "Unauthorized" }, 401);
-    const v = c.req.query("v") || "thumb";
-    const got = await picture(user, c.req.query("bot") || "", c.req.query("m") || "", Number(c.req.query("i")), v);
+    const v = c.req.query("v") || "thumb", at = c.req.query("bot") || "";
+    // A web result of a card: its site's mark or its page's picture (page-looks.ts).
+    const row = c.req.query("of") === "web" && user.agents.includes(at) ? deps.card(at, user.userId, c.req.query("m") || "")?.web?.[Number(c.req.query("i"))] : undefined;
+    if (row) return looksResponse(c, await looks.get(row, v === "icon" ? "icon" : "thumb"));
+    const of = (which: string) => picture(user, at, c.req.query("m") || "", Number(c.req.query("i")), which);
+    const card = user.agents.includes(at) ? deps.card(at, user.userId, c.req.query("m") || "") : null, url = card && pictureUrl(card, Number(c.req.query("i")), v);
+    let own = mine(c, tagOf(url));
+    if (url && own.have) return own.have;
+    let got = await of(v);
+    // A site that keeps its large picture to itself: the small one stands, as on "Attach".
+    if (v === "full" && "status" in got && got.status === 502) {
+      got = await of("thumb");
+      own = mine(c, tagOf(url, "the small one")); // the large one is tried again next time
+    }
     if ("status" in got) return c.json({ error: got.error }, got.status);
-    // Pictures on a card never change: let the browser keep them.
     return new Response(new Uint8Array(got.img.bytes), {
       headers: {
         "Content-Type": got.img.mime,
-        "Cache-Control": "private, max-age=604800, immutable",
+        ...own.headers,
         "Content-Security-Policy": "default-src 'none'; sandbox",
         "X-Content-Type-Options": "nosniff",
       },

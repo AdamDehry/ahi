@@ -8,13 +8,18 @@
  * Google goes to Google's own sign-in in the browser and comes back here connected.
  *
  * Honest limits: reading and drafts are real; nothing is SENT from the app (Save draft puts it in that
- * account's Gmail Drafts) — sending is the the business mail build's. Archive / trash / spam / labels are
- * not offered (the access asked for is read + drafts only). No Google client on the server → the
- * dialog says so instead of pretending.
+ * account's Gmail Drafts). Archive / trash / spam / labels are not offered (the access asked for is
+ * read + drafts only). No Google client or no vault key on the server → the dialog says so instead of
+ * starting a Google sign-in for nothing.
+ *
+ * Back from Google: the server keeps how it went (connected / cancelled / why it failed) and /status
+ * hands it over once, so the banner shows even when the consent finished in another browser — the page
+ * re-reads status whenever the app comes back to the foreground.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon, type IconName } from "./icons";
 import { useEscape } from "../components/FinalDialog";
+import { usePanelFeed } from "../lib/usePanelFeed";
 import "./gmail-final.css";
 import { locale, t as tr, tn, useT, type Key } from "../i18n";
 
@@ -60,6 +65,13 @@ const FOLDERS: Array<[Folder, Key, IconName]> = [
   ["trash", "gmail.folder.trash", "trash"],
 ];
 type Scope = "all" | "account" | "folder";
+interface Status {
+  configured: boolean;
+  standIn: boolean;
+  problem: string | null;
+  outcome: { ok: boolean; message: string; account?: string } | null;
+  accounts: Account[];
+}
 
 const getJson = async <T,>(url: string): Promise<T> => {
   const r = await fetch(url, { cache: "no-store" });
@@ -85,8 +97,8 @@ function MailButton({ label, icon, onClick, className }: { label: string; icon: 
   );
 }
 
-/** FINAL's "Connect another account": ahi ••• Gmail, then Google's own sign-in in the browser. */
-export function ConnectGmailDialog({ configured, onClose }: { configured: boolean; onClose: () => void }) {
+/** FINAL's "Connect another account": ahi ••• Gmail, then Google's own sign-in in the browser. `problem` = why it can't (null = it can; undefined = still checking). */
+export function ConnectGmailDialog({ problem, onClose }: { problem: string | null | undefined; onClose: () => void }) {
   const t = useT();
   useEscape(onClose);
   return (
@@ -104,17 +116,21 @@ export function ConnectGmailDialog({ configured, onClose }: { configured: boolea
         <h2 id="gmail-connect-title">{t("gmail.connectAnother")}</h2>
         <p>{t("gmail.connectIntro")}</p>
         <div className="connection-dialog-note">{t("gmail.connectNote")}</div>
-        {!configured && <p className="rd-dialog-error">{t("gmail.notConfigured")}</p>}
+        {problem && (
+          <p className="rd-dialog-error" role="alert">
+            {problem}
+          </p>
+        )}
         <footer>
           <button type="button" className="rd-btn" onClick={onClose}>
             {t("common.cancel")}
           </button>
-          {configured ? (
+          {problem === null ? (
             <a className="rd-btn rd-btn-accent" href="/app/gmail/oauth/start">
               {t("gmail.continueWithGoogle")}
             </a>
           ) : (
-            <button type="button" className="rd-btn rd-btn-accent" disabled>
+            <button type="button" className="rd-btn rd-btn-accent" disabled aria-disabled="true">
               {t("gmail.continueWithGoogle")}
             </button>
           )}
@@ -216,7 +232,6 @@ function Composer({
 
 export default function GmailPage() {
   const t = useT();
-  const [status, setStatus] = useState<{ configured: boolean; standIn: boolean; accounts: Account[] } | null>(null);
   const [account, setAccount] = useState<string>("all");
   const [folder, setFolder] = useState<Folder>("inbox");
   const [query, setQuery] = useState("");
@@ -231,28 +246,21 @@ export default function GmailPage() {
   const [find, setFind] = useState("");
   const [connect, setConnect] = useState(false);
   const [compose, setCompose] = useState<null | Parameters<typeof Composer>[0]["initial"]>(null);
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null);
   const [readerOpen, setReaderOpen] = useState(false);
   const [foldersOpen, setFoldersOpen] = useState(false);
   const [rev, setRev] = useState(0);
 
-  // Back from Google: ?gmail_connected= / ?gmail_error= on the URL (the router keeps the query, not a hash query).
+  // Status, plus how the last Google sign-in went (handed over once). The feed re-reads it when the app is back in
+  // the foreground: an installed app's consent may have finished in another browser.
+  const feed = usePanelFeed<Status>("/app/gmail/status?outcome=take", rev, false); // the outcome is handed over once: never replayed from memory
+  const status = feed.data;
   useEffect(() => {
-    const q = new URLSearchParams(window.location.search);
-    const ok = q.get("gmail_connected"), bad = q.get("gmail_error");
-    if (ok || bad) {
-      setNote(ok ? tr("gmail.connected") : bad);
-      if (ok) setAccount(ok);
-      q.delete("gmail_connected");
-      q.delete("gmail_error");
-      const rest = q.toString();
-      history.replaceState(history.state, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
-    }
-  }, []);
-  useEffect(() => {
-    void getJson<{ configured: boolean; standIn: boolean; accounts: Account[] }>("/app/gmail/status").then(setStatus).catch((e) => setErr((e as Error).message));
-  }, [rev]);
-
+    const o = status?.outcome;
+    if (!o) return;
+    setNote({ text: o.message, ok: o.ok });
+    if (o.ok && o.account) setAccount(o.account);
+  }, [status]);
   const accounts = status?.accounts ?? [];
   const acct = accounts.find((a) => a.id === account) ?? null;
   // The search scope: All accounts = all mail everywhere; This account = all of this account's mail; This folder = here.
@@ -347,8 +355,8 @@ export default function GmailPage() {
           <MailButton label={t("gmail.manageAccounts")} icon="people" onClick={() => setConnect(true)} />
         </header>
         {note && (
-          <p className="mail-banner" role="status">
-            <span dir="auto">{note}</span>{" "}
+          <p className="mail-banner" role={note.ok ? "status" : "alert"}>
+            <span dir="auto">{note.text}</span>{" "}
             <button type="button" onClick={() => setNote(null)} aria-label={t("gmail.dismiss")}>
               ✕
             </button>
@@ -462,7 +470,7 @@ export default function GmailPage() {
                 </div>
               )}
               {!rows && <div className="mail-empty"><p>{t("gmail.openingMail")}</p></div>}
-              {err && <p className="rd-dialog-error" role="alert">{err}</p>}
+              {(err ?? feed.error) && <p className="rd-dialog-error" role="alert">{err ?? feed.error}</p>}
             </div>
           </section>
           <section className="mail-reader" aria-label={t("gmail.readerAria")}>
@@ -562,14 +570,14 @@ export default function GmailPage() {
           <Icon name="edit" />
         </button>
       </section>
-      {connect && <ConnectGmailDialog configured={!!status?.configured} onClose={() => setConnect(false)} />}
+      {connect && <ConnectGmailDialog problem={status?.problem} onClose={() => setConnect(false)} />}
       {compose && (
         <Composer
           accounts={accounts}
           initial={compose}
           onClose={(saved) => {
             setCompose(null);
-            if (saved) setNote(t("gmail.draftSaved"));
+            if (saved) setNote({ text: t("gmail.draftSaved"), ok: true });
           }}
         />
       )}

@@ -1,11 +1,10 @@
 /* ============================================================
    voice-outbox-db.ts — durable storage for unsent voice notes.
 
-   WHY THIS EXISTS. Until now a voice note lived in one place: a Blob in
+   WHY THIS EXISTS. At first a voice note lived in one place: a Blob in
    the Recorder's closure. One POST, and on failure an alert() and the
-   blob went out of scope. The owner lost a six-minute note that way twice in
-   two weeks — the recording was perfect, the network wasn't, and there
-   was nothing left to retry.
+   blob went out of scope. The recording was perfect, the
+   network wasn't, and there was nothing left to retry.
 
    So the note goes to disk BEFORE the upload starts and is deleted only
    once the gateway has confirmed it holds the audio. Everything between
@@ -25,6 +24,8 @@ const DB_NAME = "ahi-voice-outbox";
 const DB_VERSION = 1;
 const STORE = "notes";
 
+import type { MessageAbout } from "./types";
+
 export interface VoiceNoteRecord {
   /**
    * Identity, and ALSO the clientMessageId sent to /ui/voice-send. It is
@@ -36,6 +37,8 @@ export interface VoiceNoteRecord {
   bot: string;
   /** Owner at record time; a note is only ever drained for its own user. */
   userId?: string;
+  /** What the note is about (store.ts abouts). */
+  about?: MessageAbout;
   blob: Blob;
   mime: string;
   durationSec: number;

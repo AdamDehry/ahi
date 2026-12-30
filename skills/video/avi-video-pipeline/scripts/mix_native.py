@@ -7,13 +7,13 @@ they share one acoustic space. That is the thing a dub can never give you, so th
 KEEPS the take's audio as the main bus and only adds what the model was told to leave
 out (music) plus a continuous room-tone floor that hides the ambience jump at each cut.
 
-Buses (levels from david-series/SOUND-SOP.md, measured against dialogue, never guessed):
+Buses (levels measured against dialogue, never guessed):
   native   the take audio, set so speech sits at about -18 dB RMS
   music    -37 dB RMS, sidechain-ducked hardest under the native bus
   floor    -45 dB RMS continuous bed, ducked lightly; masks seams between takes
   foley    optional extra stem, ducked least
 
-The two ffmpeg traps that shipped in David v2 are designed out:
+Two ffmpeg traps are designed out:
   sidechaincompress truncates to the sidechain  -> apad whole_dur on every ducked bus
   alimiter auto-levels back to full scale      -> level=disabled
 
@@ -81,7 +81,7 @@ def concat_takes(takes, work: Path):
     to PCM, cut or padded to EXACTLY its own video length, 12ms fades at every seam, then
     joined sample-exact. Re-encoding each part to AAC before concatenating adds codec
     padding at every seam and slides the dialogue late, cumulatively (measured +0.03 /
-    +0.07 / +0.11s on David v4's first build). One encode, at the very end, only.
+    +0.07 / +0.11s over four takes). One encode, at the very end, only.
     Returns (video_only_path, native_audio_wav, per-take [start, end] seconds)."""
     pcm, bounds, t0 = [], [], 0.0
     for t in takes:

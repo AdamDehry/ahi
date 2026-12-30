@@ -7,36 +7,49 @@
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { actions, availableBots, useAppState } from "../store";
-import { fetchHealth, fetchSettings, fetchUpdates, installSkillUpdates, logout, saveBotSetting, type HealthPayload, type SettingsPayload, type UpdatesPayload } from "../lib/api";
+import { readHeld } from "../lib/held";
+import { fetchHealth, fetchSettings, fetchUpdates, installSkillUpdates, saveBotSetting, type HealthPayload, type SettingsPayload, type UpdatesPayload } from "../lib/api";
 import { applyThemeMode, getThemeMode, type ThemeMode } from "../theme";
 import { BOT_LABELS, BOT_SUBTITLES } from "../lib/types";
 import { addThisDevice, fetchPasskeys, removePasskey, webauthnSupported, type Passkey } from "../lib/review";
 import { fetchPushSettings, isSubscribed, pushPrefsChanged, pushSupport, savePushSettings, subscribeThisDevice, unsubscribeThisDevice, type PushSettingsPatch, type PushSettingsView } from "../lib/push";
+import { signOut } from "../lib/session";
 import { playTone } from "../lib/tones";
+import { openEdition } from "../lib/edition";
+import { staysIn, type Stays } from "../lib/releaseCheck";
 import { Icon, type IconName } from "./icons";
 import { AgentAvatar } from "./AgentRail";
 import { railOrder } from "./agents";
-import { MODEL_LABELS } from "../views/Settings";
+import { MODEL_LABELS } from "../lib/models";
+import ModelOptions from "../components/ModelOptions";
 import { goPage } from "./Shell";
 import LanguageSettings from "./LanguageSettings";
+import SetupSection from "./SetupSection";
 import { dateLocale, t, tn, useT, type Key } from "../i18n";
+import { isSetUp, mayLink, useSetup } from "../lib/setup";
 import "./settings-final.css";
 
-export type SettingsSection = "appearance" | "language" | "agents" | "notifications" | "passkeys" | "updates" | "account";
+export type SettingsSection = "appearance" | "language" | "agents" | "setup" | "notifications" | "passkeys" | "updates" | "account";
 /** `label` is a catalog key, translated where the list is rendered (Team.tsx SettingsNav). */
 export const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: Key; icon: IconName; owner?: boolean }> = [
   { id: "appearance", label: "settings.section.appearance", icon: "sun" },
   { id: "language", label: "lang.section", icon: "globe" },
   { id: "agents", label: "settings.section.agents", icon: "people" },
+  { id: "setup", label: "setup.section", icon: "plug", owner: true },
   { id: "notifications", label: "shell.notifications", icon: "bell" },
   { id: "passkeys", label: "settings.section.passkeys", icon: "fingerprint", owner: true },
   { id: "updates", label: "settings.section.updates", icon: "download", owner: true },
   { id: "account", label: "settings.section.account", icon: "settings" },
 ];
+/** The one rule for the list and for the page itself: no section that this person, or this install, has no use for.
+ * Alerts stay without push: the ones inside the app, their sounds and quiet hours work on their own. */
+export const sectionShown = (id: SettingsSection, admin: boolean): boolean =>
+  (admin || !SETTINGS_SECTIONS.find((x) => x.id === id)?.owner) && (id !== "setup" || mayLink()) && (id !== "passkeys" || isSetUp("fingerprint"));
 const HEADS: Record<SettingsSection, [Key, Key]> = {
   appearance: ["settings.head.appearance", "settings.head.appearanceSub"],
   language: ["lang.headTitle", "lang.headSub"],
   agents: ["settings.head.agents", "settings.head.agentsSub"],
+  setup: ["setup.head", "setup.headSub"],
   notifications: ["settings.head.notifications", "settings.head.notificationsSub"],
   passkeys: ["settings.head.passkeys", "settings.head.passkeysSub"],
   updates: ["settings.head.updates", "settings.head.updatesSub"],
@@ -79,7 +92,8 @@ export default function SettingsPage() {
   const { user } = useAppState();
   const owner = !!user?.admin;
   let section = useSettingsSection();
-  if ((section === "passkeys" || section === "updates") && !owner) section = "account";
+  useSetup();
+  if (!sectionShown(section, owner)) section = "account";
   const [saved, setSaved] = useState("");
   const flash = (text: string = t("common.saved")) => {
     setSaved(text);
@@ -96,6 +110,7 @@ export default function SettingsPage() {
         {section === "appearance" && <Appearance name={user?.name ?? ""} owner={owner} />}
         {section === "language" && <LanguageSettings onSaved={flash} />}
         {section === "agents" && <Agents owner={owner} onSaved={flash} />}
+        {section === "setup" && <SetupSection onSaved={flash} />}
         {section === "notifications" && <Notifications agents={availableBots(user)} owner={owner} onSaved={flash} />}
         {section === "passkeys" && <Passkeys />}
         {section === "updates" && <Updates />}
@@ -192,8 +207,7 @@ function Agents({ owner, onSaved }: { owner: boolean; onSaved: (text?: string) =
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [health, setHealth] = useState<HealthPayload | null>(null);
   useEffect(() => {
-    if (owner) void fetchSettings().then(setSettings);
-    else void fetchHealth().then(setHealth);
+    return owner ? readHeld("/ui/settings", fetchSettings, setSettings) : readHeld("/ui/health", fetchHealth, setHealth);
   }, [owner]);
   const patch = async (bot: string, p: { model?: string; voice?: string }) => {
     if (await saveBotSetting(bot, p)) {
@@ -228,11 +242,7 @@ function Agents({ owner, onSaved }: { owner: boolean; onSaved: (text?: string) =
                   <label className="rs-select">
                     <span>{t("settings.model")}</span>
                     <select aria-label={t("settings.agentModel", { name: BOT_LABELS[name] ?? name })} value={b.model} onChange={(e) => void patch(name, { model: e.target.value })}>
-                      {settings.availableModels.map((m) => (
-                        <option key={m} value={m}>
-                          {MODEL_LABELS[m] ?? m}
-                        </option>
-                      ))}
+                      <ModelOptions settings={settings} runtimes={(b as { runtimes?: string[] }).runtimes} current={b.model} />
                     </select>
                   </label>
                   <label className="rs-select">
@@ -281,7 +291,7 @@ function Notifications({ agents, owner, onSaved }: { agents: string[]; owner: bo
   const [quietErr, setQuietErr] = useState<string | null>(null);
   useEffect(() => {
     void isSubscribed().then(setSubscribed);
-    void fetchPushSettings().then((r) => r && setView(r));
+    return readHeld("/app/push/settings", fetchPushSettings, setView);
   }, []);
   const s = view?.settings;
   const patch = async (p: PushSettingsPatch) => {
@@ -306,7 +316,7 @@ function Notifications({ agents, owner, onSaved }: { agents: string[]; owner: bo
     }
     setBusy(false);
   };
-  // Says plainly what is missing when this device can't take alerts (the owner: "Set up does nothing").
+  // Says plainly what is missing when this device can't take alerts.
   const deviceLine = !view
     ? t("settings.device.checking")
     : !view.configured
@@ -333,11 +343,13 @@ function Notifications({ agents, owner, onSaved }: { agents: string[]; owner: bo
         <Row title={t("settings.inApp")} sub={t("settings.inAppSub")}>
           <Switch on={s?.inApp !== false} label={t("settings.inApp")} disabled={!s} onChange={(v) => void patch({ inApp: v })} />
         </Row>
-        <Row title={t("settings.thisDevice")} sub={deviceLine}>
-          <Btn onClick={() => void device()} disabled={busy || !view || !view.configured || support !== "ok"}>
-            {busy ? t("settings.working") : subscribed ? t("settings.turnOffHere") : t("settings.setUp")}
-          </Btn>
-        </Row>
+        {isSetUp("push") && (
+          <Row title={t("settings.thisDevice")} sub={deviceLine}>
+            <Btn onClick={() => void device()} disabled={busy || !view || !view.configured || support !== "ok"}>
+              {busy ? t("settings.working") : subscribed ? t("settings.turnOffHere") : t("settings.setUp")}
+            </Btn>
+          </Row>
+        )}
       </div>
       {note && <p className="rs-notice">{note}</p>}
       {s?.inApp === false && <p className="rs-notice">{t("settings.inAppPaused")}</p>}
@@ -470,8 +482,7 @@ function Passkeys() {
   const [note, setNote] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const supported = webauthnSupported();
   const load = () =>
-    void fetchPasskeys().then((r) => {
-      if (!r) return;
+    readHeld("/app/review/passkeys", fetchPasskeys, (r) => {
       setList(r.passkeys);
       setEnrollUntil(r.enroll_open_until);
     });
@@ -630,14 +641,9 @@ function Updates() {
 
 function Account({ name, owner }: { name: string; owner: boolean }) {
   const t = useT();
+  const [no, setNo] = useState("");
+  const [noOut, setNoOut] = useState<Stays | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const signOut = async () => {
-    await logout();
-    actions.loggedOut();
-    try {
-      localStorage.removeItem("ahi-web-snapshot-v1");
-    } catch {}
-  };
   return (
     <>
       <div className="rs-account-card">
@@ -654,25 +660,32 @@ function Account({ name, owner }: { name: string; owner: boolean }) {
             {t("shell.nav.connections")} <Icon name="arrow-right" />
           </Btn>
         </Row>
-        <Row title={t("settings.account.verification")} sub={t("settings.account.verificationSub")}>
-          {owner ? (
-            <Btn onClick={() => setSettingsSection("passkeys")}>
-              {t("settings.section.passkeys")} <Icon name="arrow-right" />
-            </Btn>
-          ) : (
-            <span className="rs-note">{t("settings.account.managedByOwner")}</span>
-          )}
+        <Row title={t("settings.newApp")} sub={no || t("settings.newAppSub")}>
+          <Btn onClick={() => void openEdition("new", (why) => t(`settings.stays.${why}`)).then((e) => e && setNo(e))}>
+            {t("settings.newAppOpen")} <Icon name="arrow-right" />
+          </Btn>
         </Row>
+        {(!owner || sectionShown("passkeys", owner)) && (
+          <Row title={t("settings.account.verification")} sub={t("settings.account.verificationSub")}>
+            {owner ? (
+              <Btn onClick={() => setSettingsSection("passkeys")}>
+                {t("settings.section.passkeys")} <Icon name="arrow-right" />
+              </Btn>
+            ) : (
+              <span className="rs-note">{t("settings.account.managedByOwner")}</span>
+            )}
+          </Row>
+        )}
       </div>
       <div className="rs-signout-row">
         <div>
           <h3>{t("common.signOut")}</h3>
-          <p>{t("settings.account.signOutSub")}</p>
+          <p role={noOut ? "alert" : undefined}>{noOut ? t(`settings.stays.${noOut}`) : t("settings.account.signOutSub")}</p>
         </div>
         {confirming ? (
           <span className="rs-signout-confirm">
             <Btn onClick={() => setConfirming(false)}>{t("common.cancel")}</Btn>
-            <Btn primary onClick={() => void signOut()}>
+            <Btn primary onClick={() => (setNoOut(staysIn()), staysIn() || signOut())}>
               {t("settings.account.logOut")}
             </Btn>
           </span>

@@ -18,7 +18,7 @@ Browser automation for AHI agents through Microsoft's official `@playwright/mcp`
   `$AHI_HOME/state/browser-control/chrome-profile/`
 - `browser-control-cdp` — Mode B, attach to a Chrome instance on:
   `http://127.0.0.1:9222`
-- `mac-as-hands` — H-037 gateway path. On `your remote host`, run:
+- `mac-as-hands` — the gateway's path. On `your remote host`, run:
   `${AHI_AI_ROOT:-$HOME/ai}/infra/mac-as-hands/bin/mac-cdp-tunnel start`, then connect to:
   `http://127.0.0.1:19222`
 
@@ -54,4 +54,4 @@ Attach to Chrome on port 9222, take a screenshot of the current tab, and tell me
 
 Before Mode B works, Chrome must be launched with remote debugging enabled and a non-default user data directory. See `README.md` for the exact command.
 
-For H-037, the Mac launches Chrome with CDP bound to `127.0.0.1:9222` only. The VPS never reaches that port directly; it opens an SSH local forward to `127.0.0.1:19222` through the Tailscale-only Mac SSH path.
+For `mac-as-hands`, the Mac launches Chrome with CDP bound to `127.0.0.1:9222` only. The VPS never reaches that port directly; it opens an SSH local forward to `127.0.0.1:19222` through the Tailscale-only Mac SSH path.

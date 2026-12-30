@@ -21,7 +21,7 @@
  * gateway state file, ONLY the gateway process writes it. Outside scripts post
  * through /api/review/alerts (review.mjs alert).
  */
-import { existsSync, readFileSync } from "fs";
+import { isRecords, readState } from "../state-read.js";
 import { join } from "path";
 import { atomicWriteJson } from "../multi-user-paths.js";
 import { fmtTime, fmtWeekday, localIsoDate } from "./clock.js";
@@ -97,14 +97,7 @@ export class AlertFeed {
   }
 
   private read(): AlertEntry[] {
-    if (!existsSync(this.path)) return [];
-    try {
-      const raw = JSON.parse(readFileSync(this.path, "utf8"));
-      return Array.isArray(raw?.alerts) ? raw.alerts : [];
-    } catch (err) {
-      console.error("[review] alerts.json unreadable — starting an empty feed:", err);
-      return [];
-    }
+    return readState<AlertEntry[]>(this.path, (raw) => isRecords(raw?.alerts)) ?? [];
   }
 
   private flush(): void {

@@ -1,5 +1,5 @@
 /* ============================================================
-   studio.ts — the live studio, the app half (11/03).
+   studio.ts — the live studio, the app half.
 
    Avi's decision cards are answered by a TAP on an option. Where that
    answer goes depends on where the owner is:

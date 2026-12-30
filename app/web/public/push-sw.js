@@ -1,5 +1,5 @@
 /**
- * push-sw.js — Web Push handlers (Step 8, 2026-07-13).
+ * push-sw.js — Web Push handlers.
  *
  * Pulled into the generated Workbox service worker via
  * `workbox.importScripts` (vite.config.ts) — vite-plugin-pwa stays in
@@ -32,10 +32,13 @@ self.addEventListener("push", (event) => {
       const focused = clients.some((c) => c.focused && c.visibilityState === "visible");
       if (focused) return;
 
+      // Signed out here, and the server has not heard of it yet: an alert that still comes says nothing of what it is about.
+      if (await self.caches.has("ahi-locked").catch(() => false)) data = { title: "AHI", body: "Sign in to see it.", tag: "locked", silent: data.silent };
+
       const options = {
         body: data.body || "New message",
-        icon: "/icon-192.png",
-        badge: "/icon-192.png",
+        icon: "/original-1/icon-192.png",
+        badge: "/original-1/badge-96.png",
         // Same tag per messageId: the voice-note upgrade of a text
         // message REPLACES its notification instead of stacking.
         tag: data.tag || undefined,
@@ -46,6 +49,11 @@ self.addEventListener("push", (event) => {
       if (Array.isArray(data.vibrate) && data.vibrate.length > 0) {
         options.vibrate = data.vibrate;
       }
+      // One tap is the whole answer to this one (the gateway says so), where the browser can show buttons.
+      if (data.need) {
+        options.data.need = data.need;
+        options.actions = [{ action: "approve", title: "Approve" }, { action: "open", title: "Open" }];
+      }
       await self.registration.showNotification(data.title || "AHI", options);
     })(),
   );
@@ -53,6 +61,16 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
+  const need = event.notification.data && event.notification.data.need;
+  if (event.action === "approve" && need) {
+    event.waitUntil(
+      fetch("/app/needs/answer", { method: "POST", headers: { "Content-Type": "application/json", "X-AHI-Review": "1" }, body: JSON.stringify({ id: need, answer: "yes" }) })
+        .then((r) => (r.ok ? { title: "Approved", body: event.notification.title } : r.json().catch(() => ({})).then((b) => ({ title: "That did not go through", body: b.error || "Open the app to answer it." }))))
+        .catch(() => ({ title: "That did not go through", body: "There is no connection. Open the app to answer it." }))
+        .then((m) => self.registration.showNotification(m.title, { body: m.body, icon: "/original-1/icon-192.png", badge: "/original-1/badge-96.png", tag: `answered-${need}`, silent: true, data: { url: "/?review=1" } })),
+    );
+    return;
+  }
   const url = (event.notification.data && event.notification.data.url) || "/";
   event.waitUntil(
     (async () => {

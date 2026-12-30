@@ -105,6 +105,14 @@ describe("phone audio: downlink resampling to 8 kHz", () => {
     });
   }
 
+  it("the Echo's 16 kHz (echo/index.ts): 6 kHz is kept, 9 kHz (folds to 7) is crushed, nothing below 8 kHz is lost to the phone's band", () => {
+    for (const rate of [48_000, 44_100, 24_000]) {
+      const at = (hz: number) => rms(new Downsampler(rate, 16_000, 7_200).push(sine(hz, rate, 0.5)), 300) / (12_000 / Math.SQRT2);
+      assert.ok(at(6_000) > 0.85, `${rate}: 6 kHz ${at(6_000)}`);
+      assert.ok(at(9_000) < 0.001, `${rate}: 9 kHz ${at(9_000)}`);
+    }
+  });
+
   it("scales its taps with the input rate (odd, never fewer than 63)", () => {
     assert.equal(downsamplerTapCount(8_000), 63);
     assert.equal(downsamplerTapCount(16_000), 127);

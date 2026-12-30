@@ -14,6 +14,7 @@
  * tools (Michael, foreman, cron) go through the authenticated endpoints —
  * never edit these files by hand while the gateway runs.
  */
+import { readState, shaped } from "../state-read.js";
 import { appendFileSync, existsSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 import { atomicWriteJson, ensureDir, gatewayStateRoot } from "../multi-user-paths.js";
@@ -52,6 +53,8 @@ interface DeskFile {
   seen: Record<string, SeenMark>;
   schedule: ScheduleLedger;
   numbering: Record<string, Numbering>;
+  /** Unsaid cards from before this are left alone (announceFrom). */
+  announce_from?: string;
 }
 
 function emptyDesk(): DeskFile {
@@ -97,20 +100,14 @@ export class ReviewStore {
   }
 
   private readDesk(): DeskFile {
-    if (!existsSync(this.deskPath)) return emptyDesk();
-    try {
-      const raw = JSON.parse(readFileSync(this.deskPath, "utf8"));
-      const base = emptyDesk();
-      return {
-        version: 1,
-        seen: raw.seen ?? base.seen,
-        schedule: { ...base.schedule, ...raw.schedule },
-        numbering: raw.numbering ?? base.numbering,
-      };
-    } catch (err) {
-      console.error(`[review] desk.json unreadable — schedule ledger reset:`, err);
-      return emptyDesk();
-    }
+    const base = emptyDesk();
+    return readState<DeskFile>(this.deskPath, (raw) => (shaped(raw, base) ? {
+      version: 1,
+      seen: raw.seen ?? base.seen,
+      schedule: { ...base.schedule, ...raw.schedule },
+      numbering: raw.numbering ?? base.numbering,
+      ...(typeof raw.announce_from === "string" ? { announce_from: raw.announce_from } : {}),
+    } : undefined)) ?? base;
   }
 
   // ── items ──────────────────────────────────────────────────────────────
@@ -173,6 +170,18 @@ export class ReviewStore {
   setSeen(userId: string, mark: SeenMark): void {
     this.desk.seen[userId] = mark;
     this.flushDesk();
+  }
+
+  /**
+   * From when an unsaid card is owed to the owner: the first start of a desk that
+   * retries. Without it that first start would read out a day of old cards.
+   */
+  announceFrom(now: Date): string {
+    if (!this.desk.announce_from) {
+      this.desk.announce_from = now.toISOString();
+      this.flushDesk();
+    }
+    return this.desk.announce_from;
   }
 
   schedule(): ScheduleLedger {

@@ -1,5 +1,5 @@
 /**
- * Connections (slice 5, FINAL layout; D13 binding). "Your apps" lists only
+ * Connections. "Your apps" lists only
  * adapters that really exist in this gateway, each with status read from its
  * own service (WhatsApp health, Vault bank links, Web Push, search provider,
  * phone line). "Discover" lists apps the design shows but AHI has no
@@ -14,7 +14,9 @@ import { actions, availableBots, useAppState } from "../store";
 import { Icon, type IconName } from "./icons";
 import { goPage } from "./Shell";
 import { getFresh } from "../lib/api";
+import { isSetUp, useSetup } from "../lib/setup";
 import { t, tn, useLang, useT, type Key } from "../i18n";
+import { readHeld } from "../lib/held";
 
 type Category = "communication" | "money" | "productivity" | "files";
 const CATEGORY_LABEL: Record<Category | "all", Key> = { all: "shell.bell.everything", communication: "connections.cat.communication", money: "connections.cat.money", productivity: "connections.cat.productivity", files: "connections.cat.files" };
@@ -41,9 +43,10 @@ const DISCOVER: Array<{ key: string; name: string; blurb: Key; category: Categor
   { key: "notion", name: "Notion", blurb: "connections.discover.notion", category: "productivity", img: "/brand/notion.svg" },
 ];
 
+/** An app here → the part of the setup (lib/setup.ts) it needs; one that is not set up is not "yours". */
+const PART_OF: Record<string, string> = { folders: "files" };
 
 interface Live {
-  wa: { configured?: { send?: boolean; appSecret?: boolean } } | null;
   vault: { connections: Array<{ institution: string; status: string; accounts: number }>; provider?: unknown } | null;
   push: { settings?: { deviceCount?: number }; configured?: boolean } | null;
   search: { enabled?: boolean } | null;
@@ -52,20 +55,13 @@ interface Live {
 }
 
 function useLive(admin: boolean): Live {
-  const [live, setLive] = useState<Live>({ wa: null, vault: null, push: null, search: null, health: null, loaded: false });
-  useEffect(() => {
-    let on = true;
-    void Promise.all([
-      Promise.resolve(null), // WhatsApp: not in this release
+  const [live, setLive] = useState<Live>({ vault: null, push: null, search: null, health: null, loaded: false });
+  useEffect(() => readHeld<Live>(`connections:${admin}`, () => Promise.all([
       admin ? getFresh<Live["vault"]>("/app/vault") : Promise.resolve(null),
       getFresh<Live["push"]>("/app/push/settings"),
       getFresh<Live["search"]>("/app/search/status"),
       getFresh<Live["health"]>("/health"),
-    ]).then(([wa, vault, push, search, health]) => on && setLive({ wa, vault, push, search, health, loaded: true }));
-    return () => {
-      on = false;
-    };
-  }, [admin]);
+    ]).then(([vault, push, search, health]) => ({ vault, push, search, health, loaded: true })), setLive), [admin]);
   return live;
 }
 
@@ -119,12 +115,15 @@ export default function Connections() {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [gmailConnect, setGmailConnect] = useState(false);
-  const [gmailReady, setGmailReady] = useState(false);
+  const [gmailProblem, setGmailProblem] = useState<string | null | undefined>(undefined);
+  const setup = useSetup();
+  // Gmail is the one connector there is, where the owner's Google sign-in client is in place.
+  const connectable = (key: string) => key === "gmail" && setup?.parts.mail.state !== "unavailable";
   useEffect(() => {
-    if (gmailConnect) void getFresh<{ configured: boolean }>("/app/gmail/status").then((v) => setGmailReady(!!v?.configured));
+    if (gmailConnect) void getFresh<{ problem: string | null }>("/app/gmail/status").then((v) => setGmailProblem(v ? v.problem : t("connections.noServer")));
   }, [gmailConnect]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const yours = useMemo(() => rows(live, admin), [live, admin, lang]);
+  const yours = useMemo(() => rows(live, admin).filter((r) => isSetUp(PART_OF[r.key] ?? r.key)), [live, admin, lang, setup]);
   const match = (name: string, blurb: string, c: Category) =>
     (cat === "all" || c === cat) && (!q.trim() || `${name} ${blurb}`.toLowerCase().includes(q.trim().toLowerCase()));
   const shownYours = yours.filter((r) => match(r.name, r.blurb, r.category));
@@ -200,10 +199,10 @@ export default function Connections() {
             <span className="rd-app-text">
               <span className="rd-app-name">{d.name}</span>
               <span className="rd-app-blurb">{t(d.blurb)}</span>
-              <span className={`rd-app-status ${d.key === "gmail" ? "on" : "off"}`}>{d.key === "gmail" ? t("connections.readyToConnect") : t("connections.notAvailable")}</span>
+              <span className={`rd-app-status ${connectable(d.key) ? "on" : "off"}`}>{connectable(d.key) ? t("connections.readyToConnect") : t("connections.notAvailable")}</span>
             </span>
             <span className="rd-app-actions">
-              {d.key === "gmail" ? (
+              {connectable(d.key) ? (
                 // Gmail connects for real — FINAL's dialog, then Google's own sign-in.
                 <button type="button" className="rd-btn rd-btn-accent" onClick={() => setGmailConnect(true)}>{t("connections.connect")}</button>
               ) : (
@@ -285,7 +284,7 @@ export default function Connections() {
           <Icon name="shield" /> {t("connections.note")}
         </p>
       </div>
-      {gmailConnect && <ConnectGmailDialog configured={gmailReady} onClose={() => setGmailConnect(false)} />}
+      {gmailConnect && <ConnectGmailDialog problem={gmailProblem} onClose={() => setGmailConnect(false)} />}
     </div>
   );
 }

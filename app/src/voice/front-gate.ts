@@ -17,16 +17,15 @@ import {
 } from "./front-voice.js";
 
 /* ============================================================
-   front-gate.ts — fast OR slow, never both (10/22).
+   front-gate.ts — fast OR slow, never both.
 
    On the ElevenLabs call the fast voice used to say a holding line while the
-   main brain worked, and the main brain then answered. The owner: "if the
-   immediate response sufficed, you don't have to go and respond again." So
-   every turn now passes ONE gate, here, and gets exactly one of:
+   main brain worked, and the main brain then answered. Where the first
+   answer is enough, a second one is one too many. So every turn now passes ONE gate, here, and gets exactly one of:
 
-     full    a BARE greeting, yes or no, or thanks — nothing else (narrowed
-             10/23, call b57db8: a real question got the fast line alone and
-             the main turn was cancelled) — and the fast voice's reply IS the
+     full    a BARE greeting, yes or no, or thanks — nothing else (or a real
+             question would get the fast line alone, with the main turn
+             cancelled) — and the fast voice's reply IS the
              answer. The main brain's turn is cancelled (the
              caller does that); nothing more is said or printed for it.
      ack     anything that needs work: a lookup, a tool, a file, memory, the
@@ -51,13 +50,11 @@ import {
    reason=…` (written by the caller, which knows the call).
 
    Same person: the full reply is written with Michael's own style card
-   (~/ai/agents/memory/michael/STYLE.md, the one every slow turn carries),
+   (agents/memory/michael/STYLE.md, the one every slow turn carries),
    read fresh when the call opens.
 
-   ── Voice step 4 (10/27, after his test call): the answer ladder ───
-   On his test call the gate's full answer fired on 0 of 18 turns and its
-   line was rejected on 13 — so he mostly heard a bare "One sec." the owner ruled:
-   the instant answer wins; a contextual line only when the main answer is
+   ── The answer ladder ───
+   The instant answer wins; a contextual line only when the main answer is
    10 s+ away; otherwise "One sec." at 1.4 s; never two holding sounds. So
    the gate now writes one of THREE tags:
      FULL: <reply>  he can be answered now, in a sentence or two, with no
@@ -79,10 +76,9 @@ import {
    the line is finished, so the arbiter (answer-ladder.ts) can hold off the
    1.4 s "One sec." for a gate that is about to speak.
 
-   ── Voice step 5 (the owner's step-4 test calls, 10/27) ───────────────────────
+   ── The clock, and length ───────────────────────
    "What time is it?" got "checking the time for you now" and a main turn:
-   the gate had no clock. And any sentence over 16 words was barred from a
-   FULL answer by count alone. Now:
+   a gate without a clock. And a sentence can be long and still simple. So:
      · THE GATE HAS THE CLOCK. Each turn's message carries "Now: <his day,
        date and time>" (index.ts, his zone). A question only about the time,
        the day or the date may be answered FULL, and a FULL reply may state
@@ -93,10 +89,9 @@ import {
        judges, and every other rule stays (no number, his world, a request,
        a question about anything else…). CALL_FAST_WORDS=16 restores the cap.
 
-   ── Voice step 6 (the owner's phone call, 10/28 morning) ──────────────────────
-   "One sec." still beat the real filler almost every time, and he barely
-   heard a filler at all: QUICK had no line, so every quick turn was "One
-   sec." and then the answer. Now QUICK carries a BRIDGE:
+   ── The bridge ──────────────────────
+   Without a line for QUICK, every quick turn is "One sec." and then the
+   answer. So QUICK carries a BRIDGE:
      QUICK: <line>  a short WORK line (three to eight words, every WORK rule)
                     that names what he raised in his own words and says
                     Michael is thinking it through ("The phone lag. Thinking
@@ -146,7 +141,7 @@ export interface CallLine {
   text: string;
 }
 
-const STYLE_CARD_PATH = resolve(AI_ROOT, "agents/memory/michael/STYLE.md");
+const AGENTS_DIR = resolve(AI_ROOT, "agents");
 const MAX_FULL_WORDS = 40;
 const MAX_FULL_CHARS = 280;
 const RECENT_CALL_LINES = 6;
@@ -281,9 +276,8 @@ export function bridgeRules(persona: FrontVoicePersona = MICHAEL_DEFAULT): strin
   const his = "their";
   return [
     `A QUICK line is a WORK line, only shorter: three to eight words, said the moment ${U} stops, with the main`,
-    `brain's answer straight after it. Name the thing ${he} raised in ${his} own words, then a brief beat that you are`,
-    "thinking it through ('The phone lag. Thinking it through.', 'Ah, the closing line. Mulling that.', 'Cost",
-    "against quality, weighing it.'). It is NEVER the answer, a hint of it, an opinion or a decision: the main brain",
+    `brain's answer straight after it: a brief, natural beat that you are thinking it through. Never repeat ${his}`,
+    "question or name the topic back ('Let me think on that.', 'Good one, give me a beat.', 'Hmm, one sec.'). It is NEVER the answer, a hint of it, an opinion or a decision: the main brain",
     "says that. All the WORK line HARD RULES apply, and more: never about yourself ('I'll…', 'my side'), never",
     "approval or agreement ('Agreed', 'Good, …', 'makes sense', 'worth it', 'sounds like…').",
   ].join(" ");
@@ -351,13 +345,13 @@ export function fastMayAnswer(
   if (world) return `names:${world[1].toLowerCase()}`;
   // A presence check or "how are you" excuses only its own clause: "Can you hear me? Delete it." still asks for work (Codex, step 4).
   const isPresence = (c: string): boolean => PRESENCE.test(c) || SMALLTALK.test(c);
-  // Clauses, commas included: "Can you hear me, delete it" keeps "delete it" (Codex r2).
+  // Clauses, commas included: "Can you hear me, delete it" keeps "delete it".
   const rest = t
     .split(/(?<=[.!?,;])\s+/)
     .filter((c) => !isPresence(c))
     .join(" ");
   if (ASKS_FOR.test(t)) return "asks-for";
-  // A name mid-sentence ("Steve and Nivea from Coconut Creek") is information for the main brain, often an answer it asked for.
+  // A name mid-sentence ("Ruth and Danny from the bakery") is information for the main brain, often an answer it asked for.
   const proper = t
     .split(/(?<=[.!?])\s+/)
     .flatMap((c) => c.replace(OPENERS, "").split(/\s+/).slice(1))
@@ -379,9 +373,9 @@ export function fastAnswerNarrow(env: NodeJS.ProcessEnv = process.env): boolean 
 }
 
 /** Stalling: buys time instead of answering — that is an ack, not a full reply. */
-const STALLS = /\b(let me|give me|one sec(?:ond)?|a sec(?:ond)?|a moment|checking|looking (?:into|at)|pulling (?:it )?up|hang on|hold on|bear with)\b/i;
+export const STALLS = /\b(let me|give me|one sec(?:ond)?|a sec(?:ond)?|a moment|checking|looking (?:into|at)|pulling (?:it )?up|hang on|hold on|bear with)\b/i;
 /** Claims or promises an action, or a status. */
-const ACTION_CLAIMS = /\b(i'll|i will|i'm going to|i am going to|i've|i have (?:sent|done|made|fixed|booked|written|started)|done|sent|scheduled|booked|fixed|shipped|deployed|restarted|on it|right away|will do)\b/i;
+export const ACTION_CLAIMS = /\b(i'll|i will|i'm going to|i am going to|i've|i have (?:sent|done|made|fixed|booked|written|started)|done|sent|scheduled|booked|fixed|shipped|deployed|restarted|on it|right away|will do)\b/i;
 const QUANTITY = /\b(hundred|thousand|million|billion|percent|dollars?|bucks|degrees|o'clock|am|pm)\b/i;
 
 export interface FullCheck {
@@ -456,14 +450,40 @@ export function checkFullLine(raw: string, clock?: string): FullCheck {
   return { ok: true, line };
 }
 
-/** Michael's style card, read fresh (the call opens a gate); empty for anyone else or if unreadable. */
-export function readStyleCard(persona: FrontVoicePersona, path = process.env.FRONT_GATE_STYLE_PATH || STYLE_CARD_PATH): string {
-  if (persona.agent !== "Michael") return "";
+/** The soul sections that say how an agent talks and what it never says: its card when it has no STYLE.md. */
+const SOUL_CARD_SECTIONS = /^(?:Your Style|Hebrew in Responses|Your Boundaries)\b/;
+const MAX_SOUL_CARD = 3_000;
+
+const readText = (path: string): string => {
   try {
     return readFileSync(path, "utf8").trim();
   } catch {
     return "";
   }
+};
+
+/** A soul file's style, Hebrew and boundary sections, as one card ("" when it has none). */
+export function soulCard(soul: string): string {
+  const parts = soul.split(/^## /m).slice(1).filter((s) => SOUL_CARD_SECTIONS.test(s));
+  return parts
+    .map((s) => `## ${s.trim()}`)
+    .join("\n\n")
+    .slice(0, MAX_SOUL_CARD);
+}
+
+/**
+ * The call's agent's style card, read fresh (the call opens a gate): its
+ * memory/<agent>/STYLE.md (Michael's; FRONT_GATE_STYLE_PATH overrides his),
+ * else its soul's style sections (Miriam's warmth, her Hebrew in Hebrew
+ * script, her boundaries), else "": the prompt's own neutral rules.
+ */
+export function readStyleCard(persona: FrontVoicePersona, path = process.env.FRONT_GATE_STYLE_PATH, agentsDir = AGENTS_DIR): string {
+  const id = persona.agent.toLowerCase();
+  if (!/^[a-z0-9_-]+$/.test(id)) return "";
+  return (
+    readText(id === "michael" && path ? path : resolve(agentsDir, "memory", id, "STYLE.md")) ||
+    soulCard(readText(resolve(agentsDir, "soul", `${id.toUpperCase()}.md`)))
+  );
 }
 
 /**
@@ -477,8 +497,8 @@ export function workLineRules(persona: FrontVoicePersona = MICHAEL_DEFAULT): str
   const his = "their";
   return [
     `A WORK line is ONE short spoken line, 4 to 14 words, in ${A}'s own register, said the instant ${U} stops talking.`,
-    `Build it from what ${he} said: name the thing ${he} asked about in a few plain words, then say you're on it`,
-    "or what you are doing to look into it ('The Buick renders. Digging in.', 'On it, I'll tell you when I have it.').",
+    `A short, natural stall. Never repeat ${his} question or name the topic back: ${he} knows what ${he} asked`,
+    "('One sec.', 'Let me take a look.', 'Give me a second, pulling it up.'). Never say you can't or don't have something.",
     `If ${his} line also had a conversational part you can answer, answer it first ('Here. Pulling up the calendar.').`,
     "Vary the shape and the opening word every turn; never lean on 'Ah', 'Hm' or 'give me a second'.",
     "HARD RULES: never answer, hint at or guess the answer to the work itself. State no facts about anything.",
@@ -547,7 +567,7 @@ export function frontGatePrompt(
   recentAcks: readonly string[],
   rejected: string | undefined,
   persona: FrontVoicePersona = MICHAEL_DEFAULT,
-  /** "Now: Tuesday, October 27, 2026, 6:28 PM EDT" in his zone (voice step 5); absent = not told. */
+  /** "Now: Tuesday, October 27, 2026, 6:28 PM EDT" in his zone; absent = not told. */
   clock?: string,
   /** The user's language from Settings when it isn't English ("Hebrew"); absent = English. */
   language?: string,
@@ -747,12 +767,24 @@ export class FrontGate {
 
   /** Its prompt asks for a bridge with QUICK (voice step 6): the native calls' gate. */
   readonly bridge: boolean;
+  /** Its lanes are the talker's (talker.ts, CALL_TALKER): asked with talkerTurn, not frontGateFor. */
+  readonly talker: boolean;
+  /** The lanes' system prompt (the talker's checker counts it as given). */
+  readonly system: string;
 
-  constructor(model: string, persona: FrontVoicePersona = MICHAEL_DEFAULT, lanes = 2, makeLane?: () => GateLane, opts: { bridge?: boolean } = {}) {
+  constructor(
+    model: string,
+    persona: FrontVoicePersona = MICHAEL_DEFAULT,
+    lanes = 2,
+    makeLane?: () => GateLane,
+    opts: { bridge?: boolean; talker?: { system: string; prime: string } } = {},
+  ) {
     this.persona = persona;
-    this.bridge = opts.bridge === true;
-    const system = frontGateSystemPrompt(persona, readStyleCard(persona), { bridge: this.bridge });
-    const prime = frontGatePrompt(`Hey ${persona.agent}, you there?`, true, [], [], undefined, persona);
+    this.bridge = opts.bridge === true && !opts.talker;
+    this.talker = !!opts.talker;
+    const system = opts.talker?.system ?? frontGateSystemPrompt(persona, readStyleCard(persona), { bridge: this.bridge });
+    const prime = opts.talker?.prime ?? frontGatePrompt(`Hey ${persona.agent}, you there?`, true, [], [], undefined, persona);
+    this.system = system;
     // Partials on: the tag is read off the first streamed words (voice step 4).
     this.makeLane = makeLane ?? (() => new WarmFrontVoice(model, "low", system, prime, persona, true));
     this.lanes = Array.from({ length: Math.max(1, lanes) }, () => this.makeLane());

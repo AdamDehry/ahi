@@ -12,9 +12,11 @@
  *
  * The existing WebSearch tool is untouched; this is the picture-capable route.
  */
+import { agentScript, shellWord } from "../agent-scripts.js";
 import type { MessageEvent } from "../websocket.js";
 import { buildCardEvent, type SearchService } from "./service.js";
 import type { SearchKind } from "./providers.js";
+import { isPerson } from "../person-names.js";
 
 export const SEARCH_SENTINEL_RE = /^[ \t]*\[\[search_(web|images):\s*([^\]\n]+?)\s*\]\][ \t]*$/gm;
 /** A reply can put up at most this many cards; the rest are dropped (logged). */
@@ -54,7 +56,7 @@ export async function runSearchAsks(
   deps: SearchSentinelDeps | null = live,
   delayMs = POST_DELAY_MS,
 ): Promise<number> {
-  if (!deps || !opts.asks.length || !opts.userId || opts.userId === "unknown") return 0;
+  if (!deps || !opts.asks.length || !isPerson(opts.userId)) return 0;
   const user = deps.user(opts.userId);
   if (!user || !user.agents.includes(opts.bot)) return 0;
   if (opts.asks.length > MAX_PER_REPLY) console.warn(`[search] ${opts.bot} asked for ${opts.asks.length} searches in one reply; running the first ${MAX_PER_REPLY}`);
@@ -96,7 +98,7 @@ export function searchAgentHint(
 ): string {
   if (!live || !live.service.enabled()) return "";
   if ((env.SEARCH_AGENTS ?? "michael").split(",").map((s) => s.trim()).indexOf(bot) < 0) return "";
-  if (!userId || userId === "unknown") return "";
+  if (!isPerson(userId)) return "";
   const { used, limit } = live.service.usage();
   const { perHour, cacheHours } = live.service.limits();
   return [
@@ -104,7 +106,7 @@ export function searchAgentHint(
     `When ${userName} should SEE results (pictures of a car, a product, a place; a set of links), put one line on its own in your reply:`,
     "[[search_images: <query>]]   or   [[search_web: <query>]]",
     "The line is hidden; a results card (picture grid or link list) lands in the chat a moment later, during a call too. At most two per reply. Write a short line of your own around it; don't describe the pictures before they arrive.",
-    `To read results yourself first: node ${process.cwd()}/scripts/search.mjs --to ${userId} --images "<query>" (prints JSON and posts the card; add --no-post to only read).`,
+    ...(env.REVIEW_DESK_TOKEN ? [`To read results yourself first: ${agentScript("search.mjs")} --to ${shellWord(userId)} --images "<query>" (prints JSON and posts the card; add --no-post to only read).`] : []),
     `Budget: ${used}${limit ? ` of ${limit}` : ""} searches used this month, ${perHour} an hour; repeats within ${cacheHours} hours are free. Your WebSearch tool is unchanged and is still the one for research.`,
   ].join("\n");
 }

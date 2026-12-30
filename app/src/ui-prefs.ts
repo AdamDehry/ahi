@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from "fs";
+import { isMaps, readState, showState } from "./state-read.js";
+import { statSync } from "fs";
 import { resolve } from "path";
 import { atomicWriteJson, gatewayStateRoot } from "./multi-user-paths.js";
 
@@ -32,15 +33,9 @@ function load(): Record<string, UserPrefs> {
   if (!st) return {};
   const stamp = `${path}:${st.ino}:${st.mtimeMs}:${st.size}`;
   if (cache?.stamp === stamp) return cache.prefs;
-  let prefs: Record<string, UserPrefs> = {};
-  try {
-    const raw = JSON.parse(readFileSync(path, "utf-8"));
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) prefs = raw;
-  } catch {
-    /* unreadable or half-written: treat as no choices, like a missing file */
-  }
-  cache = { stamp, prefs };
-  return prefs;
+  const prefs = showState<Record<string, UserPrefs>>(path, isMaps);
+  if (prefs) cache = { stamp, prefs }; // one that cannot be read is no choice for now, and is asked again
+  return prefs ?? {};
 }
 
 /** The language this user chose, or undefined when they never chose (clients then follow the device). */
@@ -51,7 +46,7 @@ export function userLanguage(userId: string | null | undefined): Language | unde
 }
 
 export function setUserLanguage(userId: string, language: Language): void {
-  const all = { ...load() };
+  const all = readState<Record<string, UserPrefs>>(prefsFile(), isMaps) ?? {};
   all[userId] = { ...all[userId], language };
   atomicWriteJson(prefsFile(), all);
   cache = null;

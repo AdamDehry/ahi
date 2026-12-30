@@ -1,5 +1,6 @@
 import { AI_ROOT } from "./ai-root.js";
-import { accessSync, constants, existsSync, mkdirSync, renameSync, writeFileSync } from "fs";
+import { personName } from "./person-names.js";
+import { accessSync, constants, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import path, { dirname, join, resolve } from "path";
 
@@ -48,7 +49,7 @@ export interface MultiUserDataPaths {
  * runs, so values set there are visible too).
  *
  * Both vars are unset in production, where each expression collapses to
- * exactly the literal it replaced: ~/ai/state and ~/business.
+ * exactly the literal it replaced.
  */
 
 /** Root of the gateway's own mutable state — `~/ai/state` by default. */
@@ -57,7 +58,7 @@ export function gatewayStateRoot(): string {
   return override ? resolve(override) : resolve(AI_ROOT, "state");
 }
 
-/** Root of per-user business data — threads, media, files. `~/business` by default. */
+/** Root of per-user business data — threads, media, files. */
 export function gatewayBusinessRoot(): string {
   const override = process.env.AHI_GATEWAY_BUSINESS_DIR;
   return override ? resolve(override) : resolve(homedir(), "business");
@@ -66,7 +67,7 @@ export function gatewayBusinessRoot(): string {
 /**
  * Root of the AHI sessions corpus — `~/ai/infra/sessions` by default.
  *
- * MC-03: this is the single env-override gate that the sessions-move contract
+ * This is the single env-override gate that the sessions-move contract
  * must flip. Every corpus consumer (retrieval.ts, shaar-shoresh.ts, the vector
  * and passage layers, clusters, facts, dashboard) derives its paths from here
  * rather than hard-coding homedir().
@@ -75,7 +76,7 @@ export function gatewayBusinessRoot(): string {
  * directory does not exist or is not readable, we throw immediately rather than
  * silently falling back to the legacy path. A silent fallback would make a
  * misconfigured migration look successful while reading the old corpus — exactly
- * the failure mode MC-03 is designed to prevent.
+ * the failure this gate is there to prevent.
  *
  * Legacy behaviour (AHI_SESSIONS_ROOT unset): resolves to the same path as
  * resolve(AI_ROOT, "infra/sessions") — byte-identical to the old constant.
@@ -134,7 +135,7 @@ export function timelineDay(date = new Date()): string {
 }
 
 export function multiUserPaths(userId: string): MultiUserDataPaths {
-  const safeUserId = safeSegment(userId, "unknown");
+  const safeUserId = personName(userId);
   const businessRoot = resolve(gatewayBusinessRoot(), safeUserId);
   const sessionsDir = join(businessRoot, "sessions");
   const filesRoot = join(businessRoot, "files");
@@ -174,8 +175,13 @@ export function ensureDir(path: string): void {
 export function atomicWriteFile(path: string, data: string | Buffer, mode?: number): void {
   ensureDir(dirname(path));
   const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmp, data, mode === undefined ? undefined : { mode });
-  renameSync(tmp, path);
+  try {
+    writeFileSync(tmp, data, mode === undefined ? undefined : { mode });
+    renameSync(tmp, path);
+  } catch (err) {
+    rmSync(tmp, { force: true }); // on a full disk what was half written is in the way
+    throw err;
+  }
 }
 
 export function atomicWriteJson(path: string, value: unknown): void {

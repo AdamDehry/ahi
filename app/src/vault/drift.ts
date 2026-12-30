@@ -19,6 +19,8 @@ export interface DriftInput {
   refreshed: Set<string>;
   /** Fed accounts the provider did not return this time. */
   missing: Set<string>;
+  /** Those that just went out of the totals for it. */
+  left?: Set<string>;
 }
 
 let seq = 0;
@@ -44,8 +46,9 @@ export function moved(prev: number | null, next: number | null, abs: number, pct
   return { yes: Math.abs(delta) > abs && delta_pct > pct, delta, delta_pct };
 }
 
-function money(n: number | null): string {
-  return n === null ? "unknown" : `$${Math.round(n).toLocaleString("en-US")}`;
+function money(n: number | null, currency?: string): string {
+  const sum = Math.round(n ?? 0).toLocaleString("en-US");
+  return n === null ? "unknown" : currency ? `${sum} ${currency}` : `$${sum}`;
 }
 
 function label(a: Account): string {
@@ -96,8 +99,8 @@ export function checkDrift(input: DriftInput): Flag[] {
             account_id: a.id,
             owner: a.owner,
             key: `moved:${a.id}:${a.figure.as_of ?? "na"}`,
-            title: `${label(a)} moved ${m.delta! > 0 ? "up" : "down"} ${money(Math.abs(m.delta!))}`,
-            detail: `Was ${money(prev.amount)} as of ${prev.as_of ?? "unknown"}, now ${money(a.figure.amount)} as of ${a.figure.as_of ?? "unknown"} (${m.delta_pct}%). Owner: ${a.owner}.`,
+            title: `${label(a)} moved ${m.delta! > 0 ? "up" : "down"} ${money(Math.abs(m.delta!), a.currency)}`,
+            detail: `Was ${money(prev.amount, a.currency)} as of ${prev.as_of ?? "unknown"}, now ${money(a.figure.amount, a.currency)} as of ${a.figure.as_of ?? "unknown"} (${m.delta_pct}%). Owner: ${a.owner}.`,
           });
           if (f) raised.push(f);
         }
@@ -110,7 +113,19 @@ export function checkDrift(input: DriftInput): Flag[] {
         owner: a.owner,
         key: `stopped:${a.id}`,
         title: `${label(a)} stopped reporting`,
-        detail: `The feed did not return this account on the last refresh. Last figure ${money(a.figure.amount)} as of ${a.figure.as_of ?? "unknown"}.`,
+        detail: `The bank left this account out of its last answer. It counts on at its last figure, ${money(a.figure.amount, a.currency)} as of ${a.figure.as_of ?? "unknown"}. If a check a day later leaves it out too, it is taken out of your totals.`,
+      });
+      if (f) raised.push(f);
+    }
+    // In place of the note above, which is over with it (link.ts `over`): that one says it still counts.
+    if (input.left?.has(a.id)) {
+      const f = raise(ledger, now, {
+        kind: "stopped_reporting",
+        account_id: a.id,
+        owner: a.owner,
+        key: `left:${a.id}`,
+        title: `${label(a)} is out of your totals`,
+        detail: `The bank left this account out again, a day or more after the first time. Its last figure, ${money(a.figure.amount, a.currency)} as of ${a.figure.as_of ?? "unknown"}, no longer counts. If the bank gives it again, it is back by itself.`,
       });
       if (f) raised.push(f);
     }

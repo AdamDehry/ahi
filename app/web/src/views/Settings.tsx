@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
-import { actions, useAppState } from "../store";
-import { fetchSettings, fetchHealth, saveBotSetting, logout, type SettingsPayload, type HealthPayload } from "../lib/api";
+import ModelOptions from "../components/ModelOptions";
+import { MODEL_LABELS } from "../lib/models";
+export { MODEL_LABELS };
+import { useAppState } from "../store";
+import { signOut } from "../lib/session";
+import { fetchSettings, fetchHealth, saveBotSetting, type SettingsPayload, type HealthPayload } from "../lib/api";
 import { applyThemeMode, getThemeMode, type ThemeMode } from "../theme";
 import { BOT_LABELS } from "../lib/types";
 import { addThisDevice, fetchPasskeys, removePasskey, webauthnSupported, type Passkey } from "../lib/review";
@@ -14,6 +18,11 @@ import {
   savePushSettings,
   type PushSettings,
 } from "../lib/push";
+import SetupSection from "../redesign/SetupSection";
+import { isSetUp, mayLink, useSetup } from "../lib/setup";
+import { openEdition } from "../lib/edition";
+import { staysIn, type Stays } from "../lib/releaseCheck";
+import { showToast } from "../lib/toast";
 import { dateLocale, useT, type Key } from "../i18n";
 
 /** English keeps the browser's own date format, as before; other languages format in their locale. */
@@ -242,25 +251,6 @@ function PasskeysSection() {
 
 // Mirrors CLAUDE_MODEL_OPTIONS in src/claude-models.ts 1:1 (test/claude-models.test.ts
 // fails on drift). Bare aliases label the model they normalize to.
-export const MODEL_LABELS: Record<string, string> = {
-  "claude-opus-5-5": "Opus 5.5",
-  "claude-sonnet-5-5": "Sonnet 5.5",
-  "claude-fable-5-1": "Fable 5.1",
-  "claude-opus-5": "Opus 5",
-  "claude-sonnet-5": "Sonnet 5",
-  "claude-fable-5": "Fable 5",
-  "claude-opus-4-8": "Opus 4.8",
-  "claude-opus-4-7": "Opus 4.7",
-  "claude-opus-4-6": "Opus 4.6",
-  "claude-sonnet-4-6": "Sonnet 4.6",
-  "claude-haiku-4-5": "Haiku 4.5",
-  "claude-opus-4-5": "Opus 4.5 (legacy)",
-  "claude-sonnet-4-5": "Sonnet 4.5 (legacy)",
-  fable: "Fable 5.1",
-  opus: "Opus 5.5",
-  sonnet: "Sonnet 5.5",
-  haiku: "Haiku 4.5",
-};
 
 /** Settings (design 1·6): a single centered 560px column with mono
  *  section labels — APPEARANCE (Light/Dark/System segmented), BOTS
@@ -273,6 +263,9 @@ export default function Settings() {
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [health, setHealth] = useState<HealthPayload | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const [noNew, setNoNew] = useState("");
+  const [noOut, setNoOut] = useState<Stays | null>(null);
+  useSetup();
 
   useEffect(() => {
     if (user?.admin) fetchSettings().then(setSettings);
@@ -290,14 +283,6 @@ export default function Settings() {
       setTimeout(() => setSaved(null), 1500);
       fetchSettings().then(setSettings);
     }
-  }
-
-  async function doLogout() {
-    await logout();
-    actions.loggedOut();
-    try {
-      localStorage.removeItem("ahi-web-snapshot-v1");
-    } catch {}
   }
 
   return (
@@ -320,6 +305,23 @@ export default function Settings() {
       </section>
 
       <section className="settings-section">
+        <div className="mono-label">{t("settings.newApp")}</div>
+        <div className="settings-row">
+          <span className="settings-bot-name">{noNew || t("settings.newAppSub")}</span>
+          <button className="btn-accent" onClick={() => void openEdition("new", (why) => t(`settings.stays.${why}`)).then((e) => e && setNoNew(e))}>
+            {t("settings.newAppOpen")}
+          </button>
+        </div>
+      </section>
+
+      {mayLink() && (
+        <section className="settings-section">
+          <div className="mono-label">{t("setup.section")}</div>
+          <div className="rs-page"><div className="rs-content"><SetupSection onSaved={(text) => text && showToast(text)} /></div></div>
+        </section>
+      )}
+
+      <section className="settings-section">
         <div className="mono-label">{t("settings.old.bots")}</div>
         {user?.admin && settings ? (
           settings.bots.map((bot) => (
@@ -327,11 +329,7 @@ export default function Settings() {
               <span className="agent-dot" data-bot={bot.name} />
               <span className="settings-bot-name">{BOT_LABELS[bot.name] ?? bot.name}</span>
               <select value={bot.model} onChange={(e) => patchBot(bot.name, { model: e.target.value })}>
-                {settings.availableModels.map((m) => (
-                  <option key={m} value={m}>
-                    {MODEL_LABELS[m] ?? m}
-                  </option>
-                ))}
+                <ModelOptions settings={settings} runtimes={bot.runtimes} current={bot.model} />
               </select>
               <select value={bot.voice} onChange={(e) => patchBot(bot.name, { voice: e.target.value })}>
                 {settings.voiceGroups
@@ -363,9 +361,9 @@ export default function Settings() {
         )}
       </section>
 
-      <NotificationsSection agents={user?.agents ?? []} />
+      {isSetUp("push") && <NotificationsSection agents={user?.agents ?? []} />}
 
-      {user?.admin && <PasskeysSection />}
+      {user?.admin && isSetUp("fingerprint") && <PasskeysSection />}
 
       <section className="settings-section">
         <div className="mono-label">{t("settings.old.account")}</div>
@@ -373,7 +371,8 @@ export default function Settings() {
           <span className="settings-bot-name" dir="auto">{user?.name}</span>
           <span className="mono-label">{user?.admin ? t("settings.old.admin") : t("settings.old.member")}</span>
         </div>
-        <button className="logout-btn" onClick={doLogout}>
+        {noOut && <p role="alert">{t(`settings.stays.${noOut}`)}</p>}
+        <button className="logout-btn" onClick={() => (setNoOut(staysIn()), staysIn() || signOut())}>
           {t("settings.account.logOut")}
         </button>
       </section>

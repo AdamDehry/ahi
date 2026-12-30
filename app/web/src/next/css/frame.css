@@ -1,0 +1,358 @@
+/* AHI — the frame: sidebar, conversation header, divider, the panel and its tools, the message box, small menus */
+/* Scrollbars: thin and quiet, everywhere */
+#app *{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--ink,#EFE9DC) 22%,transparent) transparent}
+/* ── The sidebar: search, the places, what the team is doing. It can be put away. ── */
+.side{flex:none;width:244px;display:flex;flex-direction:column;gap:2px;padding:0 8px 8px;background:var(--side);border-inline-end:1px solid var(--line);min-height:0;overflow-y:auto}
+.side-top{flex:none;display:flex;align-items:center;height:48px;padding-inline-start:8px}
+.side-top .wordmark{padding:0 4px}
+.side-search{flex:none;display:flex;align-items:center;gap:8px;height:36px;margin:4px 0 12px;padding-block:0;padding-inline:12px 8px;border-radius:var(--r-ctl);background:var(--well);color:var(--ink-3);font-size:calc(13px*var(--ts));text-align:start;transition:color var(--t-fast)}
+.side-search:hover{color:var(--ink)}
+.pls{flex:none;display:flex;flex-direction:column;gap:2px}
+.pls .gap{height:12px}
+.pl{display:flex;align-items:center;gap:12px;min-height:36px;padding-block:0;padding-inline:12px 8px;border-radius:8px;font-size:calc(16px*var(--ts));line-height:calc(20px*var(--ts));color:var(--ink-2);text-align:start;transition:background-color var(--t-fast),color var(--t-fast)}
+.pl svg{flex:none;color:var(--ink-3)}
+.pl:hover{background:var(--hover);color:var(--ink)}
+.pl[aria-current="true"]{background:var(--sel);color:var(--sel-ink);font-weight:500}
+.pl[aria-current="true"] svg{color:var(--sel-ink)}
+.pl .n{min-width:22px;padding:0 6px;border-radius:6px;font-size:calc(13px*var(--ts));line-height:calc(22px*var(--ts));font-weight:500;text-align:center;color:var(--ink-2)}
+.pl .n.gold{color:var(--gold-ink);background:var(--gold-wash)} .pl .n.bad{color:var(--bad-ink);background:var(--bad-wash)}
+.t-meta.bad,.t-meta .bad{color:var(--bad)} .t-meta.gold{color:var(--gold-ink)}
+.side-now{flex:none;display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:var(--r-ctl);text-align:start;transition:background-color var(--t-fast)}
+.side-now:hover{background:var(--hover)}
+.rn{display:flex;align-items:flex-start;gap:8px;font-size:calc(13px*var(--ts));line-height:calc(18px*var(--ts));color:var(--ink-2)}
+.rn .av{margin-top:-3px}
+.pls.foot{margin-top:4px;padding-top:8px;border-top:1px solid var(--line)}
+/* ── The conversation's own header row. It lines up with the panel's tabs, so one hairline runs under both. ── */
+.lhead{flex:none;display:flex;align-items:center;gap:4px;height:48px;padding:0 12px;min-width:0}
+.lhead .who{gap:8px;padding-block:4px;padding-inline:4px 12px;border-radius:10px}
+.lhead .who .state{margin-inline-start:4px}
+.lhead time{font:500 calc(13px*var(--ts)) var(--mono);color:var(--ink-3)}
+.lhead .btn{margin:0 4px}
+#side-open{position:relative}
+#side-open .dot{position:absolute;inset-inline-end:4px;top:4px;color:var(--gold);box-shadow:0 0 0 2px var(--bg)}
+#app[data-form="desktop"] .horizon{height:1px}
+#app[data-form="desktop"] .horizon::before{bottom:-1px}
+@container (max-width:440px){.lhead .btn span,.lhead .who .state{display:none} .lhead .btn{padding:0;width:32px}}
+/* ── The divider ── */
+.seam{position:relative;cursor:col-resize;touch-action:none;background:linear-gradient(90deg,transparent 4px,var(--line) 4px,var(--line) 5px,var(--surface) 5px)}
+.seam i{position:absolute;inset-inline-start:3px;top:50%;width:3px;height:28px;margin-top:-14px;border-radius:2px;background:var(--ink-3);opacity:.6;transition:opacity var(--t-fast),height var(--t-fast),margin-top var(--t-fast)}
+.seam:hover i,.seam:focus-visible i,#app[data-drag] .seam i{opacity:1;height:40px;margin-top:-20px}
+.seam:focus-visible{outline-offset:-2px}
+#app[data-drag]{user-select:none;cursor:col-resize}
+#app[data-drag] .space,#app[data-drag] .line{pointer-events:none}
+/* ── The panel ── */
+.space{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;background:var(--surface);position:relative;container-type:inline-size}
+.tbar>*{flex:none} .tbar>.grow,.tbar>.addr,.tbar>.t-meta.grow,.tbar>.tb-title.grow{flex:1}
+@container (max-width:720px){.tbar .opt{display:none}}
+@container (max-width:520px){.tbar{flex-wrap:wrap} .tbar>.grow:empty{display:none} .tbar .tb-title{flex:1}}
+#app[data-form="phone"] .space{background:var(--bg)}
+.wtabs{flex:none;display:flex;align-items:center;gap:4px;height:49px;padding:0 8px;border-bottom:1px solid var(--line)}
+.wt-scroll{flex:1;min-width:0;display:flex;align-items:center;gap:4px;overflow-x:auto;scrollbar-width:none}
+.wtab{display:inline-flex;align-items:center;flex:none;max-width:230px;border-radius:8px;color:var(--ink-3);transition:background-color var(--t-fast),color var(--t-fast)}
+.wtab:hover{background:var(--over);color:var(--ink)}
+.wtab .t{display:inline-flex;align-items:center;gap:8px;height:32px;min-width:0;padding-block:0;padding-inline:10px 2px;font-size:calc(13px*var(--ts));font-weight:500}
+.wtab .t span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wtab .t svg{flex:none}
+.wtab .x{flex:none;width:28px;height:32px;display:grid;place-items:center;border-radius:8px;color:var(--ink-3)}
+.wtab .x:hover{color:var(--ink)}
+.wtab.on{background:var(--card);color:var(--ink);box-shadow:var(--edge)}
+.wplace{flex:none;display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 10px;border-radius:8px;font-size:calc(13px*var(--ts));font-weight:600;color:var(--ink-3)}
+.wplace.on{color:var(--ink)} .wplace:hover{background:var(--over)}
+.wsep{flex:none;width:1px;height:16px;background:var(--line-2);margin:0 4px}
+/* Phone: a tool's bar is its whole header, and one button on it leads to every tab */
+#app[data-form="phone"] .space>.tbar{min-height:calc(56px + var(--safe-t));padding:calc(4px + var(--safe-t)) 8px 4px}
+.tcount{display:grid;place-items:center;min-width:22px;height:22px;padding:0 5px;border-radius:6px;box-shadow:inset 0 0 0 1.75px currentColor;font:600 calc(11px*var(--ts))/1 var(--font)}
+.tbar{flex:none;display:flex;align-items:center;gap:4px;min-height:44px;padding:4px 8px;border-bottom:1px solid var(--line);min-width:0}
+.tbar .chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:2px 0}
+.tb-title{font-size:calc(13px*var(--ts));font-weight:600;padding:0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.tbar .t-meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.addr{flex:1;min-width:60px;height:32px;border:0;outline:0;border-radius:8px;background:var(--bg-2);padding:0 12px;font-size:calc(13px*var(--ts));color:var(--ink)}
+.addr:focus{box-shadow:0 0 0 2px var(--petrol-wash),inset 0 0 0 1px var(--petrol)}
+.addr::placeholder,.term-in input::placeholder{color:var(--ink-3)}
+#app[data-form="phone"] .addr{height:44px;font-size:calc(16px*var(--ts))}
+.ib[disabled]{opacity:.35;pointer-events:none}
+.seg.sm button{min-height:28px;height:28px;padding:0 12px;font-size:calc(13px*var(--ts))}
+#app[data-form="phone"] .seg.sm button{min-height:44px}
+.space-body{flex:1;min-height:0;overflow:auto;position:relative;overscroll-behavior:contain;container-type:inline-size}
+.drive{display:inline-flex;align-items:center;gap:8px;padding:0 8px;font-size:calc(13px*var(--ts));font-weight:600;color:var(--gold-ink);white-space:nowrap}
+.space-body.driven{outline:2px solid var(--gold);outline-offset:-2px}
+.ptr{position:absolute;z-index:3;display:flex;align-items:flex-start;gap:2px;color:var(--gold-ink);pointer-events:none;transition:left 700ms var(--e-in),top 700ms var(--e-in)}
+.ptr svg{fill:var(--gold);stroke:#1b1404;stroke-width:1.25}
+.ptr{font-style:normal}
+.ptr b{margin-top:14px;padding:2px 8px;border-radius:6px;background:var(--gold);color:#1b1404;font-size:calc(11px*var(--ts));font-weight:600}
+#app[data-motion="reduced"] .ptr{transition:none}
+/* A web page is not ours: it keeps its own white paper in light and dark */
+.pg{--ink:#1F2428;--ink-2:#3F474D;--ink-3:#5C666D;--line:#E3E6E8;--line-2:#CDD2D6;--bg:#FFFFFF;--bg-2:#F2F4F5;--raised:#FFFFFF;--surface:#FFFFFF;--gold:#B8862F;--gold-ink:#7A5A16;
+  position:relative;min-height:100%;background:#fff;color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+#app[data-theme="dark"] .pg{--petrol:#17596A;--petrol-wash:rgba(23,89,106,.10)}
+.pg-in{max-width:680px;margin:0 auto;padding:24px 20px 40px;display:flex;flex-direction:column;gap:16px}
+.pg h1{font-size:calc(20px*var(--ts));line-height:calc(28px*var(--ts));font-weight:600;letter-spacing:-.01em}
+.pg h2{font-size:calc(13px*var(--ts));line-height:calc(18px*var(--ts));font-weight:600;color:var(--ink-3);margin-top:8px}
+.pg p{font-size:calc(16px*var(--ts));line-height:calc(24px*var(--ts));color:var(--ink-2)}
+.pg .sub{font-size:calc(13px*var(--ts));line-height:calc(18px*var(--ts));color:var(--ink-3)}
+.pg-list{display:flex;flex-direction:column}
+.res{display:flex;flex-direction:column;gap:2px;padding:12px 8px;margin:0 -8px;border-radius:8px;text-align:start}
+.res:hover{background:var(--over)}
+.res b{font-size:calc(16px*var(--ts));line-height:calc(22px*var(--ts));font-weight:500;color:var(--petrol)}
+.res span{font-size:calc(13px*var(--ts));line-height:calc(18px*var(--ts));color:var(--ink-3)}
+.pg-imgs{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+.pg-imgs .pic{width:100%}
+.article{gap:12px} .article ol{margin:0;padding-inline-start:24px;display:flex;flex-direction:column;gap:8px;font-size:calc(16px*var(--ts));line-height:calc(24px*var(--ts));color:var(--ink-2)}
+.consent{align-items:center;text-align:center;max-width:420px;padding-top:48px}
+.consent .brandic{width:40px;height:40px}
+.consent ul{align-self:stretch;display:flex;flex-direction:column;gap:8px;padding:16px;border-radius:12px;background:var(--bg-2);text-align:start}
+.consent li{display:flex;gap:8px;align-items:flex-start;font-size:calc(16px*var(--ts));line-height:calc(22px*var(--ts))} .consent li svg{flex:none;margin-top:3px;color:var(--ink-3)}
+.consent .rowx{align-self:stretch} .consent .rowx .btn{flex:1}
+/* Preview of a build */
+.pvw{display:flex;flex-direction:column;align-items:center;gap:16px;padding:16px}
+.pvw-in{position:relative;width:100%;max-width:880px;border-radius:12px;overflow:hidden;background:#FBF9F4;color:#10202A;box-shadow:inset 0 0 0 1px var(--line),var(--float)}
+.pvw.phone .pvw-in{max-width:340px}
+.pvw.phone .desk{grid-template-columns:1fr;gap:16px;padding:20px}
+.pvw-in .desk{min-height:300px}
+@container (max-width:560px){.pvw .desk{grid-template-columns:1fr;gap:16px;padding:20px}}
+.pvw-foot{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+@keyframes flash{from{background:rgba(184,134,47,.42)}}
+/* Terminal */
+.space-body.term{background:#0E0E10;color:#D8D8DC;display:flex;flex-direction:column}
+.term pre{flex:1;margin:0;padding:16px;font:calc(13px*var(--ts))/calc(20px*var(--ts)) var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.term-in{position:sticky;bottom:0;display:flex;align-items:center;gap:8px;padding-block:8px 12px;padding-inline:16px 12px;background:#0E0E10;font:calc(13px*var(--ts))/calc(20px*var(--ts)) var(--mono);color:#9898A2}
+.term-in input{flex:1;min-width:0;height:32px;border:0;outline:0;background:none;color:#ECECEE;font:inherit}
+.term-in input::placeholder{color:#9898A2}
+.term-in .btn{color:#ECECEE;box-shadow:inset 0 0 0 1px #3A3A40}
+#app[data-form="phone"] .term-in input{height:44px;font-size:calc(16px*var(--ts))}
+/* Side chat */
+.sc .thread-in{padding:12px 16px 20px}
+.sc .acts{display:none}
+.sc-box{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px 12px;border-top:1px solid var(--line)}
+.sc-box .field{flex:1;min-width:0}
+/* ── Work: the filter at the side of the projects ── */
+.workgrid{display:grid;grid-template-columns:152px minmax(0,1fr);gap:20px;align-items:start}
+.pfilter{display:flex;flex-direction:column;gap:2px;position:sticky;top:0}
+.pf{display:flex;align-items:center;gap:8px;min-height:36px;padding:0 12px;border-radius:8px;font-size:calc(16px*var(--ts));color:var(--ink-2);text-align:start;white-space:nowrap;transition:background-color var(--t-fast),color var(--t-fast)}
+.pf:hover{background:var(--over)}
+.pf .num{font:500 calc(13px*var(--ts)) var(--mono);color:var(--ink-3)}
+.pf[aria-current="true"]{background:var(--picked);color:var(--sel-ink);font-weight:500}
+/* In a narrow panel and on a phone the filter is one small button, not a second strip */
+.pfsel{display:none;justify-self:start;align-items:center;gap:8px;min-height:36px;padding-block:0;padding-inline:12px 8px;border-radius:8px;box-shadow:inset 0 0 0 1px var(--line-2);font-size:calc(16px*var(--ts));font-weight:500;color:var(--ink)}
+.pfsel .num{font:500 calc(13px*var(--ts)) var(--mono);color:var(--ink-3)} .pfsel svg{color:var(--ink-3)}
+@container (max-width:600px){
+  .workgrid{grid-template-columns:minmax(0,1fr);gap:12px}
+  .pfilter{display:none} .pfsel{display:inline-flex}
+}
+#app[data-form="phone"] .pfsel{min-height:44px}
+.proj-top>.grow:hover b{text-decoration:underline;text-underline-offset:3px}
+/* ── Connections: a gallery ── */
+.pad.wide{max-width:980px}
+.gal{display:grid;grid-template-columns:repeat(auto-fill,minmax(236px,1fr));gap:12px}
+.app{display:flex;align-items:center;gap:12px;min-height:68px;padding-block:12px;padding-inline:16px 12px;border-radius:var(--r-card);background:var(--card);box-shadow:var(--edge)}
+.app b{display:block;font-size:calc(16px*var(--ts));line-height:calc(20px*var(--ts));font-weight:500}
+.app .t-meta{display:block}
+.app .brandic{width:28px;height:28px}
+.brandic.mark{border-radius:6px;background:#1F2428;color:#fff;font:600 calc(13px*var(--ts))/1 Georgia,serif}
+.card .top .brandic{width:24px;height:24px}
+.app .add{box-shadow:inset 0 0 0 1px var(--line-2);color:var(--ink)}
+.app .add:hover{background:var(--fill);color:var(--on-fill);box-shadow:none}
+/* ── The message box: taller, with how the conversation runs chosen inside it ── */
+.composer{container-type:inline-size}
+.cbox{max-width:760px;margin:0 auto;background:var(--card);border-radius:18px;box-shadow:var(--edge),inset 0 0 0 1px var(--line-2),0 1px 3px rgba(16,32,42,.05);display:flex;flex-direction:column;transition:box-shadow var(--t-fast)}
+.cbox:focus-within{box-shadow:var(--edge),inset 0 0 0 1.5px var(--ink-3),0 1px 3px rgba(16,32,42,.06)}
+.cbox textarea{display:block;width:100%;border:0;outline:0;background:none;resize:none;padding:14px 16px 4px;font-size:calc(16px*var(--ts));line-height:calc(24px*var(--ts));min-height:66px;max-height:168px}
+.cbox textarea::placeholder{color:var(--ink-3)}
+.cfoot{display:flex;align-items:center;gap:2px;padding:4px 8px 8px;min-width:0}
+.copt{display:inline-flex;align-items:center;flex:none;gap:4px;height:32px;padding:0 8px;border-radius:8px;font-size:calc(13px*var(--ts));font-weight:500;color:var(--ink-2);white-space:nowrap;transition:background-color var(--t-fast),color var(--t-fast)}
+.copt svg{flex:none;color:var(--ink-3)}
+.copt:hover{background:var(--over);color:var(--ink)}
+.copt.use{margin-inline-end:4px}
+.cfoot .sendbtn{margin-inline-start:4px}
+.sendbtn.say{display:inline-flex;align-items:center;justify-content:center;width:auto;gap:8px;padding-block:0;padding-inline:12px 16px;border-radius:18px;font-size:calc(13px*var(--ts));font-weight:600;white-space:nowrap}
+.sendbtn.say.tight span{display:none} .sendbtn.say.tight{width:var(--tap);padding:0;border-radius:50%}
+#app[data-form="phone"] .copt{height:44px;padding:0 12px}
+#app[data-form="phone"] .sendbtn{width:48px;height:48px}
+.rec-note{padding:0 16px 12px;font-size:calc(13px*var(--ts));color:var(--ink-3)}
+.sendbtn{width:var(--tap);height:var(--tap);border-radius:50%;display:grid;place-items:center;background:var(--fill);color:var(--on-fill);flex:none;transition:transform var(--t-fast) var(--e-out),background-color var(--t-fast)}
+.sendbtn .plane{width:22px;height:22px;background:currentColor;-webkit-mask:url(../img/send.svg) center/contain no-repeat;mask:url(../img/send.svg) center/contain no-repeat}
+.sendbtn.stop{background:var(--gold);color:#1b1404}
+.rec{display:flex;align-items:center;gap:8px;padding:8px}
+.rec .live{flex:1;min-width:0;height:44px;display:flex;align-items:center;gap:12px;padding:0 8px}
+.rec .recdot{width:9px;height:9px;border-radius:50%;background:var(--bad);animation:blink 1.2s infinite}
+.rec.paused .recdot{animation:none;opacity:.4}
+.rec time{font:500 calc(16px*var(--ts)) var(--mono);min-width:44px}
+.rec canvas{flex:1;min-width:0;height:36px}
+/* A link Michael gives: open it beside the conversation, or outside */
+/* A call's record in the thread is a thing to open, not a greyed-out control */
+.record{background:var(--card);box-shadow:var(--edge);color:var(--ink-2)}
+/* Sheets scroll as one piece; nothing inside them is squeezed */
+.sheet-body>*{flex:none}
+/* Given the full width, a place uses it */
+@container (min-width:1100px){.pad{max-width:1040px} .workgrid{grid-template-columns:200px minmax(0,1fr);gap:32px}}
+/* ── Small menus ── */
+.menu.pop{width:300px;max-width:calc(100% - 16px);max-height:min(560px,calc(100% - 96px));overflow-y:auto;padding:8px}
+.pop-t,.pop-h{padding:8px 12px 4px;font-size:calc(13px*var(--ts));line-height:calc(18px*var(--ts));font-weight:500;color:var(--ink-3)}
+.pop-h{margin-top:8px;border-top:1px solid var(--line);padding-top:12px}
+.mi.two{align-items:center;padding-top:8px;padding-bottom:8px}
+.mi.two .grow small,.mi .grow small{display:block;font-size:calc(13px*var(--ts));line-height:calc(18px*var(--ts));color:var(--ink-3)}
+.mi>svg:last-child{color:var(--ink)}
+.use-row{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 12px;font-size:calc(16px*var(--ts))}
+.menu.pop>.bar,.sheet-body>.bar{margin:0 12px 4px}
+.mi[aria-checked="true"]{font-weight:500}
+.menu.pop>.t-meta{padding:4px 12px}
+.sheet-body .pop-h:first-child{margin-top:0;border-top:0;padding-top:0}
+/* ── Buttons that used to stretch the whole width now fit what they say (a phone keeps the wide tap) ── */
+#app[data-form="desktop"] .pad>.btn.wide{width:auto;align-self:flex-start;min-width:220px}
+.pad>.chips,.pad>.rowx{flex:none}
+/* ══ Round three ══ */
+/* A phone shows no scrollbars of its own (the system draws its own while a finger moves) */
+#app[data-form="phone"] *{scrollbar-width:none}
+/* The phone conversation: what needs him, put away, is a gold count in the header */
+.needchip{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:44px;height:44px;padding:0 12px;border-radius:var(--r-ctl);font-size:calc(16px*var(--ts));color:var(--gold-ink)}
+.needchip .dot{color:var(--gold)} .needchip b{font-weight:600}
+/* The ask row carries whatever is live: a call, a recording, a note playing */
+.askbar .callpill,.askbar .mini{position:static;flex:1;min-width:0;width:auto;max-width:640px;margin:0;box-shadow:none;animation:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+.askbar .mini{min-height:44px;background:var(--card);box-shadow:var(--edge)}
+/* The call on the message box */
+.callbar .ctl{flex-wrap:wrap}
+/* Cards: a button is never narrower than its words; when a row of them does not fit, the main one takes its own line */
+.card-acts{flex-wrap:wrap}
+.card-acts .btn.primary{flex:none}
+div.row{flex-wrap:wrap}
+div.row>.grow{flex:1 1 9em}
+.row .bar{display:block;margin-top:8px}
+.row .seg{align-self:auto}
+.nsrc>button{width:100%;text-align:start}
+/* The tree: a build, its steps while it runs, and the fixes under it, on one quiet rail */
+.kids{padding:4px 0}
+.tnode{display:flex;flex-direction:column}
+.kid{gap:10px;padding-block:8px;padding-inline:16px 12px}
+.glyph{flex:none;width:18px;height:18px;display:grid;place-items:center;color:var(--ink-3)}
+.glyph .dot{width:8px;height:8px;background:none;box-shadow:inset 0 0 0 1.5px currentColor}
+.glyph.ok{color:var(--ok)}
+.glyph.gold .dot{background:var(--gold);box-shadow:none}
+.glyph.live .dot{width:10px;height:10px;background:var(--petrol);box-shadow:0 0 0 3px var(--petrol-wash)}      /* petrol is kept for what is running in a project */
+.state.live{color:var(--ink)}
+.tsteps,.fixes{margin-block:0 4px;margin-inline:24px 0;border-inline-start:1.5px solid var(--line-2)}
+.tsteps{list-style:none;padding-block:0;padding-inline:9px 12px;display:flex;flex-direction:column}
+.tsteps li{display:flex;align-items:center;gap:8px;padding:4px 9px;border-radius:8px;font-size:calc(13px*var(--ts));line-height:calc(18px*var(--ts));color:var(--ink-3)}
+/* Done is a tick, next is a ring, now is the one filled mark on a blue row. */
+.tsteps li svg{flex:none} .tsteps li .dot{margin:0 3px;background:none;box-shadow:inset 0 0 0 1.25px currentColor}
+.tsteps li.now{color:var(--ink);font-weight:600;background:var(--petrol-wash)}
+.tsteps li.now .dot{background:var(--petrol);box-shadow:none}
+.fixes .kid{padding-inline-start:14px}
+.proj-top .tag{flex:none}
+/* An idea's plan */
+.steps.plan li{align-items:flex-start;color:var(--ink)}
+.steps.plan .num{flex:none;width:20px;font:500 calc(13px*var(--ts))/calc(24px*var(--ts)) var(--mono);color:var(--ink-3)}
+.facts .rowx{gap:8px}
+/* Activity: who, then what they did, with no boxes */
+.whos{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+.whoi{flex:none;width:44px;height:44px;display:grid;place-items:center;border-radius:50%}
+.whoi[aria-selected="true"] .av{outline:2px solid var(--fill);outline-offset:2px}
+.av.mark.all{background:var(--bg-2);color:var(--ink-2)}
+.whos .t-meta{margin-inline-start:8px}
+.tline{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:16px}
+.tline li{display:flex;align-items:flex-start;gap:12px;font-size:calc(16px*var(--ts));line-height:calc(22px*var(--ts))}
+.tline time{flex:none;line-height:calc(22px*var(--ts))}
+#month b{font-weight:500;color:var(--ink-2)}
+/* The gallery, and the upload sheet's photos */
+.ggrid,.upgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:4px}
+.gcell,.upcell{position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;transition:transform var(--t-fast) var(--e-out)}
+.gcell:active,.upcell:active{transform:scale(.97)}
+.gcell .art,.upcell .art{padding:0;font-size:0}
+.upcell[aria-pressed="true"]{outline:3px solid var(--fill);outline-offset:-3px}
+.tick{position:absolute;inset-inline-end:6px;top:6px;width:22px;height:22px;border-radius:50%;background:var(--fill);color:var(--on-fill);font:600 calc(11px*var(--ts))/calc(22px*var(--ts)) var(--font);text-align:center;font-style:normal}
+.pick{flex:none;width:22px;height:22px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--line-2);position:relative}
+.pick .tick{inset:0}
+button.rowx{text-align:start;min-height:44px}
+.tabsbtn{margin-inline-start:auto}
+.sheet-body>.btn.ghost{align-self:flex-start;margin-block:-4px;margin-inline:-12px 0}
+.tbar>.chips{flex:1;min-width:0}
+.rowfoot{flex:1 0 100%;display:flex;align-items:center;gap:12px;padding-inline-start:30px;font-size:calc(13px*var(--ts));line-height:calc(18px*var(--ts));color:var(--ink-3)}
+.rowfoot .btn{margin-inline-end:-12px}
+/* In a narrow card the main button takes its own line and the two quiet ones share the next */
+.card{container-type:inline-size}
+@container (max-width:480px){.card-acts .btn.primary{flex:1 0 auto} .card-acts .fold{margin-inline-start:0}}
+#app[data-form="phone"] .sheet-foot:has(.btn:nth-child(3)) .btn.primary{flex-basis:100%}
+/* ---------- Words: this typeface has a narrow space, so words ran together at small sizes ---------- */
+#app{word-spacing:.06em}
+:is(.mono,pre,time,.kbd,.fig,.file b){word-spacing:0}      /* figures, and titles that shorten when they run out of room */
+:is(h2,h3){text-wrap:balance}
+:is(p,b,dd,.text,.bub,.under,.t-meta){text-wrap:pretty}
+:is(.row,.kid) .t-meta{margin-top:2px}
+/* ---------- Conversation ---------- */
+/* With a pointer, Listen stays and the other tools show on the message he points at or tabs into. */
+#app[data-form="desktop"] .acts [data-a="read"]{order:1}
+@media (hover:hover){
+  #app[data-form="desktop"] .acts button:not([data-a="read"]){opacity:0}
+  #app[data-form="desktop"] .msg:hover .acts button,#app[data-form="desktop"] .acts:focus-within button{opacity:1}
+}
+/* On a phone, and in a narrow conversation, Reply and Copy are the first two lines of the menu behind the dots. */
+#app[data-form="phone"] .acts :is([data-a="reply"],[data-a="copy"]){display:none}
+@container (max-width:440px){.acts :is([data-a="reply"],[data-a="copy"]){display:none}}
+#app[data-form="phone"] .acts{top:-20px;inset-inline-end:-12px}
+#app[data-form="phone"] .msg.me:not(.joined) .acts{inset-inline-end:calc(52px*var(--ts))}
+#app[data-form="phone"] .msg:not(.joined){padding-top:12px}
+#app[data-form="phone"] .msg.joined{padding-top:24px}
+#app[data-form="phone"] .msg.joined .acts{top:-36px}
+/* The record of a call keeps to one line at the usual window sizes: where the column is tight the handset alone says "call". */
+@container (min-width:450px) and (max-width:520px){.record .w{display:none}}
+/* ---------- Today: the count leads, the date sits under it ---------- */
+.hero.lead{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:0 12px;padding:0}
+.hero.lead :is(.rowx,.fig){display:contents}
+.hero.lead .fig b{grid-area:1 / 1 / 3;color:var(--gold-ink)}
+.hero.lead .fig small{grid-area:1 / 2;align-self:end;color:var(--ink);font-weight:600}
+.hero.lead .over{grid-area:2 / 2;align-self:start;text-wrap:balance}
+.hero.lead [data-a="brief-play"]{grid-area:1 / 3 / 3;margin:0;border-radius:40px;background:var(--gold-wash);color:var(--gold-ink);box-shadow:none;padding:0 13px}
+.hero.lead .under{grid-column:1 / -1;margin-top:8px;font-size:calc(13px*var(--ts));line-height:1.5}
+/* ---------- Decision cards: who, what, what it means, then one row of buttons ---------- */
+.card.ask{gap:8px}
+.card.ask h3{margin-top:4px}
+.card .top>.ib{margin-block:calc(11px - var(--tap)/2);margin-inline:auto calc(8px - var(--tap)/2)}      /* the menu sits in the corner without making the row taller */
+.card.ask .card-acts{margin-top:8px}
+.card-acts .fold{margin-inline-start:auto}
+.card.ask .opts~.card-acts{margin-top:0}      /* a question's two quiet answers line up with the pictures above them */
+.opts~.card-acts .btn:first-child{margin-inline-start:-12px} .opts~.card-acts .btn:last-child{margin-inline-end:-12px}
+.pad .card>.top+h3{font-size:calc(20px*var(--ts));line-height:calc(24px*var(--ts));letter-spacing:-.015em}
+/* ---------- A project: the tree says what is left; the kind of job is a word, only a state is a chip ---------- */
+.kind{flex:none;font-size:calc(13px*var(--ts));color:var(--ink-3);white-space:nowrap}
+@container (max-width:480px){.tnode:not(.fix)>.kid:has(.tag)>.kind{display:none}}      /* no room for both: the state wins */
+.kid:has(+.tsteps) b{font-weight:600}
+.projpage{gap:12px}
+.projpage .facts{gap:5px 12px;color:var(--ink-2);font-size:calc(13px*var(--ts))}
+.projpage .facts dt{padding:0;font-weight:600}
+#ptree .path{margin-top:16px}
+#ptree .kids{border:0;padding-top:0}
+#app[data-form="desktop"] .pacts{flex-flow:row wrap;gap:8px}
+#app[data-form="desktop"] .pacts .btn{width:auto;min-height:var(--ctl);padding:0 16px}
+/* ---------- Settings: three short groups, lines that start at the words ---------- */
+.setnav{display:flex;flex-direction:column;gap:16px}
+:is(.setnav,#setbody) .row+.row{border-top:0}
+:is(.setnav,#setbody) :is(.row+.row,.nsrc+.nsrc)::before{content:"";position:absolute;top:0;inset-inline-start:16px;inset-inline-end:0;height:1px;background:var(--line)}
+:is(.setnav,#setbody) :is(.row:has(>svg:first-child,>.rowx>svg:first-child),.nsrc)::before{inset-inline-start:46px}
+#setbody .nsrc .row::before{inset-inline-start:0}
+.nsrc>button b{font-weight:500}
+/* A choice has its name at the left and its answers at the right; when one of a group has no room, the whole group stacks. */
+.row:has(>.seg)>.grow{flex-basis:auto}
+.picks{container-type:inline-size;font-size:calc(16px*var(--ts))}      /* the width below is in ems of this, so it grows with the text size */
+@container (max-width:23.5em){.picks .row{flex-direction:column;align-items:flex-start;gap:8px;padding:12px 16px}}
+#app[data-theme="dark"] .row .seg button:is([aria-selected="true"],[aria-pressed="true"]){background:var(--line-2)}
+/* On a computer the list of sections behaves like the sidebar. */
+.setgrid>.setnav{gap:12px;margin-inline-start:-12px}
+.setgrid>.setnav .list{gap:2px;background:none;box-shadow:none;border-radius:0;overflow:visible}
+.setgrid>.setnav .row{min-height:36px;padding:0 12px;border-radius:8px;color:var(--ink-2)}
+.setgrid>.setnav .row::before,.setgrid>.setnav .row>svg:last-child{display:none}
+.setgrid>.setnav .row:hover{background:var(--hover)}
+.setgrid>.setnav .row b{font-weight:400}
+.setgrid>.setnav .row[aria-current="true"]{background:var(--sel);color:var(--sel-ink)}
+.setgrid>.setnav .row[aria-current="true"] b{font-weight:500}
+.setgrid>.setnav .row[aria-current="true"]>svg{color:var(--sel-ink)}
+/* The maker's mark beside each model */
+.bmark{width:16px;height:16px;flex:none;display:block}
+/* A message's buttons sit right beside its time: after it on the team's messages, before it on his. A joined message has no time, so they keep to its own side. */
+.meta .acts,#app[data-form="phone"] .meta .acts{position:static;margin:-8px 0}
+#app[data-form="phone"] .meta .acts{margin:-14px 0}
+#app[data-form="phone"] .meta .acts button{padding-top:0}
+.msg.them .meta .acts{margin-inline-start:-4px!important} .msg.me .meta .acts{margin-inline-end:-4px!important}
+.msg.them.joined .acts,#app[data-form="phone"] .msg.them.joined .acts{inset-inline-end:auto;inset-inline-start:-8px}
+#app .msg.them .acts [data-a="read"]{order:-1}
+/* One that needs setting up first: who does it is written out, on a line of its own. */
+.app.other{width:100%;text-align:start;border:0;color:inherit;font:inherit;cursor:pointer}
+#cn-found{display:grid;gap:12px;margin-top:12px}

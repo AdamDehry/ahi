@@ -1,3 +1,4 @@
+import type { FromRoutine } from "../../../src/app-next/shapes";
 import type { SentAnswer } from "./answers";
 import { t, type Key } from "../i18n";
 // The gateway contract — mirrors src/websocket.ts + src/dashboard.ts exactly.
@@ -10,6 +11,14 @@ export interface UserPublic {
   admin: boolean;
   /** The language this user chose in Settings; absent until they choose (the app then follows the browser). */
   language?: "en" | "he";
+}
+
+/** A pointer the gateway looks up fresh when the turn runs (src/app-next/sources.ts). */
+export interface MessageAbout {
+  kind: string;
+  id: string;
+  label: string;
+  action: string;
 }
 
 export type ContentType = "text" | "voice" | "photo" | "document";
@@ -118,8 +127,23 @@ export interface MessageEvent {
      *  the precise reconciliation key for optimistic sends (deployed
      *  contract; AUDIT.md §2.4). */
     clientMessageId?: string;
+    /** A voice note the gateway has saved and is still transcribing. */
+    transcribing?: boolean;
+    /** A voice note the gateway could not transcribe after its own retries. */
+    transcriptFailed?: boolean;
+    /** What his message is about: the button it started from, or the message it replies to. */
+    about?: MessageAbout;
+    /** On an agent's reply: the message it answers. */
+    replyTo?: { messageId: string; clientMessageId?: string };
+    steps?: { id: string; n: number };
+    /** A routine sent this: its name, and its card. */
+    routine?: FromRoutine;
     /** Present when an agent posted this message with files (send-file). */
     agentFiles?: { by: string };
+    /** A file that was opened beside the conversation: its card (src/app-next/show.ts). */
+    shown?: { path: string; name: string; size: number };
+    /** A web page an agent offers: its whole address, and nothing of it before the tap. */
+    page?: { url: string };
     /** Inline search card (src/search/ on the gateway) — its presence makes
      *  the thread render the card; `text` stays the plain-text twin. */
     search?: SearchCardMeta;
@@ -134,16 +158,25 @@ export interface MessageEvent {
      * the thread when it ends. Its presence is what makes the client render a
      * card instead of a plain message line.
      */
+    /** Dropped into a call from its screen. */
+    fromCall?: string;
     voiceSession?: {
       startedAt: number;
       durationSec: number;
       turns: number;
-      transcript: { role: "user" | "agent"; text: string }[];
+      transcript: { role: "user" | "agent"; text: string; quick?: true; at?: number }[];
+      /** The whole record (GET /app/calls/:id); `lines` when this card's copy is only its end. */
+      recordId?: string;
+      lines?: number;
       /** A phone call's card (the phone leg); absent on an app call. */
-      channel?: "phone";
+      channel?: "phone" | "echo";
       direction?: "inbound" | "outbound";
       /** How the call ended, in plain words, when it did not end cleanly. */
       ending?: string;
+      /** One line on what it was about. */
+      short?: string;
+      /** Still going on (a talk with the Echo). */
+      live?: true;
     };
   };
   media?: MediaRef;
@@ -165,6 +198,8 @@ export interface LocalMessage extends MessageEvent {
   localId?: string;
   pending?: boolean;
   failed?: boolean;
+  /** What the server said when it did not take it. */
+  why?: string;
   cancelled?: boolean;
   steered?: boolean;
   /** Build questions this send answers — kept so tap-to-retry still clears the card. */
@@ -186,12 +221,17 @@ export interface SessionEvent {
 export interface HistoryEvent {
   type: "history";
   messages: MessageEvent[];
+  /** From this moment on it is all there is ("" = from the start). Absent: not known. */
+  since?: string;
 }
 
 export interface StreamStartEvent {
   type: "stream-start";
   streamId: string;
   botName: string;
+  /** The message it answers, when the gateway says so. */
+  messageId?: string | null;
+  clientMessageId?: string | null;
 }
 
 export interface StreamChunkEvent {
@@ -364,3 +404,6 @@ export interface BillSettings {
   currency: string;
   remindDaysBefore: number | null;
 }
+
+/** Window event the store fires when the gateway says a chat's brain changed (redesign/BrainChip listens). */
+export const BRAIN_UPDATE_EVENT = "ahi-brain-update";

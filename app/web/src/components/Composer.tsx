@@ -35,6 +35,7 @@ import { tn, useT } from "../i18n";
 /** Touch-first devices get Enter = newline (send is the button only);
  *  fine-pointer devices keep Enter = send, Shift+Enter = newline (3d2#10). */
 const COARSE_POINTER = window.matchMedia("(pointer: coarse)").matches;
+let warnedNotKept = false;
 
 export default function Composer({ bot }: { bot: string }) {
   const t = useT();
@@ -143,7 +144,11 @@ export default function Composer({ bot }: { bot: string }) {
     if (steering) return;
     setSteering(true);
     const accepted = await steerMessage(bot);
-    if (!accepted) setSteering(false);
+    if (!accepted) {
+      setSteering(false);
+      // Nothing was cut short (a voice note is still being taken in, or the reply just ended).
+      showToast("Not steered. Your message is next in line.", 3200);
+    }
   }
 
   useEffect(() => {
@@ -217,7 +222,8 @@ export default function Composer({ bot }: { bot: string }) {
   }, [bot, text]);
 
   function send() {
-    if (lock) return;
+    // Sending never waits on the connection: the message is in the thread and on the device at once and
+    // leaves when the gateway is back. (Voice entry still waits: a call needs the connection now.)
     const value = text.trim();
     const user = getState().user;
     if (!user) return;
@@ -248,6 +254,11 @@ export default function Composer({ bot }: { bot: string }) {
     }
     actions.enqueueSend(bot, value, user, attachmentIds); // one message, one turn
     flushOutbox();
+    // Said once: this device would not keep the message, so only the open app is holding it.
+    if (getState().sendsNotKept && !warnedNotKept) {
+      warnedNotKept = true;
+      showToast("This device isn't saving messages. Keep the app open until this one shows SENT.", 6000);
+    }
 
     // The crossing: the field clears and the cargo leaves with it. Object URLs
     // are released here — the sent bubble renders from server media.
@@ -417,7 +428,7 @@ export default function Composer({ bot }: { bot: string }) {
               hasText={hasText || hasCargo}
               voiceAvailable={voiceAvailable}
               live={voiceLive}
-              busy={cargoBusy || !!lock || searching}
+              busy={cargoBusy || searching}
               running={running}
               hasDraft={hasText || hasCargo}
               onSend={send}

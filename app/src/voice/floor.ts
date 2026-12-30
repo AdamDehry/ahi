@@ -1,5 +1,5 @@
 /* ============================================================
-   floor.ts — open floor / standby, and the wake name (always-on, slice 1).
+   floor.ts — open floor / standby, and the wake name.
 
    A standing call is in one of two states (ALWAYS-ON-VOICE.md §3 layer 2):
 
@@ -22,7 +22,7 @@
 
    The wake name is spotted on STT partials, not by a wake-word model: the
    recognizer already streams interims, and the test is "does the name appear
-   within the first few words". A proper on-device wake word is slice 4.
+   within the first few words".
 
    Pure: injectable clock, manual tick for tests. Nothing here touches a
    socket; websocket.ts drives it and mirrors every change to the listener as
@@ -73,36 +73,50 @@ export function floorEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 
 /* ── The wake name ──────────────────────────────────────────────────────── */
 
-/** How the recognizer spells the name — ink-2 varies on proper nouns. */
-const WAKE_SPELLINGS = ["michael", "micheal", "mikael", "michal", "mikhael", "michae"];
+/** How the recognizer spells each agent's name — ink-2 varies on proper nouns. Any other agent: its id. */
+const WAKE_SPELLINGS: Record<string, string[]> = {
+  michael: ["michael", "micheal", "mikael", "michal", "mikhael", "michae"],
+  // Her calls auto-detect the language: in Hebrew the recognizer writes her name in Hebrew.
+  miriam: ["miriam", "miryam", "mariam", "meriam", "miriyam", "maryam", "מרים", "מריים", "מירים"],
+};
+/** The call's own agent's name wakes it ("Miriam." on her call, never "Michael."). */
+const wakeSpellings = (bot: string): string[] => [...(WAKE_SPELLINGS[bot.toLowerCase()] ?? [bot.toLowerCase()]), ...normalizeWords(alsoWakes())];
+/** One more word that opens a call from standby, chosen in Settings. The agent's own name always works. */
+let alsoWakes = (): string => "";
+export const setAlsoWakes = (fn: () => string): void => void (alsoWakes = fn);
 /** The name must appear within this many words to count as a wake. */
 export const WAKE_WINDOW_WORDS = 3;
 
+/** Lower case, letters of any script (her name in Hebrew), vowel points and punctuation out. */
 export function normalizeWords(text: string): string[] {
   return text
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
     .toLowerCase()
     .replace(/[’']/g, "")
-    .replace(/[^a-z0-9 ]+/g, " ")
+    .replace(/[^\p{L}\p{N} ]+/gu, " ")
     .split(/\s+/)
     .filter(Boolean);
 }
 
-/** Position (0-based word index) of the wake name within the window, or -1. */
-export function wakeNameAt(text: string, window = WAKE_WINDOW_WORDS): number {
+/** Position (0-based word index) of the call's agent's name within the window, or -1. */
+export function wakeNameAt(text: string, bot = "michael"): number {
+  const names = wakeSpellings(bot);
   const words = normalizeWords(text);
-  const n = Math.min(words.length, window);
-  for (let i = 0; i < n; i++) if (WAKE_SPELLINGS.includes(words[i])) return i;
+  const n = Math.min(words.length, WAKE_WINDOW_WORDS);
+  for (let i = 0; i < n; i++) if (names.includes(words[i])) return i;
   return -1;
 }
 
-export function hasWakeName(text: string, window = WAKE_WINDOW_WORDS): boolean {
-  return wakeNameAt(text, window) >= 0;
+export function hasWakeName(text: string, bot = "michael"): boolean {
+  return wakeNameAt(text, bot) >= 0;
 }
 
-/** The utterance is the name and nothing else ("Michael." / "Hey Michael"). */
-export function isBareWakeName(text: string): boolean {
-  const words = normalizeWords(text).filter((w) => !["hey", "hi", "yo", "ok", "okay", "um", "uh"].includes(w));
-  return words.length >= 1 && words.length <= 2 && words.every((w) => WAKE_SPELLINGS.includes(w));
+/** The utterance is the name and nothing else ("Michael." / "Hey Miriam"). */
+export function isBareWakeName(text: string, bot = "michael"): boolean {
+  const names = wakeSpellings(bot);
+  const words = normalizeWords(text).filter((w) => !["hey", "hi", "yo", "ok", "okay", "um", "uh", "היי", "הי"].includes(w));
+  return words.length >= 1 && words.length <= 2 && words.every((w) => names.includes(w));
 }
 
 /* ── Spoken commands ────────────────────────────────────────────────────── */
@@ -118,10 +132,10 @@ const QUIET = /\b(go quiet|be quiet|quiet now|mute|mute yourself|stop listening|
  * (the name is what makes a command a command and not a remark about the
  * room), and only when the rest is the command and little else.
  */
-export function floorCommand(text: string): FloorCommand | null {
+export function floorCommand(text: string, bot = "michael"): FloorCommand | null {
   const words = normalizeWords(text);
   if (words.length === 0 || words.length > 7) return null;
-  const at = wakeNameAt(text);
+  const at = wakeNameAt(text, bot);
   if (at < 0) return null;
   const rest = words.slice(at + 1).join(" ");
   if (!rest) return null;

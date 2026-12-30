@@ -231,7 +231,7 @@ export function gatesForQuery(query: string): GateHit[] {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// H-042 — episode injection at the detected address.
+// episode injection at the detected address.
 //
 // The prepass used to name a coordinate and stop, so the memory sat inert
 // unless the agent spent a `Skill(memory-fetch)` round-trip it usually didn't.
@@ -251,6 +251,8 @@ export interface EpisodeEntry {
   started_at?: string;
   shaar?: string | null;
   shoresh?: string | null;
+  /** Set by hand or by the index migration on a session that is not a real conversation. */
+  tainted?: boolean;
 }
 
 /** An episode selected for injection, with the score that got it there. */
@@ -374,6 +376,8 @@ export function episodesForGates(
   hits: GateHit[],
   opts: {
     agent?: string;
+    /** The authenticated person asking (AHI_USER_ID). Without one, nothing personal. */
+    principal?: string | null;
     topK?: number;
     index?: EpisodeEntry[];
     indexPath?: string;
@@ -397,6 +401,12 @@ export function episodesForGates(
     // An entry with no summary carries nothing worth injecting — the whole
     // point is handing over what we know, not a bare title.
     if (!(entry.summary ?? "").trim()) continue;
+    // An entry that was set aside is handed to nobody, here as in the session ranking.
+    if (entry.tainted) continue;
+    // Who may be shown this entry: the one rule the session ranking uses (owner of
+    // a personal entry, the agent's categories, test chats).
+    // Asked with the agent name exactly as given: a name the ranking would not know is refused here too.
+    if (!mayRecall(entry as IndexEntry, opts.agent ?? "", opts.principal)) continue;
 
     const address = `${shaar}/${entry.shoresh ?? "?"}`;
     const exact = entry.shoresh ? wantShoresh.has(address) : false;
@@ -407,7 +417,7 @@ export function episodesForGates(
       (agentMatch ? SCORE_AGENT_MATCH : 0) +
       recencyScore(entry);
 
-    ranked.push({ entry, score, exact, address });
+    ranked.push({ entry: asQuoted(entry), score, exact, address });
   }
 
   ranked.sort((a, b) => b.score - a.score);
@@ -429,6 +439,10 @@ export function truncateSummary(text: string, words = SUMMARY_WORD_CAP): string 
 // are being edited by a separate uncommitted change, and keeping this line out
 // of that hunk lets both merge cleanly. ES imports are hoisted either way.
 import { historicalEpisodeDate, historicalLabelContext, type HistoricalLabelContext } from "./temporal-labels.js";
+import { asQuoted } from "./quoted.js";
+// A cycle with retrieval.ts (it imports gatesForQuery from here). Safe: each side
+// only calls the other's functions at run time, never while the modules load.
+import { mayRecall, type IndexEntry } from "./retrieval.js";
 
 function formatEpisodeLine(r: RankedEpisode, historical: HistoricalLabelContext | null = null): string {
   const e = r.entry;

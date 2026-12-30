@@ -6,6 +6,8 @@
  * no gateway, no sockets, no Telegram — and so production wiring (src/index.ts)
  * is the only place that knows about broadcast() and web-push.
  */
+import { shellPath } from "../agent-scripts.js";
+import { osPath } from "../ai-root.js";
 import { APP_URL } from "../app-url.js";
 import { ownerUserId } from "../users.js";
 import { createHash, randomBytes } from "crypto";
@@ -16,7 +18,7 @@ import { readBuilds, type BuildSummary } from "./ledger.js";
 import { PasskeyService, passkeyConfigFromEnv, type PasskeyConfig, type PublicPasskey } from "./passkeys.js";
 import { parseDigestReply } from "./reply.js";
 import { restrictionAt } from "./sacred-time.js";
-import { DEFAULT_SCHEDULE, dueSlots, upcomingSlots, type ScheduleConfig, type Slot } from "./schedule.js";
+import { DEFAULT_SCHEDULE, dueSlots, slotsForDate, upcomingSlots, type ScheduleConfig, type Slot } from "./schedule.js";
 import { ReviewStore, defaultReviewRoot } from "./store.js";
 import { TrackBoard, type Track, type TrackRow } from "./tracks.js";
 import { deriveBuildDetail, deriveBuildsView, SECTION_ORDER, type BuildDetail, type BuildsInput, type BuildsView, type Card, type SectionKey } from "./builds.js";
@@ -24,15 +26,15 @@ import type { TimelineEntry } from "../foreman-messages/timeline.js";
 import { WakeOutbox, backoffMs } from "./wakes.js";
 import type { RestartChoice, ShipState } from "../foreman-messages/ship.js";
 import { AlertFeed, alertDue, alertPushBody, alertWakeText, validateAlert, type AlertEntry, type AlertInput } from "./alerts.js";
-import { LANES, type Decision, type Lane, type LogRecord, type NewItemInput, type PasskeyEvidence, type ReviewItem } from "./types.js";
+import { LANES, UNSAID, isHeld, type Decision, type Lane, type LogRecord, type NewItemInput, type PasskeyEvidence, type ReviewItem } from "./types.js";
 
-export type PushOutcome = "sent" | "unconfigured" | "no-devices" | "disabled" | "muted" | "source-off" | "quiet-hours" | "failed";
+export type PushOutcome = "sent" | "unconfigured" | "no-devices" | "disabled" | "muted" | "source-off" | "quiet-hours" | "sacred" | "on-call" | "failed";
 
 export interface DeskDeps {
   /** Persist + deliver a message into the user's thread as the agent (gateway broadcast()). */
   postAsAgent(msg: { userId: string; bot: string; text: string; turnId: string }): void;
   /** Direct Web Push — the user's push settings and quiet hours still apply. */
-  push(userId: string, p: { title: string; body: string; url: string; tag: string; source?: string; event?: string }): Promise<PushOutcome>;
+  push(userId: string, p: { title: string; body: string; url: string; tag: string; source?: string; event?: string; again?: boolean }): Promise<PushOutcome>;
   /** Nudge the user's open app windows that the queue changed (not persisted). */
   notifyClients(userId: string, event: Record<string, unknown>): void;
   /** turnId of the agent's most recent message in this user's thread. */
@@ -43,9 +45,11 @@ export interface DeskDeps {
    * A new card, said in the owner's chat by the agent: one short message plus
    * a voice note of the same words (production: TTS → one broadcast, whose
    * push opens the card). This message IS the card's notification — the desk
-   * sends no separate push for it. Absent (older wiring) → a plain postAsAgent.
+   * sends no separate push for it. Answers whether it went out. Absent (older wiring) → a plain postAsAgent.
    */
-  announce?(msg: { userId: string; bot: string; text: string; itemId: string; turnId: string }): Promise<void>;
+  announce?(msg: { userId: string; bot: string; text: string; itemId: string; turnId: string; /** Asked right before it is sent; false = don't. */ mayGo: () => boolean }): Promise<boolean>;
+  /** When a message with this turn id went into the chat, or null. The chat on disk is the record of delivery, so a retry looks here first. */
+  saidAt?(userId: string, bot: string, turnId: string): string | null;
   /** Optional Telegram copy — only called when REVIEW_TELEGRAM_COPY=true. */
   telegram?(userId: string, text: string): Promise<void>;
   /**
@@ -90,6 +94,16 @@ export interface WakeDrain {
 export type DeskError = { ok: false; status: 400 | 403 | 404 | 409 | 422; code: string; reason: string };
 
 const MAX_BRIEF = 20_000;
+/** How long posting a card waits for its message to be said. */
+const ANNOUNCE_WAIT_MS = 20_000;
+/** The same card posted again this soon is a poster retrying after a lost answer. */
+const REPOST_MS = 15 * 60_000;
+/**
+ * A card that could have been told for this long and wasn't is old news: it stays
+ * in Review, and the log says it was never said. Only time the gateway was up and
+ * allowed to speak counts (owed_ms), so neither Shabbat nor an outage eats a card.
+ */
+const UNSAID_MAX_MS = 24 * 60 * 60_000;
 
 /** Things that must never ride into a brief (and from there into the thread + retrieval corpus). */
 const FORBIDDEN_PATTERNS: Array<[RegExp, string]> = [
@@ -100,6 +114,9 @@ const FORBIDDEN_PATTERNS: Array<[RegExp, string]> = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "a private key"],
   [/\b\d{3}-\d{2}-\d{4}\b/, "an SSN-shaped number"],
 ];
+
+/** The chat message that tells about a card. */
+const cardTurn = (item: ReviewItem) => `review-card-${item.id}`;
 
 function oneLine(s: unknown, max: number): string | null {
   if (typeof s !== "string") return null;
@@ -147,6 +164,14 @@ export class ReviewDesk {
   private draining: Promise<WakeDrain> | null = null;
   private alertDraining: Promise<void> | null = null;
   private readonly announceLanes: Lane[];
+  /** Cards being said right now, so the retry can't say one twice. */
+  private readonly announcing = new Set<string>();
+  /** Failed announcements: how often, and when to try again. A restart tries at once. */
+  /** When unsaid cards were last looked at, for how much time has counted against them. */
+  private lastDrain: number | null = null;
+  /** Unsaid cards from before this are not owed (store.announceFrom). */
+  private readonly announceFrom: string;
+  private readonly announceTries = new Map<string, { n: number; next: number }>();
   private readonly appUrl: string;
   private whatsappLines: ((link: string) => string[]) | null = null;
 
@@ -168,6 +193,7 @@ export class ReviewDesk {
     this.telegramCopy = opts.telegramCopy ?? false;
     this.chatReplies = opts.chatReplies ?? true;
     this.timelines = opts.timelines ?? null;
+    this.announceFrom = this.store.announceFrom(this.clock());
     this.appUrl = (opts.appUrl ?? APP_URL).replace(/\/$/, "");
   }
 
@@ -206,7 +232,7 @@ export class ReviewDesk {
     const costRisk = input.cost_risk === undefined || input.cost_risk === "" ? "" : oneLine(input.cost_risk, 200);
     if (costRisk === null) return { ok: false, status: 400, code: "cost_risk", reason: "cost_risk must be one line (≤ 200 chars)" };
     const owner = typeof input.owner === "string" && input.owner ? input.owner.trim().toLowerCase() : this.owners[0];
-    if (!/^[a-z0-9._-]{1,40}$/.test(owner)) return { ok: false, status: 400, code: "owner", reason: "bad owner" };
+    if (!/^[^\p{C}/\\]{1,100}$/u.test(owner)) return { ok: false, status: 400, code: "owner", reason: "bad owner" };
     const ref = input.ref == null || input.ref === "" ? null : oneLine(input.ref, 300);
     const track = input.track == null || input.track === "" ? null : typeof input.track === "string" && /^(trk|bld)-[a-z0-9._-]{1,60}$/.test(input.track) ? input.track : undefined;
     if (track === undefined) return { ok: false, status: 400, code: "track", reason: "track must be a track id (trk-… or bld-…)" };
@@ -216,6 +242,9 @@ export class ReviewDesk {
       }
     }
     const now = this.clock();
+    // Only while it is undecided: after an answer the same words are a new question.
+    const again = this.store.all().find((i) => !i.decided_at && i.created_by === actor && i.lane === lane && i.desk === desk && i.title === title && i.brief === brief && i.cost_risk === costRisk && i.ref === ref && i.owner === owner && now.getTime() - Date.parse(i.created) < REPOST_MS);
+    if (again) return { ok: true, item: again };
     const stamp = localParts(now, "UTC");
     const id = `rv-${stamp.year}${String(stamp.month).padStart(2, "0")}${String(stamp.day).padStart(2, "0")}-${randomBytes(3).toString("hex")}`;
     const item: ReviewItem = {
@@ -242,7 +271,8 @@ export class ReviewDesk {
     };
     this.store.insert(item);
     this.log({ kind: "created", item_id: id, lane, actor, to: item.status, note: title });
-    await this.announceCard(item);
+    // The voice takes a few seconds. A poster gives up at 30 s, so it never waits that long.
+    await this.announceSoon(item);
     this.changed(owner);
     return { ok: true, item: this.store.get(id)! };
   }
@@ -253,23 +283,112 @@ export class ReviewDesk {
    * Inside Shabbat / Yom Tov nothing is said; the card is held and the motzei
    * message (which posts at nightfall) carries it — the gate exactly as before.
    */
-  private async announceCard(item: ReviewItem): Promise<void> {
-    if (!this.announceLanes.includes(item.lane)) return;
-    const r = restrictionAt(this.clock(), this.cfg.place);
-    if (r.restricted) {
-      this.store.update(item.id, { notify_deferred: r.reason ?? "Shabbat" });
-      return;
-    }
-    const text = announcementText(item);
-    const turnId = `review-card-${item.id}`;
+  private async announceCard(item: ReviewItem, retry = false): Promise<void> {
+    if (!this.announceLanes.includes(item.lane) || this.announcing.has(item.id)) return;
+    const msg = { userId: item.owner, bot: this.agent, turnId: cardTurn(item) };
+    this.announcing.add(item.id);
     try {
-      if (this.deps.announce) await this.deps.announce({ userId: item.owner, bot: this.agent, text, itemId: item.id, turnId });
-      else this.deps.postAsAgent({ userId: item.owner, bot: this.agent, text, turnId });
+      if (retry && this.inChat(item)) return;
+      if (!this.mayAnnounce(item)) return;
+      const text = announcementText(item);
+      // Shabbat can come in, or the owner's answer, while it is being voiced.
+      const mayGo = () => this.mayAnnounce(item);
+      if (this.deps.announce) {
+        if (!(await this.deps.announce({ ...msg, text, itemId: item.id, mayGo }))) return;
+      } else {
+        if (!mayGo()) return;
+        this.deps.postAsAgent({ ...msg, text });
+      }
+      this.announceTries.delete(item.id);
       this.store.update(item.id, { notified_at: this.nowIso(), notify_deferred: null });
       this.log({ kind: "announced", item_id: item.id, lane: item.lane, actor: "desk", note: text });
     } catch (err) {
-      console.error("[review] card announcement failed (non-fatal — the card is in Review):", err);
-      this.store.update(item.id, { notify_deferred: "failed" });
+      const n = (this.announceTries.get(item.id)?.n ?? 0) + 1;
+      this.announceTries.set(item.id, { n, next: this.clock().getTime() + backoffMs(n) });
+      console.error("[review] card announcement failed (the card is in Review; it will be tried again):", err);
+      this.store.update(item.id, { notify_deferred: UNSAID.failed });
+    } finally {
+      this.announcing.delete(item.id);
+    }
+  }
+
+  /**
+   * Asked before a card is worded and again right before it is sent. Inside
+   * Shabbat / Yom Tov it is marked held (the motzei message carries it), and a
+   * card he already answered needs no telling.
+   */
+  private mayAnnounce(item: ReviewItem): boolean {
+    const r = restrictionAt(this.clock(), this.cfg.place);
+    if (r.restricted) this.store.update(item.id, { notify_deferred: r.reason ?? "Shabbat" });
+    else if (this.store.get(item.id)?.decided_at) this.leaveUnsaid(item, UNSAID.answered);
+    else return true;
+    return false;
+  }
+
+  /** It may have gone out just before a stop, or before the error that brought us back to it. The chat knows; then so does the card (`mark` off: only look). */
+  private inChat(item: ReviewItem, mark = true): boolean {
+    const sentAt = this.deps.saidAt?.(item.owner, this.agent, cardTurn(item));
+    if (sentAt && mark) this.store.update(item.id, { notified_at: sentAt, notify_deferred: null });
+    return !!sentAt;
+  }
+
+  /** Cards the owner should have been told about and wasn't, held ones included. */
+  private untold(): ReviewItem[] {
+    return this.store.all().filter((i) => !i.notified_at && (!i.notify_deferred || i.notify_deferred === UNSAID.failed || isHeld(i)) && i.created >= this.announceFrom && this.announceLanes.includes(i.lane));
+  }
+
+  /** The nightfall whose motzei message hasn't gone out yet but still will. It tells everything from before that nightfall. */
+  private motzeiDue(now: Date): string | null {
+    const ledger = this.store.schedule();
+    for (const back of [0, 1]) {
+      const p = localParts(new Date(now.getTime() - back * 86_400_000), this.cfg.tz);
+      for (const s of slotsForDate(this.cfg, p.year, p.month, p.day)) {
+        if (s.kind !== "motzei" || !s.window || ledger.delivered[s.key] || ledger.skipped.some((x) => x.slot === s.key)) continue;
+        if (s.window.end <= now && now.getTime() < s.at.getTime() + this.cfg.graceMinutes * 60_000) return s.window.end.toISOString();
+      }
+    }
+    return null;
+  }
+
+  private leaveUnsaid(item: ReviewItem, why: string): void {
+    this.announceTries.delete(item.id);
+    this.store.update(item.id, { notify_deferred: why });
+    this.log({ kind: "unsaid", item_id: item.id, lane: item.lane, actor: "desk", note: `${why}: ${item.title}` });
+    console.warn(`[review] card ${item.id} ${why}; it is in Review`);
+  }
+
+  /** Say it, but stop waiting after a while: a slow voice note holds up neither the poster nor the next card. */
+  private async announceSoon(item: ReviewItem, retry = false): Promise<void> {
+    await Promise.race([this.announceCard(item, retry), new Promise((r) => setTimeout(r, ANNOUNCE_WAIT_MS).unref())]);
+  }
+
+  /**
+   * Cards that were stored but never said, because the gateway stopped first or
+   * sending failed. The gateway runs this every minute. After Shabbat or Yom Tov
+   * the motzei message tells what is owed; this waits for it, and only steps in
+   * when that message was missed. Cards from before the first start of a desk
+   * that retries are let go, or shipping it would read out a day of old ones.
+   */
+  async drainAnnouncements(): Promise<void> {
+    const at = this.clock();
+    const now = at.getTime();
+    for (const i of this.store.all()) if (i.created < this.announceFrom && !i.notified_at && (!i.notify_deferred || i.notify_deferred === UNSAID.failed) && this.announceLanes.includes(i.lane)) this.leaveUnsaid(i, UNSAID.never);
+    const resting = restrictionAt(at, this.cfg.place).restricted;
+    const nightfall = this.motzeiDue(at);
+    // A gap longer than a missed beat is time this wasn't running.
+    const passed = this.lastDrain === null || now - this.lastDrain > 5 * 60_000 ? 0 : now - this.lastDrain;
+    this.lastDrain = now;
+    for (const { id } of this.untold()) {
+      const item = this.store.get(id);
+      if (!item || item.notified_at || this.announcing.has(id) || (nightfall && item.created < nightfall)) continue;
+      if (resting) {
+        if (!isHeld(item)) await this.announceSoon(item, true);
+        continue;
+      }
+      const owed = (item.owed_ms ?? 0) + passed;
+      if (passed) this.store.update(id, { owed_ms: owed });
+      if (owed > UNSAID_MAX_MS) this.leaveUnsaid(item, UNSAID.never);
+      else if ((this.announceTries.get(id)?.next ?? 0) <= now) await this.announceSoon(item, true);
     }
   }
 
@@ -564,6 +683,27 @@ export class ReviewDesk {
     return this.apply(fresh, decision, channel, actor, evidence);
   }
 
+  /** What these were about is over by itself: they leave his list, and nobody is said to have answered. */
+  over(owner: string, refs: string[], why: string): void {
+    let any = false;
+    for (const item of this.store.all()) {
+      if (item.owner !== owner || !item.ref || !refs.includes(item.ref) || (item.status !== "waiting" && item.status !== "held")) continue;
+      this.store.update(item.id, { status: "done", decided_at: this.nowIso(), decided_how: why });
+      this.log({ kind: "decision", item_id: item.id, lane: item.lane, actor: "vault", from: item.status, to: "done", how: why });
+      any = true;
+    }
+    if (any) this.changed(owner);
+  }
+
+  /** Take back a hold: it waits for him again. */
+  unhold(owner: string, id: string): void {
+    const item = this.store.get(id);
+    if (!item || item.owner !== owner || item.status !== "held") return;
+    this.store.update(id, { status: "waiting", decided_at: null, decided_how: null });
+    this.log({ kind: "decision", item_id: id, lane: item.lane, actor: owner, from: "held", to: "waiting", how: "hold taken back" });
+    this.changed(owner);
+  }
+
   private apply(item: ReviewItem, decision: Decision, channel: "tap" | "fingerprint" | "chat", actor: string, evidence: PasskeyEvidence | null, how?: string): { ok: true; item: ReviewItem } | DeskError {
     const verdict = canDecide(item, decision, channel);
     if (!verdict.ok) {
@@ -733,7 +873,7 @@ export class ReviewDesk {
     // close-chain: his OK ends the build completely — one command after the ship.
     const build = item.ref && /^\d{8}-\d{6}-[a-z0-9][a-z0-9._-]{0,80}$/.test(item.ref) ? item.ref : "<build-id>";
     lines.push(
-      `Once shipped, finish it in one step: ~/AHI/AHI_OS/foreman/bin/build_finish.sh ${build} --shipped <repo>@<sha> --review ${item.id} — closes the build and its card, marks this item done, archives the keepers to the storage box, removes the copy.`,
+      `Once shipped, finish it in one step: ${shellPath(osPath("foreman/bin/build_finish.sh"))} ${build} --shipped <repo>@<sha> --review ${item.id} — closes the build and its card, marks this item done, keeps what must stay, and removes the copy.`,
     );
     if (waited) lines.push(`(Held until now: ${waited}.)`);
     return lines.join("\n");
@@ -919,7 +1059,10 @@ export class ReviewDesk {
           : lastClose ? new Date(lastClose) : startOfLocalDay(now, this.cfg.tz);
     const since = sinceRaw < floor ? floor : sinceRaw;
     const builds: BuildSummary[] = readBuilds(this.buildsDir, new Date(since.getTime() - week));
+    // The motzei message tells what is owed. The chat first: one of them may have made it out before candle-lighting.
+    const owed = slot.kind === "motzei" ? this.untold().filter((i) => i.owner === owner && !i.decided_at && !this.announcing.has(i.id) && !this.inChat(i, !dry)) : [];
     const input = {
+      owed: new Set(owed.map((i) => i.id)),
       now,
       cfg: this.cfg,
       slot,
@@ -938,6 +1081,7 @@ export class ReviewDesk {
 
     this.store.setNumbering(owner, composed.numbering);
     this.deps.postAsAgent({ userId: owner, bot: this.agent, text: composed.text, turnId: `review-${slot.key.replace(":", "-")}` });
+    for (const i of owed) this.store.update(i.id, { notified_at: now.toISOString() });
     for (const id of composed.remindedIds) {
       // The one reminder is out — the item now holds, quietly, in Review.
       const before = this.store.get(id);
@@ -1025,12 +1169,12 @@ export class ReviewDesk {
       if (due.push) {
         let outcome: PushOutcome = "failed";
         try {
-          outcome = await this.deps.push(owner, { title: "AHI system", body: alertPushBody(e, now, this.cfg.tz), url: "/?review=", tag: `alert-${e.class}`, source: "connections", event: "attention" });
+          outcome = await this.deps.push(owner, { title: "AHI system", body: alertPushBody(e, now, this.cfg.tz), url: "/?review=", tag: `alert-${e.class}`, source: "connections", event: "attention", again: true });
         } catch (err) {
           console.error("[review] alert push failed (non-fatal):", err);
         }
-        // Quiet hours / a failed send try again later the same day; anything else counts as today's one.
-        if (outcome !== "quiet-hours" && outcome !== "failed") {
+        // Not sent yet, because it failed or it is quiet time: the next look tries again. Only one that went out is today's one.
+        if (outcome !== "failed" && outcome !== "quiet-hours" && outcome !== "sacred" && outcome !== "on-call") {
           this.alerts.mark(e.class, { pushed_day: today, pushed_at: now.toISOString() });
           this.log({ kind: "alert-pushed", actor: "desk", note: `${e.class} (${outcome})` });
         }

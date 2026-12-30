@@ -11,7 +11,7 @@ import { AI_ROOT } from "./ai-root.js";
  *   - This CLI is what the hook shells out to. It reads the hook stdin JSON
  *     (which includes `prompt` = the user's submitted text), reads
  *     AHI_AGENT from env (set by the gateway when spawning `claude`), calls
- *     getRelevantContext(), and prints the hook's JSON output to stdout.
+ *     recall(), and prints the hook's JSON output to stdout.
  *
  * Protocol (UserPromptSubmit):
  *   stdin: { session_id, transcript_path, cwd, permission_mode,
@@ -29,9 +29,9 @@ import { readFileSync } from "fs";
 import { homedir } from "os";
 import { resolve } from "path";
 
-import { getRelevantContext } from "./retrieval.js";
+import { formatRecalled, recall, type Recalled } from "./retrieval.js";
 import { buildTurnTimeContext } from "./time-context.js";
-// H-034 — pre-pass that translates English keywords on the live turn into
+// pre-pass that translates English keywords on the live turn into
 // {shaar, shoresh} coordinates so we can (a) surface those gates to the
 // agent as machine-readable hints (it can then call `Skill(memory-fetch)`
 // to lazy-load deeper material at that address) and (b) bias scoring
@@ -41,7 +41,7 @@ import { buildTurnTimeContext } from "./time-context.js";
 // versions intentionally redundant so the gateway build doesn't reach
 // outside the source tree, and the enrichment script doesn't depend on
 // dist artefacts. They MUST be kept in sync; document if you edit one.
-// H-042 extends the same pre-pass: after detecting the gates we open the
+// The same pre-pass goes on: after detecting the gates we open the
 // distiller's episode index and inject the top-ranked summaries filed at
 // those addresses, so relevant memory arrives IN the turn at zero tool cost.
 // Still no spawn — a cached local file read.
@@ -52,10 +52,11 @@ import {
   episodeStats,
   EPISODE_INJECTION_AGENTS,
 } from "./shaar-shoresh.js";
-// H-046 — the fact layer's error counter. The layer itself is invoked inside
+// the fact layer's error counter. The layer itself is invoked inside
 // getRelevantContext, not here, because the detail harness scores that function
 // and a layer the ruler cannot see is a layer nobody can justify.
 import { factStats } from "./retrieval-facts.js";
+import { HOOK_OUTPUT_LIMIT_BYTES, fitToBudget, limitBytes } from "./hook-budget.js";
 
 interface HookInput {
   session_id?: string;
@@ -77,7 +78,24 @@ function readStdin(): Promise<string> {
   });
 }
 
-function emitHookOutput(additionalContext: string): void {
+/**
+ * Who the gateway says this turn is for. AHI_USER_ID and nothing else: when it is
+ * missing or blank there is no person, and everything that needs one is refused.
+ * It never falls back to another variable, which an inherited shell could carry.
+ */
+function turnPrincipal(): string | null {
+  return process.env.AHI_USER_ID?.trim() || null;
+}
+
+/** Every output leaves through here, so the size limit holds on every path: healthy, degraded and fatal. Returns what was written. */
+function emitHookOutput(additionalContext: string): string {
+  const limited = limitBytes(additionalContext);
+  if (limited !== additionalContext) {
+    process.stderr.write(
+      `[ahi-retrieval] output-cut bytes=${Buffer.byteLength(additionalContext, "utf-8")} limit=${HOOK_OUTPUT_LIMIT_BYTES}\n`,
+    );
+  }
+  additionalContext = limited;
   const payload = {
     hookSpecificOutput: {
       hookEventName: "UserPromptSubmit",
@@ -85,6 +103,7 @@ function emitHookOutput(additionalContext: string): void {
     },
   };
   process.stdout.write(JSON.stringify(payload));
+  return additionalContext;
 }
 
 // Michael's voice/style card — prepended to every michael turn's
@@ -109,15 +128,21 @@ function michaelStyleCard(): string {
 // is orthogonal to retrieval. The includes() guard prevents doubling the
 // card if the body already carries it (e.g. a retrieved session quoting it,
 // or a future move into the system prompt).
-function emitForAgent(agent: string, body: string): void {
+function emitForAgent(agent: string, body: string): string {
   if (agent === "michael" && !body.includes(STYLE_CARD_HEADER)) {
     const card = michaelStyleCard();
     if (card) {
-      emitHookOutput(`${card}\n\n${body}`);
-      return;
+      return emitHookOutput(body ? `${card}\n\n${body}` : card);
     }
   }
-  emitHookOutput(body);
+  return emitHookOutput(body);
+}
+
+/** What the per-turn context may use: the whole limit, less the style card that shares the output. */
+function contextBudget(agent: string): number {
+  if (agent !== "michael") return HOOK_OUTPUT_LIMIT_BYTES;
+  const card = michaelStyleCard();
+  return card ? Math.max(0, HOOK_OUTPUT_LIMIT_BYTES - Buffer.byteLength(card, "utf-8") - 2) : HOOK_OUTPUT_LIMIT_BYTES;
 }
 
 // Per-turn time context. Legacy "Current Moment" block unless the temporal
@@ -177,10 +202,60 @@ function momentBlock(userId: string | null, agent: string | null | undefined, in
   return [timeBlock(userId, agent, input), threadTailBlock()].filter(Boolean).join("\n\n");
 }
 
-async function main(): Promise<void> {
+interface Lookup {
+  gateBlock: string;
+  recalled: Recalled;
+  marker: string;
+}
+
+/** The lookup itself: gate hints, episodes and the retrieved sessions for these words. */
+async function lookUp(agent: string, prompt: string, userId: string | null): Promise<Lookup> {
   const started = Date.now();
+  // Pre-pass — substring scan against the address book. Cheap (no
+  // spawn, no async), runs ahead of the index-scan so we can log the
+  // gate hits even if recent-context retrieval finds nothing.
+  const prepassStart = Date.now();
+  const gateHits = gatesForQuery(prompt);
+  // Episode injection is opt-in per bot (v1: michael only). Wrapped so a
+  // bad index degrades to gate-hints-only instead of breaking the turn.
+  let episodes: ReturnType<typeof episodesForGates> = [];
+  if (EPISODE_INJECTION_AGENTS.has(agent)) {
+    try {
+      episodes = episodesForGates(gateHits, { agent, principal: userId });
+    } catch (err) {
+      episodeStats.errors++;
+      episodeStats.lastError = (err as Error).message;
+      episodes = [];
+    }
+  }
+  const prepassMs = Date.now() - prepassStart;
+  const gateBlock = formatGateHints(gateHits, episodes);
+
+  // `userId` is the authenticated principal (AHI_USER_ID — resolved by the
+  // gateway from the Telegram sender ID, never from message content). It is
+  // REQUIRED for principal-scoped categories: without it, retrieval returns
+  // no `personal` sessions rather than falling back to the shared pool.
+  const recalled = await recall(agent, prompt, userId);
+
+  const ms = Date.now() - started;
+  const gateAddrs = gateHits.map((h) => `${h.shaar}/${h.shoresh}`).join(",") || "none";
+  const marker =
+    `[ahi-retrieval] fired agent=${agent} sessions=${recalled.sessions.length} ` +
+      `chars=${formatRecalled(recalled).length} ms=${ms} ` +
+      `prepass_ms=${prepassMs} gates=${gateAddrs} ` +
+      `episodes=${episodes.length} ` +
+      `idx_err=${episodeStats.errors} ` +
+      // The fact layer degrades silently by design (fail-open), so the
+      // only way a broken store is ever noticed is this counter.
+      `fact_err=${factStats.errors}` +
+      (factStats.errors > 0 ? ` fact_last_err=${factStats.lastError}` : "") +
+      (episodeStats.errors > 0 ? ` idx_last_err=${episodeStats.lastError}` : "");
+  return { gateBlock, recalled, marker };
+}
+
+async function main(): Promise<void> {
   const agent = process.env.AHI_AGENT?.trim();
-  const userId = process.env.AHI_USER_ID?.trim() || process.env.AHI_USER?.trim() || null;
+  const userId = turnPrincipal();
 
   if (!agent) {
     // No agent — we can't do retrieval. Still emit per-turn time context,
@@ -223,65 +298,29 @@ async function main(): Promise<void> {
   }
 
   try {
-    // H-034 pre-pass — substring scan against the address book. Cheap (no
-    // spawn, no async), runs ahead of the index-scan so we can log the
-    // gate hits even if recent-context retrieval finds nothing.
-    const prepassStart = Date.now();
-    const gateHits = gatesForQuery(prompt);
-    // Episode injection is opt-in per bot (v1: michael only). Wrapped so a
-    // bad index degrades to gate-hints-only instead of breaking the turn.
-    let episodes: ReturnType<typeof episodesForGates> = [];
-    if (EPISODE_INJECTION_AGENTS.has(agent)) {
-      try {
-        episodes = episodesForGates(gateHits, { agent });
-      } catch (err) {
-        episodeStats.errors++;
-        episodeStats.lastError = (err as Error).message;
-        episodes = [];
-      }
-    }
-    const prepassMs = Date.now() - prepassStart;
-    const gateBlock = formatGateHints(gateHits, episodes);
-
-    // `userId` is the authenticated principal (AHI_USER_ID — resolved by the
-    // gateway from the Telegram sender ID, never from message content). It is
-    // REQUIRED for principal-scoped categories: without it, retrieval returns
-    // no `personal` sessions rather than falling back to the shared pool.
-    const ctxRaw = await getRelevantContext(agent, prompt, userId);
-    const ctx = (ctxRaw ?? "").trim();
-    const sessionCount = ctx
-      ? ctx.split("\n").filter((l) => l.startsWith("### ")).length
-      : 0;
-
-    const ms = Date.now() - started;
-    const gateAddrs = gateHits.map((h) => `${h.shaar}/${h.shoresh}`).join(",") || "none";
-    process.stderr.write(
-      `[ahi-retrieval] fired agent=${agent} sessions=${sessionCount} ` +
-        `chars=${ctx.length} ms=${ms} ` +
-        `prepass_ms=${prepassMs} gates=${gateAddrs} ` +
-        `episodes=${episodes.length} ` +
-        `idx_err=${episodeStats.errors} ` +
-        // H-046: the fact layer degrades silently by design (fail-open), so the
-        // only way a broken store is ever noticed is this counter.
-        `fact_err=${factStats.errors}` +
-        (factStats.errors > 0 ? ` fact_last_err=${factStats.lastError}` : "") +
-        (episodeStats.errors > 0 ? ` idx_last_err=${episodeStats.lastError}` : "") +
-        `\n`,
-    );
+    const { gateBlock, recalled, marker } = await lookUp(agent, prompt, userId);
+    process.stderr.write(`${marker}\n`);
 
     // Compose the hook output. Order matters: for michael, emitForAgent
     // prepends the always-on style card ahead of everything; then the
     // dynamic Current Moment block, then gate hints, then the retrieved
     // sessions block. Retrieval sections are XML-tagged so the model can
     // distinguish hook-injected material from the user's actual turn.
-    const sections: string[] = [momentBlock(userId, agent, input)];
-    if (gateBlock) sections.push(gateBlock);
-    if (ctx) {
-      sections.push(
-        `<retrieved-context source="ahi-retrieval-hook">\n${ctx}\n</retrieved-context>`,
-      );
-    }
-    emitForAgent(agent, sections.join("\n\n"));
+    const withSessions = (count: number): string => {
+      const ctx = formatRecalled(recalled, count);
+      return ctx ? `<retrieved-context source="ahi-retrieval-hook">\n${ctx}\n</retrieved-context>` : "";
+    };
+    // Most important first: when the whole is over the budget, the end goes first.
+    const fitted = fitToBudget(
+      [
+        { name: "moment", text: momentBlock(userId, agent, input) },
+        { name: "recalled", text: withSessions(recalled.sessions.length), shorter: recalled.sessions.map((_, i) => withSessions(i)).reverse() },
+        { name: "gates", text: gateBlock },
+      ],
+      contextBudget(agent),
+    );
+    if (fitted.cut.length) process.stderr.write(`[ahi-retrieval] over-budget cut=${fitted.cut.join(",")}\n`);
+    emitForAgent(agent, fitted.text);
   } catch (err) {
     process.stderr.write(
       `[ahi-retrieval] error agent=${agent} err=${(err as Error).message}\n`,
@@ -295,7 +334,7 @@ main().catch((err) => {
     `[ahi-retrieval] fatal err=${(err as Error).message}\n`,
   );
   // Emit time context rather than crashing the turn.
-  const userId = process.env.AHI_USER_ID?.trim() || process.env.AHI_USER?.trim() || null;
+  const userId = turnPrincipal();
   const agent = process.env.AHI_AGENT?.trim();
   if (agent) {
     emitForAgent(agent, momentBlock(userId, agent));

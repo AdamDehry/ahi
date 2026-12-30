@@ -29,6 +29,6 @@ A classifier endpoint, called serially, with the criteria shape matched to the m
 
 ## Gotchas
 
-- The pilot harness cited in memory (the old jev-pilot folder under experiments) no longer exists (checked 2026-11-05). Rebuild a small one in the build's own workdir if needed.
+- There is no ready harness. Build a small one in the build's own workdir if needed.
 - Any security finding that depends on an env var isn't a finding until you confirm the var is present (by name).
 

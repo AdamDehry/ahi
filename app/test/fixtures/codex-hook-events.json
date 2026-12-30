@@ -1,0 +1,62 @@
+{
+ "program": "codex-cli 0.179.0",
+ "events": [
+  {
+   "session_id": "s",
+   "turn_id": "t",
+   "transcript_path": "/home/owner/.codex/sessions/rollout.jsonl",
+   "cwd": "/home/owner/work",
+   "hook_event_name": "PreToolUse",
+   "model": "gpt-6.2-sol",
+   "permission_mode": "bypassPermissions",
+   "tool_name": "Bash",
+   "tool_input": {
+    "command": "cat; echo hi"
+   },
+   "tool_use_id": "c"
+  },
+  {
+   "session_id": "s",
+   "turn_id": "t",
+   "transcript_path": "/home/owner/.codex/sessions/rollout.jsonl",
+   "cwd": "/home/owner/work",
+   "hook_event_name": "PreToolUse",
+   "model": "gpt-6.2-sol",
+   "permission_mode": "bypassPermissions",
+   "tool_name": "Bash",
+   "tool_input": {
+    "command": "echo hi"
+   },
+   "tool_use_id": "c"
+  },
+  {
+   "session_id": "s",
+   "turn_id": "t",
+   "transcript_path": "/home/owner/.codex/sessions/rollout.jsonl",
+   "cwd": "/home/owner/work",
+   "hook_event_name": "PreToolUse",
+   "model": "gpt-6.2-sol",
+   "permission_mode": "bypassPermissions",
+   "tool_name": "apply_patch",
+   "tool_input": {
+    "command": "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch"
+   },
+   "tool_use_id": "c",
+   "tool_target_is_remote": false
+  },
+  {
+   "session_id": "s",
+   "turn_id": "t",
+   "transcript_path": "/home/owner/.codex/sessions/rollout.jsonl",
+   "cwd": "/home/owner/work",
+   "hook_event_name": "PreToolUse",
+   "model": "gpt-6.2-sol",
+   "permission_mode": "bypassPermissions",
+   "tool_name": "Bash",
+   "tool_input": {
+    "command": "sleep 6; cat"
+   },
+   "tool_use_id": "c"
+  }
+ ]
+}

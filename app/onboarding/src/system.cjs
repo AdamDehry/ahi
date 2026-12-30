@@ -11,11 +11,26 @@ function cleanEnv(home, source=process.env) {
   for (const key of ['PATH','SystemRoot','WINDIR','COMSPEC','PATHEXT','TEMP','TMP','DISPLAY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS','LANG','LC_ALL','TERM']) if(source[key]) env[key]=source[key];
   return {...env, HOME:home,USERPROFILE:home,XDG_CONFIG_HOME:path.join(home,'.config'),XDG_CACHE_HOME:path.join(home,'.cache'),APPDATA:path.join(home,'AppData','Roaming'),LOCALAPPDATA:path.join(home,'AppData','Local'),CODEX_HOME:path.join(home,'.codex'),CLAUDE_CONFIG_DIR:path.join(home,'.claude'),GEMINI_CLI_HOME:home,CI:'1',NO_COLOR:'1'};
 }
+/** On the disk, not only in the system's memory: a power cut right after cannot take it back. */
+async function flush(file) {
+  const h=await fs.open(file,'r+').catch(e=>{if(e.code==='EACCES'||e.code==='EPERM')return fs.open(file,'r');throw e;}); // a read-only file
+  try{await h.sync();}catch(e){if(process.platform!=='win32'||e.code!=='EPERM')throw e;}finally{await h.close();}
+}
+/** The names in a folder too. Windows has no such call: NTFS keeps its own log of names. */
+async function flushDir(dir) {
+  if(process.platform==='win32')return;
+  const h=await fs.open(dir,'r');try{await h.sync();}finally{await h.close();}
+}
+/** Written whole or not at all, and still there after a power cut. */
 async function atomic(file, value) {
   await fs.mkdir(path.dirname(file),{recursive:true,mode:0o700});
   const temp=`${file}.${crypto.randomUUID()}.tmp`;
-  await fs.writeFile(temp,typeof value==='string'?value:JSON.stringify(value,null,2),{mode:0o600,flag:'wx'});
-  await fs.rename(temp,file);
+  try{
+    const h=await fs.open(temp,'wx',0o600);
+    try{await h.writeFile(typeof value==='string'?value:JSON.stringify(value,null,2));await h.sync();}finally{await h.close();}
+    await fs.rename(temp,file);
+  }catch(e){await fs.rm(temp,{force:true}).catch(()=>{});throw e;}
+  await flushDir(path.dirname(file));
 }
 /** Is candidate root itself or inside it? Through relative(), so it holds for backslashes, a drive letter in either
  * case and another drive (Windows), not just "root/" prefixes. */
@@ -63,4 +78,4 @@ async function terminal(command,args,home,{platform=process.platform,launch=spaw
   }
   return {message:t(lang,'setup.msg.terminalOpen')};
 }
-module.exports={cleanEnv,atomic,exists,isInsideDir,realDirectory,run,terminal,quoteSh,quotePs};
+module.exports={flush,flushDir,cleanEnv,atomic,exists,isInsideDir,realDirectory,run,terminal,quoteSh,quotePs};

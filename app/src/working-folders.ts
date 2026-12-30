@@ -17,7 +17,8 @@
  * whose folder has gone is ignored (Automatic) rather than invented.
  * Earlier messages and files never move.
  */
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "fs";
+import { isMaps, readState, showState } from "./state-read.js";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, writeFileSync } from "fs";
 import { join, resolve, sep } from "path";
 import type { Context, Hono } from "hono";
 import { gatewayStateRoot } from "./multi-user-paths.js";
@@ -66,9 +67,12 @@ export function badFolderName(name: string): string | null {
   return null;
 }
 
+/** The AHI system folder at the top of the root, in any capitalisation. */
+export const isSystemFolder = (name: string): boolean => name.toLowerCase() === "ahi_os";
+
 function segmentOk(seg: string, depth: number): boolean {
   if (!seg || seg === "." || seg === ".." || seg.startsWith(".") || NAME_RX_BAD.test(seg) || HIDDEN.has(seg)) return false;
-  if (depth === 0 && seg.toLowerCase() === "ahi_os") return false;
+  if (depth === 0 && isSystemFolder(seg)) return false;
   return true;
 }
 
@@ -152,14 +156,7 @@ function pinFile(): string {
   return process.env.AHI_WORKING_FOLDERS_FILE?.trim() || resolve(gatewayStateRoot(), "working-folders.json");
 }
 
-function loadPins(): PinStore {
-  try {
-    const raw = JSON.parse(readFileSync(pinFile(), "utf-8"));
-    return raw && typeof raw === "object" ? (raw as PinStore) : {};
-  } catch {
-    return {};
-  }
-}
+const loadPins = (): PinStore => showState<PinStore>(pinFile(), isMaps) ?? {};
 
 function savePins(store: PinStore): void {
   const file = pinFile();
@@ -177,7 +174,7 @@ export function pinnedFolder(userId: string, bot: string): string | null {
 }
 
 export function setPin(userId: string, bot: string, rel: string | null): void {
-  const store = loadPins();
+  const store = readState<PinStore>(pinFile(), isMaps) ?? {};
   const mine = { ...(store[userId] ?? {}) };
   if (rel === null) delete mine[bot];
   else mine[bot] = rel;

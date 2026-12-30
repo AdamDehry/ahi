@@ -62,6 +62,8 @@ export interface VRecord {
   kind: string; // translated label
   last4: string | null;
   value: number | null; // signed
+  currency: string | null; // null = dollars
+  out: string | null; // translated: why it is in no total
   apr: number | null;
   asOf: string | null;
   ageDays: number | null;
@@ -83,6 +85,7 @@ export function recordsOf(pic: VaultPicture): VRecord[] {
         id: a.id, ref: "account", account: a, owner: a.owner,
         name: a.institution, category: accountCategory(a), kind: accountKindLabel(a), last4: a.last4,
         value: a.amount === null ? null : a.kind === "asset" ? a.amount : -Math.abs(a.amount),
+        currency: a.currency, out: a.waits ? t("vault.outSame") : a.currency ? t("vault.outCurrency") : null,
         apr: a.apr_pct, asOf: a.as_of, ageDays: a.age_days, stale: a.stale,
         source: t(a.connected ? "vault.source.linked" : (SOURCE[a.source] ?? "vault.source.manual")), archived: !a.active,
       });
@@ -90,7 +93,7 @@ export function recordsOf(pic: VaultPicture): VRecord[] {
       out.push({
         id: i.id, ref: "item", item: i, owner: i.owner,
         name: i.name, category: i.kind === "crypto_holding" ? "investments" : "property", kind: t(ITEM_LABELS[i.kind] ?? "vault.kind.otherItem"), last4: null,
-        value: i.amount === null ? null : i.side === "asset" ? i.amount : -Math.abs(i.amount),
+        value: i.amount === null ? null : i.side === "asset" ? i.amount : -Math.abs(i.amount), currency: null, out: null,
         apr: null, asOf: i.as_of, ageDays: i.age_days, stale: (i.age_days ?? 0) > STALE_DAYS,
         source: t(SOURCE[i.source] ?? "vault.source.manual"), archived: false,
       });
@@ -114,7 +117,8 @@ export function attentionOf(pic: VaultPicture, records: VRecord[]): Attention[] 
   }
   for (const r of records) {
     if (r.archived || flagged.has(r.id)) continue;
-    if (r.owner === "unknown") out.push({ key: `o:${r.id}`, tone: "watch", score: 500, recordId: r.id, label: `${r.name} · ${ownerLabel(r.owner)}`, title: t("vault.assignOwner"), body: t("vault.assignOwnerBody") });
+    if (r.account?.waits) out.push({ key: `w:${r.id}`, tone: "watch", score: 600, recordId: r.id, label: `${r.name} · ${ownerLabel(r.owner)}`, title: t("vault.outSame"), body: t("vault.outSameBody") });
+    else if (r.owner === "unknown") out.push({ key: `o:${r.id}`, tone: "watch", score: 500, recordId: r.id, label: `${r.name} · ${ownerLabel(r.owner)}`, title: t("vault.assignOwner"), body: t("vault.assignOwnerBody") });
     else if (r.stale && r.ageDays !== null) out.push({ key: `s:${r.id}`, tone: "quiet", score: 300 + r.ageDays, recordId: r.id, label: `${r.name} · ${ownerLabel(r.owner)}`, title: t("vault.figureDaysOld", { n: String(r.ageDays) }), body: t("vault.staleBody") });
   }
   return out.sort((a, b) => b.score - a.score);

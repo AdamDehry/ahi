@@ -1,5 +1,6 @@
-import { mkdirSync, writeFileSync } from "fs";
+import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
+import { shellPath } from "./agent-scripts.js";
 
 // The Claude settings every agent turn runs with: the memory-search hook and the skill/document permissions.
 // Where they go:
@@ -40,9 +41,9 @@ export function claudeSettings({ gatewayRoot, aiRoot, platform = process.platfor
           hooks: [
             {
               type: "command",
-              // Node, not a shell script: one hook for Mac, Windows and Linux. A quoted absolute path with forward
-              // slashes after a bare `node` parses the same in bash, cmd and PowerShell, spaces included.
-              command: `node "${p.join(gatewayRoot, "hooks", "ahi-retrieval.mjs").replace(/\\/g, "/")}"`,
+              // Node, not a shell script: one hook for Mac, Windows and Linux. An absolute path with forward
+              // slashes after a bare `node`, quoted so that bash, cmd and PowerShell read the same (agent-scripts.ts).
+              command: `node ${shellPath(p.join(gatewayRoot, "hooks", "ahi-retrieval.mjs"), platform === "win32")}`,
               timeout: 10,
             },
           ],
@@ -78,4 +79,18 @@ export function writeClaudeSettings({ gatewayRoot, aiRoot, explicit = process.en
     console.warn(`[gateway] ${path.resolve(gatewayRoot)} is read-only (${(err as NodeJS.ErrnoException).code}); Claude settings written to ${fallback} and passed with --settings`);
     return fallback;
   }
+}
+
+/**
+ * One turn's own settings laid over the server's file. Claude reads one --settings only, so what the file holds
+ * (the memory hook, the permissions) has to travel with them. Hooks and rules are added to; a plain switch wins.
+ */
+export function withServerSettings(file: string, own: Record<string, unknown>): Record<string, unknown> {
+  type Lists = Record<string, unknown[]>;
+  const base = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  const joined = (key: string): Lists => {
+    const a = (base[key] ?? {}) as Lists, b = (own[key] ?? {}) as Lists;
+    return Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map((k) => [k, Array.isArray(b[k] ?? []) && Array.isArray(a[k] ?? []) ? [...(a[k] ?? []), ...(b[k] ?? [])] : (b[k] ?? a[k])]));
+  };
+  return { ...base, ...own, hooks: joined("hooks"), permissions: joined("permissions") };
 }

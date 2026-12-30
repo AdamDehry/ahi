@@ -20,13 +20,15 @@ import { canonicalAgentId } from "../agent-rename.js";
 
 export const MARKER = "brief";
 const AGENTS = ["zali", "avi"] as const;
-const RUNTIMES = ["claude", "codex"] as const;
+const RUNTIMES = ["claude", "codex", "gemini"] as const;
+const CATEGORIES = ["main", "component", "fix"];
 const EFFORT: Record<(typeof RUNTIMES)[number], readonly string[]> = {
   claude: ["low", "medium", "high", "xhigh", "max"],
   codex: ["none", "low", "medium", "high", "xhigh", "ultra", "max"],
+  gemini: ["low", "medium", "high", "xhigh"],
 };
 const REQUIRED = ["feed", "agent", "runtime", "model", "effort", "name", "why", "pre_approved", "summary"] as const;
-const OPTIONAL = ["repo", "branch", "worktree", "workdir", "track"] as const;
+const OPTIONAL = ["repo", "branch", "worktree", "workdir", "track", "category"] as const;
 const KNOWN = new Set<string>([...REQUIRED, ...OPTIONAL]);
 const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/;
 const MODEL_RE = /^[a-z0-9][a-z0-9.\-]{2,60}(?:\[1m\])?$/;
@@ -38,7 +40,7 @@ const LINE_RE = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/;
 export interface BriefHeader {
   feed: string;
   agent: "zali" | "avi";
-  runtime: "claude" | "codex";
+  runtime: "claude" | "codex" | "gemini";
   model: string;
   effort: string;
   name: string;
@@ -50,6 +52,8 @@ export interface BriefHeader {
   worktree: string | null;
   workdir: string | null;
   track: string | null;
+  /** main | component | fix, when it says so. */
+  category?: string;
 }
 
 export type HeaderResult = { valid: true; header: BriefHeader; errors: [] } | { valid: false; header: null; errors: string[] };
@@ -99,7 +103,7 @@ function validateFields(f: Record<string, string>): string[] {
     if (!MODEL_RE.test(f.model)) errors.push("model must be a full slug (letters, digits, dots, dashes; optional [1m])");
     else if (BARE_ALIASES.has(f.model)) errors.push(`model is a bare alias (${f.model}) — name the full slug`);
   }
-  if (f.effort && (rt === "claude" || rt === "codex") && !EFFORT[rt].includes(f.effort)) errors.push(`effort for ${rt} must be one of ${EFFORT[rt].join(", ")}`);
+  if (f.effort && (rt === "claude" || rt === "codex" || rt === "gemini") && !EFFORT[rt].includes(f.effort)) errors.push(`effort for ${rt} must be one of ${EFFORT[rt].join(", ")}`);
   if (f.name && !NAME_RE.test(f.name)) errors.push("name must be kebab-case, 1..60 chars");
   if (f.why && !(f.why.length >= 15 && f.why.length <= 300)) errors.push("why must be one line of 15..300 chars");
   if (f.pre_approved && f.pre_approved !== "yes" && f.pre_approved !== "no") errors.push("pre_approved must be yes or no");
@@ -116,6 +120,7 @@ function validateFields(f: Record<string, string>): string[] {
     else if (!f.workdir.startsWith("/")) errors.push("workdir must be an absolute path");
     for (const k of ["branch", "worktree"]) if (f[k]) errors.push(`${k} only makes sense with repo`);
   }
+  if (f.category && !CATEGORIES.includes(f.category)) errors.push(`category must be one of ${CATEGORIES.join(", ")}`);
   if (f.track && !TRACK_RE.test(f.track)) errors.push("track must be trk-…, bld-… or idea-…");
   return errors;
 }
@@ -146,6 +151,7 @@ export function parseBriefHeader(text: string): HeaderResult {
       worktree: fields.worktree || null,
       workdir: fields.workdir || null,
       track: fields.track || null,
+      ...(fields.category ? { category: fields.category } : {}),
     },
   };
 }

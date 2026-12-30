@@ -189,6 +189,157 @@
   ${EndIf}
 !macroend
 
+; Settings an owner added by hand to the server's .env (up to 0.2.7 the only place for them) sit inside the folder the
+; old uninstaller deletes. Before that, a copy goes to a folder of its own in the profile of whoever is installing, which
+; no uninstaller removes: AppData\Local\AHI kept settings\server-N.env, a new name every time. It is written to the disk
+; and compared byte for byte; if any of it fails, or that folder turns out to be inside one that is about to be removed,
+; the installer stops with everything as it was. The installer only keeps: it never writes settings into an app folder,
+; where everyone on the computer could read one person's. The app takes them from there into the owner's own file and
+; removes the copies once the update is done (home-update.cjs addSettings, dropKept). The highest number wins there.
+
+; Push DIR, Call ahiRealPath, Pop: where DIR really is (links, short names and letter case resolved), "" if it is not
+; there, "?" if it is, or may be, and Windows does not say where.
+!macro ahiRealPathFunction
+  Function ahiRealPath
+    Exch $R2
+    Push $R3
+    Push $R4
+    ; No access asked for, all sharing, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (a folder).
+    System::Call 'kernel32::CreateFileW(w "$R2", i 0, i 7, p 0, i 3, i 0x02000000, p 0) p .R3 ?e'
+    Pop $R4
+    StrCpy $R2 ""
+    ${If} $R3 = -1
+      ${If} $R4 <> 2 ; not there: 2, 3, as in ahiHomeUnder
+      ${AndIf} $R4 <> 3
+        StrCpy $R2 "?"
+      ${EndIf}
+    ${Else}
+      System::Call 'kernel32::GetFinalPathNameByHandleW(p R3, w .R2, i ${NSIS_MAX_STRLEN}, i 0) i .R4'
+      System::Call 'kernel32::CloseHandle(p R3)'
+      ${If} $R4 = 0
+      ${OrIf} $R4 >= ${NSIS_MAX_STRLEN}
+        StrCpy $R2 "?"
+      ${EndIf}
+    ${EndIf}
+    Pop $R4
+    Pop $R3
+    Exch $R2
+  FunctionEnd
+!macroend
+
+!macro ahiStopUnknownPlace DIR
+  RMDir "$ahiKeptDir"
+  !insertmacro ahiStop "Windows could not tell AHI where this folder really is: ${DIR}. AHI needs to know that to keep your settings safe during an update. Nothing was changed. Restart your computer, then run this again. If it stays, ask for help." "Windows לא הצליח לומר ל-AHI איפה התיקייה הזאת נמצאת באמת: ${DIR}. AHI צריכה לדעת את זה כדי לשמור על ההגדרות שלכם בזמן עדכון. שום דבר לא שונה. הפעילו מחדש את המחשב, ואז הפעילו את זה שוב. אם זה נשאר, בקשו עזרה."
+!macroend
+
+; Stop when the kept-settings folder is DIR or inside it, or that cannot be known: DIR may be removed by this install.
+!macro ahiKeptOutside DIR
+  ${If} ${DIR} != ""
+    Push ${DIR}
+    Call ahiRealPath
+    Pop $R6
+    ${If} $R6 == "?"
+      !insertmacro ahiStopUnknownPlace "${DIR}"
+    ${EndIf}
+    ${If} $R6 != ""
+      StrCpy $R7 $R6 1 -1
+      ${If} $R7 != "\" ; a drive's own folder ends in one
+        StrCpy $R6 "$R6\"
+      ${EndIf}
+      StrLen $R7 $R6
+      StrCpy $R7 "$ahiKeptReal\" $R7
+      ${If} $R7 == $R6
+        RMDir "$ahiKeptDir"
+        !insertmacro ahiStop "The folder that keeps your settings safe during an update ($ahiKeptDir) is inside a folder this update removes (${DIR}). Nothing was changed. Ask for help before you try again." "התיקייה ששומרת על ההגדרות שלכם בזמן עדכון ($ahiKeptDir) נמצאת בתוך תיקייה שהעדכון הזה מוחק (${DIR}). שום דבר לא שונה. בקשו עזרה לפני שתנסו שוב."
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Push FROM, Push TO, Call ahiCopySure: $R0 = "1" when TO is a new file holding exactly FROM's bytes, on the disk.
+; Never replaces a file.
+!macro ahiCopySureFunction
+  Function ahiCopySure
+    Exch $R3
+    Exch
+    Exch $R2
+    Push $R4
+    Push $R5
+    Push $R6
+    Push $R7
+    StrCpy $R0 ""
+    System::Call 'kernel32::CopyFileW(w "$R2", w "$R3", i 1) i .R4'
+    ${If} $R4 <> 0
+      SetFileAttributes "$R3" NORMAL
+      ClearErrors
+      FileOpen $R4 "$R3" a
+      ${IfNot} ${Errors}
+        System::Call 'kernel32::FlushFileBuffers(p $R4) i .R5'
+        FileClose $R4
+        ${If} $R5 <> 0
+          ClearErrors
+          FileOpen $R4 "$R2" r
+          FileOpen $R5 "$R3" r
+          ${IfNot} ${Errors}
+            StrCpy $R0 "1"
+            ${Do}
+              ; At the end of a file a read gives an empty string, so a shorter copy differs too.
+              ClearErrors
+              FileReadByte $R4 $R6
+              FileReadByte $R5 $R7
+              ${If} "x$R6" != "x$R7"
+                StrCpy $R0 ""
+                ${ExitDo}
+              ${EndIf}
+              ${If} $R6 == ""
+                ${ExitDo}
+              ${EndIf}
+            ${Loop}
+          ${EndIf}
+          FileClose $R4
+          FileClose $R5
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ClearErrors
+    Pop $R7
+    Pop $R6
+    Pop $R5
+    Pop $R4
+    Pop $R2
+    Pop $R3
+  FunctionEnd
+!macroend
+
+; Every install's own .env is kept, also when there are two. The copy is made under a name the app does not read
+; (server-N.env.part) and gets its own only once it is whole: whatever stops this, the app never takes in half a file.
+!macro ahiKeepSettings DIR
+  ${If} ${DIR} != ""
+  ${AndIf} ${FileExists} "${DIR}\resources\ahi-server\.env"
+    StrCpy $R7 1
+    ${DoWhile} ${FileExists} "$ahiKeptDir\server-$R7.env"
+      IntOp $R7 $R7 + 1
+    ${Loop}
+    Delete "$ahiKeptDir\server-$R7.env.part" ; what an installer that was killed here left
+    Push "${DIR}\resources\ahi-server\.env"
+    Push "$ahiKeptDir\server-$R7.env.part"
+    Call ahiCopySure
+    ${If} $R0 == "1"
+      ClearErrors
+      Rename "$ahiKeptDir\server-$R7.env.part" "$ahiKeptDir\server-$R7.env"
+      ${If} ${Errors}
+        StrCpy $R0 ""
+      ${EndIf}
+    ${EndIf}
+    ${If} $R0 != "1"
+    ${OrIf} $ahiKeptReal == ""
+      Delete "$ahiKeptDir\server-$R7.env.part"
+      RMDir "$ahiKeptDir"
+      !insertmacro ahiStop "AHI could not keep a safe copy of your settings (${DIR}\resources\ahi-server\.env) in $ahiKeptDir. Nothing was changed. Free some space on this disk, then run this again." "לא הצלחנו לשמור עותק בטוח של ההגדרות שלכם (${DIR}\resources\ahi-server\.env) בתיקייה $ahiKeptDir. שום דבר לא שונה. פנו מקום בדיסק, ואז הפעילו את זה שוב."
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 ; Expanded by the template after its install-mode variables exist and before its "install" section.
 !macro customHeader
   !ifdef BUILD_UNINSTALLER
@@ -196,6 +347,10 @@
   !else
     !insertmacro ahiHomeUnderFunction ""
     !insertmacro ahiProgramPathFunction
+    !insertmacro ahiRealPathFunction
+    Var ahiKeptDir
+    Var ahiKeptReal
+    !insertmacro ahiCopySureFunction
     Var ahiProtected
     Var ahiOldCU
     Var ahiOldLM
@@ -206,6 +361,11 @@
     ; Runs only once installing proceeds (never on Cancel), before the template's "install" section and so before
     ; its uninstallOldVersion.
     Section "-ahiKeepHomes"
+      SetShellVarContext current
+      StrCpy $ahiKeptDir "$LOCALAPPDATA\AHI kept settings"
+      ${If} $installMode == "all"
+        SetShellVarContext all
+      ${EndIf}
       ${If} $ahiProtected != ""
         ; An install for everyone is not migrated to a per-user one (another account, elevation as another admin):
         ; stop, before anything changes.
@@ -253,6 +413,45 @@
           !insertmacro ahiStop "AHI will not install into $INSTDIR: your AHI folder (or a link) is there. Nothing was changed." "AHI לא תותקן לתוך $INSTDIR: תיקיית ה-AHI שלכם (או קיצור דרך אליה) נמצאת שם. שום דבר לא שונה."
         ${EndIf}
       ${EndIf}
+      ; Last, once nothing above can stop this any more: the owner's settings, before anything is changed. First, that
+      ; no folder this install or an old uninstaller removes holds the folder they are kept in (also for an earlier copy
+      ; still waiting there). Then everyone's before the person's own, which gets the higher number and so wins.
+      CreateDirectory "$ahiKeptDir"
+      Push "$ahiKeptDir"
+      Call ahiRealPath
+      Pop $ahiKeptReal
+      ${If} $ahiKeptReal == "?"
+        !insertmacro ahiStopUnknownPlace "$ahiKeptDir"
+      ${EndIf}
+      ${If} $ahiProtected == "" ; a protected update removes nothing
+        !insertmacro ahiKeptOutside $ahiOldCU
+        !insertmacro ahiKeptOutside $ahiOldLM
+        !insertmacro ahiKeptOutside $INSTDIR
+        ${GetParent} $ahiUninstCU $R5
+        !insertmacro ahiKeptOutside $R5
+        ${GetParent} $ahiUninstLM $R5
+        !insertmacro ahiKeptOutside $R5
+        SetShellVarContext current
+        !insertmacro ahiKeptOutside "$APPDATA\${APP_FILENAME}"
+        !ifdef APP_PRODUCT_FILENAME
+          !insertmacro ahiKeptOutside "$APPDATA\${APP_PRODUCT_FILENAME}"
+        !endif
+        !ifdef APP_PACKAGE_NAME
+          !insertmacro ahiKeptOutside "$APPDATA\${APP_PACKAGE_NAME}"
+        !endif
+        ${If} $installMode == "all"
+          SetShellVarContext all
+        ${EndIf}
+      ${EndIf}
+      ${If} $INSTDIR != $ahiOldCU
+      ${AndIf} $INSTDIR != $ahiOldLM
+        !insertmacro ahiKeepSettings $INSTDIR
+      ${EndIf}
+      ${If} $ahiOldLM != $ahiOldCU
+        !insertmacro ahiKeepSettings $ahiOldLM
+      ${EndIf}
+      !insertmacro ahiKeepSettings $ahiOldCU
+      RMDir "$ahiKeptDir" ; only when nothing is in it
     SectionEnd
 
   !endif

@@ -162,15 +162,27 @@ export class Studio {
     return { ok: true, user };
   }
 
-  /** Start a job from Avi's spec. Never throws. */
-  startJob(userId: string, bot: string, raw: unknown): Outcome {
+  private spec(userId: string, bot: string, raw: unknown): ReturnType<typeof checkSpec> {
     const who = this.who(userId, bot);
     if (!who.ok) return who;
     const check = checkSpec(raw, this.jobs.engines());
-    if (!check.ok) return check;
-    for (const r of check.spec.refs ?? []) {
+    for (const r of check.ok ? (check.spec.refs ?? []) : []) {
       if (!this.deps.isAllowedPath(r, who.user)) return { ok: false, error: `${OUTSIDE}: ${r}` };
     }
+    return check;
+  }
+  /** The job in words he can say yes or no to. */
+  jobQuestion(userId: string, bot: string, raw: unknown): { ok: true; title: string; detail: string } | { ok: false; error: string } {
+    const check = this.spec(userId, bot, raw);
+    if (!check.ok) return check;
+    const { engine, n, ask, aspect, refs, prompt } = check.spec;
+    return { ok: true, title: `Start a Studio job: ${(ask || prompt).slice(0, 120)}`, detail: [`Made with: ${this.jobs.engines()[engine].label}`, `How many: ${n}`, ...(aspect ? [`Shape: ${aspect}`] : []), ...(refs ? [`From: ${refs.map((r) => basename(r)).join(", ")}`] : []), "", prompt].join("\n") };
+  }
+
+  /** Start a job from Avi's spec. Never throws. */
+  startJob(userId: string, bot: string, raw: unknown): Outcome {
+    const check = this.spec(userId, bot, raw);
+    if (!check.ok) return check;
     const started = this.jobs.start(userId, bot, check.spec);
     return started.ok ? { ok: true, job: started.job } : started;
   }

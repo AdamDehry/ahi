@@ -154,6 +154,13 @@ export const en = {
   "settings.old.account": "ACCOUNT",
   "settings.old.admin": "ADMIN",
   "settings.old.member": "MEMBER",
+  "settings.newApp": "The new app",
+  "settings.newAppSub": "Opens the new design on all your devices.",
+  "settings.stays.call": "Hang up first.",
+  "settings.stays.recording": "You have a recording that was not sent. Send it or delete it first.",
+  "settings.stays.message": "A message was not sent yet, and this device has no room to keep it. Wait until it is sent, or delete it.",
+  "settings.stays.draft": "What you are writing is not saved, because this device has no room left. Send it or copy it first.",
+  "settings.newAppOpen": "Open it",
 } satisfies Record<string, string>;
 
 export const he: Record<keyof typeof en, string> = {
@@ -303,4 +310,11 @@ export const he: Record<keyof typeof en, string> = {
   "settings.old.account": "חשבון",
   "settings.old.admin": "מנהל",
   "settings.old.member": "חבר צוות",
+  "settings.newApp": "האפליקציה החדשה",
+  "settings.newAppSub": "פותח את העיצוב החדש בכל המכשירים שלכם.",
+  "settings.stays.call": "קודם נתקו.",
+  "settings.stays.recording": "יש לכם הקלטה שלא נשלחה. קודם שלחו או מחקו אותה.",
+  "settings.stays.message": "הודעה עדיין לא נשלחה, ובמכשיר הזה אין מקום לשמור אותה. חכו עד שתישלח, או מחקו אותה.",
+  "settings.stays.draft": "מה שאתם כותבים לא נשמר, כי לא נשאר מקום במכשיר. קודם שלחו או העתיקו אותו.",
+  "settings.newAppOpen": "פתיחה",
 };

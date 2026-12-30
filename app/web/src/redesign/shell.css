@@ -1,5 +1,5 @@
 /* ============================================================================
-   Redesign shell (slice 1). Values are the FINAL prototype's computed styles
+   Redesign shell. Values are the FINAL prototype's computed styles
    (redesign/tools/measure-prototype.mjs) at 1440×900 and 390×844, both themes.
    One continuous outer chrome (rail + top bar, --chrome-*) around one rounded
    content canvas; the canvas is the only surface pages draw on.

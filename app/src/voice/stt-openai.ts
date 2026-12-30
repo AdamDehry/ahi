@@ -155,6 +155,8 @@ export class OpenAiStt {
   onSpeechEnd: () => void = () => {};
   onPartial: (text: string) => void = () => {};
   onTurnEnd: (text: string, meta: SttTurnMeta) => void = () => {};
+  /** The utterance that closed brings no words: none in it, or (`failed`) they could not be written down. */
+  onNothing: (failed: boolean) => void = () => {};
   onError: (err: Error) => void = () => {};
 
   constructor({
@@ -299,7 +301,7 @@ export class OpenAiStt {
   }
 
   private async transcribe(pcm: Buffer): Promise<void> {
-    if (pcm.length < this.bytesPerSec * MIN_UTTERANCE_SEC) return; // <250ms — misfire, drop
+    if (pcm.length < this.bytesPerSec * MIN_UTTERANCE_SEC) return this.onNothing(false); // <250ms — misfire, drop
     const t0 = Date.now();
     try {
       const text = await this.transcribeOnce(pcm);
@@ -310,8 +312,9 @@ export class OpenAiStt {
           turnDurMs: Math.round((pcm.length / this.bytesPerSec) * 1000),
           nativeTurnEnd: true,
         });
-      }
+      } else this.onNothing(false);
     } catch (err) {
+      this.onNothing(true);
       this.onError(err instanceof Error ? err : new Error(`[stt-openai] ${String(err)}`));
     }
   }

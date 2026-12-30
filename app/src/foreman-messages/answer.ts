@@ -18,13 +18,14 @@
  *
  * Side effects arrive as injected deps, so this runs in tests with no gateway.
  */
+import { osPath } from "../ai-root.js";
 import { spawn } from "node:child_process";
 import { BUILD_ID_RE, CAP_LINE, RECORD_ID_RE, railHits } from "./record.js";
 import type { TimelineEntry } from "./timeline.js";
 import { unshieldChild } from "../lifecycle.js";
 
 /** Default writer: the foreman's own script, from the live checkout. */
-export const DEFAULT_ANSWERED_SCRIPT = process.env.FOREMAN_ANSWERED_SCRIPT || `${process.env.AHI_HOME || process.env.HOME || ""}/AHI/AHI_OS/foreman/bin/build_answered.sh`;
+export const DEFAULT_ANSWERED_SCRIPT = process.env.FOREMAN_ANSWERED_SCRIPT || osPath("foreman/bin/build_answered.sh");
 
 /** The `now` line when his words can't ride as one plain line (only a link, a path, code). */
 export const ANSWER_FALLBACK = "His answer is in Michael's thread.";
@@ -132,7 +133,7 @@ function sentIn(added: string, text: string): boolean {
 }
 
 /** The fixed `finished` build_answered.sh writes — how the desk knows an incoming record is that answer. */
-export const ANSWERED_FINISHED = "the owner answered the question.";
+export const ANSWERED_FINISHED = "The owner answered the question.";
 
 export interface BuildAnswerDeps {
   /** The build's timeline (the desk's). */

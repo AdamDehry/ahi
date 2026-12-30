@@ -8,10 +8,10 @@ const {RemoteSetup}=require('./remote.cjs');
 const {terminal}=require('./system.cjs');
 function equal(a,b){if(typeof a!=='string')return false;const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&crypto.timingSafeEqual(x,y);}
 // ahi = { serverDir, seed, port }: the bundled AHI server and seed, so a VPS setup installs and starts AHI too.
-async function startHeadless({dataDir,node,npmCli,keyring,port=4189,parentDefault,quiet=false,ahi}={}){
+async function startHeadless({dataDir,node,npmCli,keyring,port=4189,parentDefault,quiet=false,ahi,vaultHome}={}){
  let selectedParent=parentDefault;
  const pairingCode=crypto.randomBytes(24).toString('base64url'),session=crypto.randomBytes(32).toString('base64url');
- const service=new SetupService({dataDir,node,npmCli,keyring,ahi,chooseFolder:async()=>selectedParent,openExternal:async()=>{},launchTerminal:(command,args,home,options)=>terminal(command,args,home,{...options,scriptOnly:true})});await service.init();
+ const service=new SetupService({dataDir,node,npmCli,keyring,ahi,vaultHome,chooseFolder:async()=>selectedParent,openExternal:async()=>{},launchTerminal:(command,args,home,options)=>terminal(command,args,home,{...options,scriptOnly:true})});await service.init();
  const snapshot=service.snapshot.bind(service);service.snapshot=()=>({...snapshot(),headless:true,parentDefault});
  const remote=new RemoteSetup(service);let failures=0;
  const server=http.createServer(async(req,res)=>{
@@ -38,8 +38,8 @@ async function startHeadless({dataDir,node,npmCli,keyring,port=4189,parentDefaul
     const result=method==='remote-install'?await remote.install():method==='remote-login'?await remote.login():method==='remote-create'?await remote.create():method==='remote-route'?await remote.route(arg):method==='remote-start'?await remote.start():method==='remote-stop'?await remote.stop():await service.invoke(method,arg);
     res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:true,value:result}));return;
    }
-   const files={'/':'index.html','/index.html':'index.html','/app.js':'app.js','/i18n.js':'i18n.js','/styles.css':'styles.css'};const file=files[req.url];if(!file){res.writeHead(404);res.end('Not found');return;}
-   res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html');res.end(await fs.readFile(path.join(__dirname,'../ui',file)));
+   const files={'/':'index.html','/index.html':'index.html','/app.js':'app.js','/look.js':'look.js','/fonts/InstrumentSans-normal-latin.woff2':'fonts/InstrumentSans-normal-latin.woff2','/i18n.js':'i18n.js','/signup.js':'signup.js','/signup.css':'signup.css','/styles.css':'styles.css'};const file=files[req.url];if(!file){res.writeHead(404);res.end('Not found');return;}
+   res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.woff2')?'font/woff2':'text/html');res.end(await fs.readFile(path.join(__dirname,'../ui',file)));
   }catch(e){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:false,error:e.message}));}
  });
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});

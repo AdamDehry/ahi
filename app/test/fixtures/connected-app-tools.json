@@ -1,0 +1,55 @@
+{
+ "note": "The tools each app publishes: its name, the fields it takes and whether the app calls it read-only. Drive and Calendar: the public tools/list of their MCP servers. Todoist: @todoist/mcp 26.4.3. Notion: its tools reference. Read 2026-12-29.",
+ "apps": {
+  "gdrive": {
+   "add_comment_reply": { "fields": ["commentId", "fileId", "replyContent"], "readOnly": false },
+   "copy_file": { "fields": ["fileId", "parentId", "pregeneratedId", "title"], "readOnly": false },
+   "create_file": { "fields": ["addAppProperties", "base64Content", "content", "contentMimeType", "disableConversionToGoogleType", "inheritedPermissionsDisabled", "mimeType", "parentId", "pregeneratedId", "textContent", "title"], "readOnly": false },
+   "download_file_content": { "fields": ["exportMimeType", "fileId", "revisionId"], "readOnly": true },
+   "get_file_metadata": { "fields": ["excludeContentSnippets", "fileId", "includeExternalityState", "includeRichMetadata", "snippetVerbosity"], "readOnly": true },
+   "get_file_permissions": { "fields": ["fileId"], "readOnly": true },
+   "get_shared_drive_metadata": { "fields": ["sharedDriveId"], "readOnly": true },
+   "list_file_revisions": { "fields": ["fileId"], "readOnly": true },
+   "list_recent_files": { "fields": ["excludeContentSnippets", "includeExternalityState", "orderBy", "pageSize", "pageToken", "snippetVerbosity"], "readOnly": true },
+   "list_shared_drives": { "fields": ["pageSize", "pageToken", "query"], "readOnly": true },
+   "read_file_content": { "fields": ["fileId", "includeComments"], "readOnly": true },
+   "request_access": { "fields": ["emailMessage", "fileId", "role"], "readOnly": false },
+   "resolve_comment_thread": { "fields": ["commentId", "fileId", "operation"], "readOnly": false },
+   "search_files": { "fields": ["excludeContentSnippets", "includeExternalityState", "includeRichMetadata", "orderBy", "pageSize", "pageToken", "query", "snippetVerbosity"], "readOnly": true },
+   "share_file": { "fields": ["chatSpaceId", "emailAddress", "expirationTime", "fileId", "permissionId", "role"], "readOnly": false },
+   "trash_file": { "fields": ["fileId"], "readOnly": false },
+   "update_file": { "fields": ["description", "downloadRestriction", "etag", "fileId", "folderColorRgb", "inheritedPermissionsDisabled", "parentId", "readOnly", "readOnlyReason", "removeAppProperties", "starred", "title", "upsertAppProperties", "writersCanShare"], "readOnly": false },
+   "upload_file_revision": { "fields": ["base64Content", "contentMimeType", "etag", "fileId", "textContent"], "readOnly": false }
+  },
+  "gcal": {
+   "list_events": { "fields": ["calendarId", "endTime", "eventType", "eventTypeFilter", "fullText", "orderBy", "pageSize", "pageToken", "startTime", "timeZone"], "readOnly": true },
+   "get_event": { "fields": ["calendarId", "eventId"], "readOnly": true },
+   "list_calendars": { "fields": ["pageSize", "pageToken"], "readOnly": true },
+   "suggest_time": { "fields": ["attendeeEmails", "durationMinutes", "endTime", "preferences", "startTime", "timeZone"], "readOnly": true },
+   "create_event": { "fields": ["addGoogleMeetUrl", "allDay", "attachments", "attendeeEmails", "attendees", "availability", "calendarId", "colorId", "description", "endTime", "eventType", "googleMeetUrl", "guestPermissions", "location", "notificationLevel", "overrideReminders", "recurrenceData", "startTime", "summary", "timeZone", "useDefaultReminders", "visibility", "workingLocationProperties"], "readOnly": false },
+   "update_event": { "fields": ["addGoogleMeetUrl", "addedAttachments", "addedAttendeeEmails", "addedAttendees", "allDay", "availability", "calendarId", "colorId", "description", "endTime", "eventId", "googleMeetUrl", "guestPermissions", "location", "notificationLevel", "overrideReminders", "removedAttachmentFileUrls", "removedAttendeeEmails", "startTime", "summary", "timeZone", "useDefaultReminders", "visibility"], "readOnly": false },
+   "delete_event": { "fields": ["calendarId", "eventId", "notificationLevel"], "readOnly": false },
+   "respond_to_event": { "fields": ["calendarId", "eventId", "notificationLevel", "responseComment", "responseStatus"], "readOnly": false },
+   "search_events": { "fields": ["pageSize", "pageToken", "query"], "readOnly": true }
+  },
+  "todoist": {
+   "find-tasks": { "fields": ["cursor", "filter", "filterIdOrName", "labels", "labelsOperator", "limit", "parentId", "projectId", "responsibleUser", "responsibleUserFiltering", "searchText", "sectionId"], "readOnly": true },
+   "find-tasks-by-date": { "fields": ["cursor", "daysCount", "labels", "labelsOperator", "limit", "overdueOption", "responsibleUser", "responsibleUserFiltering", "startDate"], "readOnly": true },
+   "find-completed-tasks": { "fields": ["cursor", "getBy", "labels", "labelsOperator", "limit", "parentId", "projectId", "responsibleUser", "sectionId", "since", "until", "workspaceId"], "readOnly": true },
+   "find-projects": { "fields": ["archivedStatus", "cursor", "folderId", "includeUnjoined", "limit", "searchText"], "readOnly": true },
+   "find-sections": { "fields": ["archivedStatus", "projectId", "searchText"], "readOnly": true },
+   "find-comments": { "fields": ["commentId", "cursor", "limit", "projectId", "taskId"], "readOnly": true },
+   "find-labels": { "fields": ["cursor", "limit", "searchText"], "readOnly": true },
+   "get-overview": { "fields": ["projectId"], "readOnly": true },
+   "fetch-object": { "fields": ["id", "includeChildren", "type"], "readOnly": true },
+   "user-info": { "fields": [], "readOnly": true },
+   "list-workspaces": { "fields": [], "readOnly": true },
+   "search": { "fields": ["query"], "readOnly": true },
+   "fetch": { "fields": ["id"], "readOnly": true }
+  },
+  "notion": {
+   "notion-search": { "fields": ["query", "query_type"], "readOnly": true },
+   "notion-fetch": { "fields": ["id"], "readOnly": true }
+  }
+ }
+}

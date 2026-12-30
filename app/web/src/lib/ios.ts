@@ -19,6 +19,12 @@
      is a fixed 100dvh box that never scrolls, but iOS scrolls the window
      to keep a focused field above the keyboard and, in an installed PWA,
      does not always scroll it back — the app is left shifted up.
+   - While the keyboard is up, the app ends where the keyboard begins.
+     Android shortens the page itself (interactive-widget=resizes-content
+     in index.html); iOS only shrinks the visual viewport and slides the
+     page up, header included. So the keyboard's height goes into --kb
+     (app.css lifts every full-screen layer by it) and the page is put
+     back at the top.
 
    `navigator.userAgent` carries "iPhone"/"iPad" in every iOS browser
    (they are all WebKit); iPadOS in desktop mode reports a Mac with touch.
@@ -41,6 +47,43 @@ export function withMaxScale(content: string): string {
   return `${content.trim().replace(/,\s*$/, "")}, maximum-scale=1`;
 }
 
+/** Less than this is the bar iOS shows over a hardware keyboard, not a keyboard. */
+const KEYBOARD_MIN_PX = 80;
+
+/** Height the on-screen keyboard covers; 0 when it is down. */
+export function keyboardHeight(pageHeight: number, visibleHeight: number): number {
+  const covered = Math.round(pageHeight - visibleHeight);
+  return covered > KEYBOARD_MIN_PX ? covered : 0;
+}
+
+/** Follows the keyboard, not focus: it can go down with the cursor still in the box. */
+function followKeyboard(doc: Document, win: Window): void {
+  const vv = win.visualViewport;
+  if (!vv) return;
+  const root = doc.documentElement;
+  let last = 0;
+  const follow = () => {
+    const zoomed = Math.abs(vv.scale - 1) > 0.01;
+    const kb = keyboardHeight(root.clientHeight, vv.height * vv.scale); // zoom shrinks the visible part too
+    if (zoomed && kb) return; // leave the layout alone under his fingers; a keyboard that is gone still clears
+    const changed = kb !== last;
+    const opened = kb > 0 && last === 0;
+    last = kb;
+    if (changed) {
+      root.style.setProperty("--kb", `${kb}px`);
+      root.classList.toggle("kb", kb > 0);
+    }
+    if (!zoomed && (kb || changed) && (win.scrollY || vv.offsetTop)) win.scrollTo(0, 0);
+    if (!changed) return;
+    win.dispatchEvent(new Event("resize")); // panels placed by measurement re-place, as they do on Android
+    // In a long form the field itself may now be under the fold of its own scroller. Only as the keyboard opens:
+    // a later height change (suggestions, emoji) must not undo his own scrolling.
+    if (opened) doc.activeElement?.scrollIntoView({ block: "nearest" });
+  };
+  vv.addEventListener("resize", follow);
+  vv.addEventListener("scroll", follow);
+}
+
 const FIELD = "input, textarea, select, [contenteditable='true']";
 
 export function applyIOSFit(doc: Document = document, win: Window = window): boolean {
@@ -59,5 +102,6 @@ export function applyIOSFit(doc: Document = document, win: Window = window): boo
       if (win.scrollX !== 0 || win.scrollY !== 0) win.scrollTo(0, 0);
     }, 50);
   });
+  followKeyboard(doc, win);
   return true;
 }

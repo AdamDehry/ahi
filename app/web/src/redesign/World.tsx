@@ -1,5 +1,5 @@
 /**
- * Documents and Finances (slice 7).
+ * Documents and Finances.
  *
  * Documents: FINAL's folder column — All documents, Uploads, Clips, Mission
  * control — over the roots the app already serves (D06). Each folder's own
@@ -15,6 +15,7 @@
  * then the tabs and the existing Costs / Bills views with their dialogs.
  */
 import { createContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { readHeld } from "../lib/held";
 import { actions, useAppState, type View } from "../store";
 import { fetchBills, fetchClips, fetchCosts, fetchFiles, fetchMc } from "../lib/api";
 import type { Bill, CostEntry } from "../lib/types";
@@ -212,7 +213,7 @@ function Summary() {
   const admin = !!user?.admin;
   const [bills, setBills] = useState<Bill[] | null>(null);
   useEffect(() => void (admin && costEntries === null && fetchCosts().then(actions.setCosts)), [admin, costEntries]);
-  useEffect(() => void fetchBills().then((r) => setBills(r ? r.bills : [])), [admin, user?.userId]);
+  useEffect(() => readHeld(`bills:${user?.userId ?? ""}`, fetchBills, (r) => setBills(r.bills)), [admin, user?.userId]);
   const ops = admin ? (costEntries ?? []).reduce((n, c) => n + monthlyCost(c), 0) : 0;
   const usage = (costEntries ?? []).some((c) => c.active && c.monthly_cost_fixed === null && c.monthly_cost_estimate !== null);
   const home = (bills ?? []).reduce((n, b) => n + perMonth(b), 0);
@@ -261,7 +262,7 @@ export function FinancesPage({ body }: { body: ReactNode }) {
         <PageTabs page="finances" />
       </div>
       {/* The category chips sit under the "Operating costs." heading (FINAL): Costs places them — on the
-          phone too, as the concept (11/04, item 4: the selected "All" must show whole at every width). */}
+          phone too, as the concept (the selected "All" must show whole at every width). */}
       <FinCatsSlot.Provider value={view === "costs" ? <div className="rd-fin-cats"><SidebarContent view="costs" /></div> : null}>
         <div className="rd-fin-body">{body}</div>
       </FinCatsSlot.Provider>

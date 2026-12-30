@@ -102,7 +102,7 @@ export function checkRecipient(
   to: string,
   bot: string,
 ): { ok: true; user: ChatFilesUser } | { ok: false; status: 400 | 403; error: string } {
-  if (!to || !/^[a-z0-9._-]{1,60}$/i.test(to)) return { ok: false, status: 400, error: "`to` (a user id) is required" };
+  if (!to || to.length > 100) return { ok: false, status: 400, error: "`to` (a user id) is required" };
   if (!bot || !/^[a-z0-9._-]{1,60}$/i.test(bot)) return { ok: false, status: 400, error: "`bot` is required" };
   const user = deps.user(to.toLowerCase());
   if (!user) return { ok: false, status: 403, error: `No such user: ${to}` };

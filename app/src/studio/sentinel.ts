@@ -15,6 +15,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Studio } from "./service.js";
 import type { StudioJob } from "./jobs.js";
+import { isPerson } from "../person-names.js";
+import { lineMay, offerLine, withWord, type LineOpts } from "../reply-lines.js";
 
 export const STUDIO_SENTINEL_RE = /^[ \t]*\[\[studio_(job|decision):\s*(\{.*\})\s*\]\][ \t]*$/gm;
 /** Lines a reply may carry; the rest are dropped (and Avi is told). */
@@ -64,10 +66,9 @@ export async function runStudioLines(
   delayMs = 0,
 ): Promise<{ jobs: number; decisions: number }> {
   const done = { jobs: 0, decisions: 0 };
-  if (!s || !opts.lines.length || !opts.userId || opts.userId === "unknown") return done;
+  if (!s || !opts.lines.length || !isPerson(opts.userId)) return done;
   if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
-  if (opts.lines.length > MAX_PER_REPLY) s.note(opts.userId, opts.bot, `your last reply had ${opts.lines.length} studio lines; only the first ${MAX_PER_REPLY} ran`);
-  for (const line of opts.lines.slice(0, MAX_PER_REPLY)) {
+  for (const line of opts.lines) {
     if (line.error) {
       s.note(opts.userId, opts.bot, `a studio_${line.kind} line was not run: ${line.error}`);
       continue;
@@ -84,13 +85,31 @@ export async function runStudioLines(
   return done;
 }
 
-/** Strip the lines; run them in the background. */
-export function takeStudioLines(response: string, opts: { userId: string; bot: string }): string {
+/** Strip the lines; run them in the background. A job is work of its own, so it is held to what the conversation allows. */
+export function takeStudioLines(response: string, opts: LineOpts): string {
   if (!response.includes("[[studio_")) return response;
-  const { cleaned, lines } = parseStudioLines(response);
-  if (lines.length) void runStudioLines({ ...opts, lines }, live, RUN_DELAY_MS);
-  return cleaned;
+  const { cleaned, lines: all } = parseStudioLines(response), s = live;
+  // Counted as the reply was written, before any of it is held or run.
+  const lines = all.slice(0, MAX_PER_REPLY), jobs = lines.filter((l) => l.kind === "job" && !l.error);
+  if (all.length > lines.length && s && isPerson(opts.userId)) s.note(opts.userId, opts.bot, `your last reply had ${all.length} studio lines; only the first ${MAX_PER_REPLY} were looked at`);
+  const may = jobs.length && s && isPerson(opts.userId) ? lineMay(opts) : "act";
+  const go = may === "act" ? lines : lines.filter((l) => !jobs.includes(l));
+  if (go.length) void runStudioLines({ userId: opts.userId, bot: opts.bot, lines: go }, s, RUN_DELAY_MS);
+  if (may === "act") return cleaned;
+  if (may === "look") {
+    s!.note(opts.userId, opts.bot, "a studio_job line was not run: this conversation is set to Only look");
+    return withWord(cleaned, "studio_job", "look", opts);
+  }
+  let asked = 0;
+  for (const { raw } of jobs) {
+    const q = s!.jobQuestion(opts.userId, opts.bot, raw);
+    if (q.ok) asked++, offerLine(opts, q.title, q.detail, { kind: "studio_job", raw: JSON.stringify(raw) });
+    else s!.note(opts.userId, opts.bot, `a studio_job line was not run: ${q.error}`);
+  }
+  return withWord(cleaned, "studio_job", asked ? "ask" : "bad", opts);
 }
+
+export const studioAgents = (env: NodeJS.ProcessEnv = process.env): string[] => (env.STUDIO_AGENTS ?? "avi").split(",").map((x) => x.trim());
 
 // ── The hint ────────────────────────────────────────────────────────────
 
@@ -144,8 +163,8 @@ export function studioAgentHint(
 ): string {
   const s = live;
   if (!s) return "";
-  if ((env.STUDIO_AGENTS ?? "avi").split(",").map((x) => x.trim()).indexOf(bot) < 0) return "";
-  if (!userId || userId === "unknown") return "";
+  if (!studioAgents(env).includes(bot)) return "";
+  if (!isPerson(userId)) return "";
   const engines = Object.values(s.jobs.engines()).filter((e) => e.kind !== "fixture" || env.STUDIO_FIXTURE_DIR);
   const engineLines = engines.map((e) => {
     const off = e.unavailable();
@@ -183,7 +202,7 @@ export function studioAgentHint(
     "Put a choice up now, from files you already have (2–4 options, or a folder):",
     `  [[studio_decision: {"ask":"Which ship?","options":[{"file":"/abs/a.png","label":"black sails"},{"file":"/abs/b.png","label":"red"}]}]]   or   {"ask":"…","folder":"/abs/dir"}`,
     `He answers by voice, typing, a tap on an option, or by pasting a picture. Then regenerate (use the chosen file as a ref) or move to the next step.`,
-    `Refs and option files may only come from: his studio folder, the guides, the creative folders (~/AHI/personal/creative, Avi's skills) and his own uploads (the option files listed below are his uploads). Anything else is refused.`,
+    `Refs and option files may only come from: his studio folder, the guides, Avi's skills, the creative folder where one is set up, and his own uploads (the option files listed below are his uploads). Anything else is refused.`,
     jobs.length ? "Jobs now:" : "No studio jobs yet.",
     ...jobs,
     ...decision,

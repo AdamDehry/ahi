@@ -103,6 +103,9 @@ async function post<T>(url: string, body: unknown): Promise<Result<T>> {
   }
 }
 
+/** The key the review list is held under between visits (lib/held.ts). */
+export const REVIEW_HELD = "/app/review";
+
 export function fetchReview(mark: boolean): Promise<ReviewView | null> {
   return getJson<ReviewView>(`/app/review${mark ? "?mark=1" : ""}`);
 }

@@ -1,7 +1,7 @@
 /**
  * sacred.ts — Shabbat / Yom Tov windows for the calendar, from the review
  * desk's sacred-time module (hebcal + NOAA, home place, candle-lighting =
- * sunset − 18, nightfall = max(tzeit 8.5°, sunset + 72) — the owner's ruling).
+ * sunset − 18, nightfall = max(tzeit 8.5°, sunset + 72)).
  * One source for the whole gateway; nothing re-derived here.
  */
 import { addLocalDays } from "../local-time.js";

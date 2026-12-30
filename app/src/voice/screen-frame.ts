@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 /* ============================================================
-   screen-frame.ts — "look at my screen" on a call (10/13). Read-only.
+   screen-frame.ts — "look at my screen" on a call. Read-only.
 
    While the owner shares a screen, window or tab from the call screen, the app
    sends a downscaled JPEG of it about once a second when it changes. The
@@ -113,6 +113,8 @@ export function streamJsonUserMessage(
   text: string,
   images: Array<{ frame: ScreenFrame; nonce: string }>,
   userName = "the owner",
+  /** Its id in the CLI's transcript; absent = the CLI picks one. */
+  uuid?: string,
 ): string {
   const content: Array<Record<string, unknown>> = [];
   for (const { frame, nonce } of images) {
@@ -120,7 +122,7 @@ export function streamJsonUserMessage(
     content.push({ type: "text", text: frame.label ? `[${frame.label} (image ${nonce})]` : screenFrameNote(frame, nonce, Date.now(), userName) });
   }
   content.push({ type: "text", text });
-  return JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n";
+  return JSON.stringify({ type: "user", uuid, message: { role: "user", content } }) + "\n";
 }
 
 export const SCRUBBED_FRAME_TEXT = "[Screen frame shown on this turn; not kept.]";

@@ -2,8 +2,7 @@ import { modelImage, resolveMedia, mediaRef, type MediaRef } from "../media-stor
 import type { ScreenFrame } from "./screen-frame.js";
 
 /* ============================================================
-   call-drop.ts — drop an image, a link or a note into a live call
-   (part six, 10/13 2:35 / 2:38 PM).
+   call-drop.ts — drop an image, a link or a note into a live call.
 
    From the call screen the owner can paste, drag or attach an image, or type /
    paste text (long links especially), without hanging up. A drop:
@@ -21,7 +20,8 @@ import type { ScreenFrame } from "./screen-frame.js";
 
 export type CallDrop =
   | { kind: "text"; text: string }
-  | { kind: "image"; media: MediaRef; frame: ScreenFrame; name: string };
+  | { kind: "image"; media: MediaRef; frame: ScreenFrame; name: string }
+  | { kind: "file"; media: MediaRef; name: string; path: string };
 
 /** How long a drop waits for him to start talking before it is its own turn. */
 export function dropPairMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -75,6 +75,18 @@ export function dropWindowDelay(since: number, now: number, ms: number, maxWaitM
   return Math.max(0, Math.min(ms, since + maxWaitMs - now));
 }
 
+/** Model input edge: past 1568 the model downsizes anyway. */
+const MODEL_EDGE = 1568;
+
+/** Whatever was uploaded for the call: a picture is shown to the model, any other file is named with where it is. */
+export async function loadDrop(userId: string, mediaId: string, userName = "The caller"): Promise<CallDrop | null> {
+  const record = resolveMedia(userId, mediaId);
+  if (!record || record.type === "voice") return null;
+  if (record.type === "image") return loadDropImage(userId, mediaId, userName);
+  const media = mediaRef(record);
+  return { kind: "file", media, name: media.originalName, path: record.path };
+}
+
 /**
  * Load an uploaded image (the app uploads it save-only first) and make the
  * model's copy (media-store modelImage). The original stays as uploaded, in
@@ -103,7 +115,7 @@ const LINK = /^https?:\/\/\S+$/i;
 /** A short description for the call record and the front voice. */
 export function dropSummary(drops: CallDrop[]): string {
   return drops
-    .map((d) => (d.kind === "image" ? `[image: ${d.name}]` : LINK.test(d.text.trim()) ? `[link: ${d.text.trim()}]` : `[note: ${d.text.trim()}]`))
+    .map((d) => (d.kind !== "text" ? `[${d.kind}: ${d.name}]` : LINK.test(d.text.trim()) ? `[link: ${d.text.trim()}]` : `[note: ${d.text.trim()}]`))
     .join(" ");
 }
 
@@ -114,6 +126,7 @@ export function dropSummary(drops: CallDrop[]): string {
 export function dropMessage(said: string, drops: CallDrop[], userName = "the owner"): string {
   const lines = drops.map((d) => {
     if (d.kind === "image") return `- an image, "${d.name}" (shown above)`;
+    if (d.kind === "file") return `- a file, "${d.name}", at ${d.path}`;
     const t = d.text.trim();
     return LINK.test(t) ? `- a link: ${t}` : `- a note: «${t}»`;
   });

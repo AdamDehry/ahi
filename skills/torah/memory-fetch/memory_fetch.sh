@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# memory-fetch — H-034 lazy-loader for AHI memory addressed by Sha'ar/Shoresh.
+# memory-fetch — lazy-loader for AHI memory addressed by Sha'ar/Shoresh.
 #
 # Pure shell wrapper that delegates to the Node CLI at memory_fetch.mjs.
 # Kept thin so the skill surface (this script) stays trivial to audit and

@@ -1,5 +1,5 @@
 /**
- * H-034 — Stable system prompt assembly.
+ * Stable system prompt assembly.
  *
  * The gateway used to load each agent's full soul (~5KB), the AHI Foundation
  * (~5.5KB), and the Shared AHI Core (~6.5KB) into the system prompt every
@@ -7,7 +7,7 @@
  * ~28K input tokens of stable preamble before any retrieval was even
  * considered.
  *
- * Per the H-034 design, the new stable
+ * The stable
  * preamble is ~1.5–2K tokens — an 85–90% reduction. The composition is:
  *
  *   1. Identity paragraph (~500 chars — pulled from soul intro)
@@ -25,7 +25,7 @@
  *   - AHI Foundation (the angel essay): not in stable preamble; agents
  *     fetch via `memory-fetch(gate="founding", root="angel")` if relevant.
  *   - Recent-context retrieval: stays on the UserPromptSubmit hook path
- *     (Ship 1, H-026.5) — already lazy.
+ * — already lazy.
  *   - Mission-control state (HANDOFF, ACTIVITY_FEED, TODAY): not in
  *     stable preamble; lazy-load via `memory-fetch(gate="ahi", root="state")`.
  *
@@ -66,7 +66,7 @@ We are AHI — Artificial Harmonious Intelligence. Purpose-aligned intelligences
 - **HAVDALAH (Separation)** — minimum needed to answer correctly.
 - **HAMTAKAH (Sweetening)** — distill to the ikar; match the Atzilut-level need.
 
-Resource awareness: never launch parallel processes without estimating cost; concurrent builds follow the foreman cap (5, the owner 2026-10-07), never a lower self-imposed number; sample before reading in full.`;
+Resource awareness: never launch parallel processes without estimating cost; concurrent builds follow the foreman cap (5), never a lower self-imposed number; sample before reading in full.`;
 
 // ── Methodology pointer (שערים/שרשים) ─────────────────────────────────────
 //
@@ -147,18 +147,21 @@ function extractIdentityParagraph(soulText: string, botName: string): string {
 }
 
 interface CachedIdentity {
+  /** Its soul file is there; otherwise the words are a stand-in. */
+  found: boolean;
   identity: string;
   fullSoulPath: string;
   loadedAt: number;
 }
 const IDENTITY_CACHE = new Map<string, CachedIdentity>();
 
-function loadIdentity(botName: string): CachedIdentity {
+export function loadIdentity(botName: string): CachedIdentity {
   const cached = IDENTITY_CACHE.get(botName.toLowerCase());
   if (cached) return cached;
   const soulFile = resolve(SOUL_DIR, `${botName.toUpperCase()}.md`);
   if (!existsSync(soulFile)) {
     const fallback: CachedIdentity = {
+      found: false,
       identity: `You are ${botName}, an AHI agent serving the person you are talking with.`,
       fullSoulPath: soulFile,
       loadedAt: Date.now(),
@@ -168,6 +171,7 @@ function loadIdentity(botName: string): CachedIdentity {
   }
   const raw = readFileSync(soulFile, "utf-8");
   const entry: CachedIdentity = {
+    found: true,
     identity: extractIdentityParagraph(raw, botName),
     fullSoulPath: soulFile,
     loadedAt: Date.now(),
@@ -184,9 +188,9 @@ function loadIdentity(botName: string): CachedIdentity {
 // adds the actual recent-context block.
 function lastSessionPointer(botName: string): string {
   return [
-    `Memory index: ${resolve(ahiSessionsRoot(), "index.json")} (357+ entries, all addressed by Sha'ar/Shoresh).`,
-    `Per-agent memory: ~/ai/agents/memory/${botName.toLowerCase()}/MEMORY.md (canonical, runtime-agnostic).`,
-    `Mission control: ~/ai/mission-control/ — HANDOFF.md, ACTIVITY_FEED.md, TODAY.md (lazy-load via memory-fetch when needed).`,
+    `Memory index: ${resolve(ahiSessionsRoot(), "index.json")}.`,
+    `Per-agent memory: ${AI_ROOT}/agents/memory/${botName.toLowerCase()}/MEMORY.md (canonical, runtime-agnostic).`,
+    `Mission control: ${AI_ROOT}/mission-control/ — HANDOFF.md, ACTIVITY_FEED.md, TODAY.md (lazy-load via memory-fetch when needed).`,
   ].join("\n");
 }
 

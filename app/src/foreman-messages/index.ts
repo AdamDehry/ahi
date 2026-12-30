@@ -9,12 +9,15 @@
  */
 import type { Context, Hono } from "hono";
 import { broadcast, broadcastEvent } from "../websocket.js";
+import { heldTurn } from "../app-next/turn.js";
 import { lookupByUserId } from "../users.js";
 import { invokeAgent } from "../claude-invoke.js";
 import type { GatewayConfig } from "../config.js";
 import type { BotInstance } from "../telegram.js";
 import { ForemanMessages } from "./service.js";
 import { registerForemanRoutes, type ForemanRouteUser } from "./routes.js";
+import { readBuild } from "../review/ledger.js";
+import { foremanBuildsDir } from "../temporal-events.js";
 import { DEFAULT_ANSWERED_SCRIPT, MAX_ANSWERS, parseAnswers, recordBuildAnswers, runWriter, type AnswerOutcome } from "./answer.js";
 
 const AGENT = "michael";
@@ -55,6 +58,10 @@ export function recordAppAnswers(user: { userId: string; admin: boolean }, bot: 
   });
 }
 
+/** The new app's "every step" alert listens here. */
+let buildStep: ((build: string) => void) | null = null;
+export const onBuildStep = (fn: typeof buildStep): void => void (buildStep = fn);
+
 export function installForemanMessages(
   app: Hono<any>,
   instances: BotInstance[],
@@ -82,6 +89,7 @@ export function installForemanMessages(
             meta: { foreman: { build, kind } },
           });
         },
+        agentOf: (build) => readBuild(foremanBuildsDir(), build)?.agent || null,
         telegram: async (userId, text) => {
           const user = lookupByUserId(userId);
           const instance = instances.find((i) => i.config.name === AGENT);
@@ -95,18 +103,22 @@ export function installForemanMessages(
           const instance = instances.find((i) => i.config.name === AGENT);
           if (!instance) throw new Error(`unknown bot ${AGENT}`);
           const user = lookupByUserId(userId);
-          const result = await invokeAgent({
+          const result = await heldTurn(user, AGENT, undefined, (held) => invokeAgent({
+            ...held,
             chatId: user?.telegramChatId ?? instance.lastChatId ?? 0,
             botName: AGENT,
             message: text,
             sessionMap: instance.sessionMap,
             config,
             model: instance.config.model,
-          });
+          }));
           return result.response;
         },
         // The app refetches its board and the open card on this (badge, attention bar, ship stepper).
-        onBuildChange: (build) => broadcastEvent({ type: "builds-update", build, adminOnly: true }),
+        onBuildChange: (build) => {
+          broadcastEvent({ type: "builds-update", build, adminOnly: true });
+          buildStep?.(build);
+        },
         log: (m) => console.warn(m),
       },
     });

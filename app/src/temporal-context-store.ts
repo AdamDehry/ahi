@@ -18,12 +18,13 @@
  * task; this module is the contract it will call.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
+import { readState } from "./state-read.js";
+import { mkdirSync, renameSync, writeFileSync } from "fs";
 import { join } from "path";
 
 import { DEFAULT_TIMEZONE, isValidTimeZone } from "./local-time.js";
-import { safeSegment } from "./multi-user-paths.js";
 import { sanitizeLabel, temporalDir } from "./temporal-events.js";
+import { personName } from "./person-names.js";
 
 export type ObservationSource = "device" | "browser" | "location-service" | "ip-hint";
 
@@ -80,7 +81,7 @@ export interface HomeDefault {
 const MAX_DEVICES = 8;
 
 function contextPath(userId: string): string {
-  return join(temporalDir(), `context-${safeSegment(userId, "unknown")}.json`);
+  return join(temporalDir(), `context-${personName(userId)}.json`);
 }
 
 function isoNow(now?: Date): string {
@@ -97,7 +98,7 @@ export function defaultTemporalContext(userId: string, home?: HomeDefault, now?:
   return {
     schema: 1,
     version: 0,
-    userId: safeSegment(userId, "unknown"),
+    userId,
     updatedAtUtc: isoNow(now),
     home: homeFrom(home),
     automaticZone: false,
@@ -112,20 +113,23 @@ export function defaultTemporalContext(userId: string, home?: HomeDefault, now?:
  * or unreadable record yields the users.json default; it never throws.
  */
 export function loadTemporalContext(userId: string, home?: HomeDefault): TemporalContextRecord {
-  const fallback = defaultTemporalContext(userId, home);
   try {
-    const path = contextPath(userId);
-    if (!existsSync(path)) return fallback;
-    const rec = JSON.parse(readFileSync(path, "utf-8")) as TemporalContextRecord;
-    if (!rec || rec.schema !== 1 || typeof rec.version !== "number") return fallback;
-    // Home edits are explicit; until then users.json stays authoritative for home.
-    if (rec.home?.source !== "user-edit") rec.home = fallback.home;
-    if (!isValidTimeZone(rec.home?.zone)) rec.home = fallback.home;
-    rec.observations = Array.isArray(rec.observations) ? rec.observations.filter((o) => isValidTimeZone(o?.zone)) : [];
-    return rec;
+    return contextToChange(userId, home);
   } catch {
-    return fallback;
+    return defaultTemporalContext(userId, home);
   }
+}
+/** The same for a change: a record that is there and cannot be read is not written over. */
+function contextToChange(userId: string, home?: HomeDefault): TemporalContextRecord {
+  const fallback = defaultTemporalContext(userId, home);
+  const rec = readState<TemporalContextRecord>(contextPath(userId), (r) => (r?.schema === 1 && typeof r.version === "number" ? r : undefined));
+  if (!rec) return fallback;
+  // Home edits are explicit; until then users.json stays authoritative for home.
+  if (rec.home?.source !== "user-edit") rec.home = fallback.home;
+  if (!isValidTimeZone(rec.home?.zone)) rec.home = fallback.home;
+  rec.observations = Array.isArray(rec.observations) ? rec.observations.filter((o) => isValidTimeZone(o?.zone)) : [];
+  rec.userId = userId; // a record from before was named after its file
+  return rec;
 }
 
 function save(rec: TemporalContextRecord, now?: Date): TemporalContextRecord {
@@ -161,7 +165,7 @@ export function observeZone(
   home?: HomeDefault,
 ): ObserveResult {
   requireZone(obs.zone);
-  const rec = loadTemporalContext(userId, home);
+  const rec = contextToChange(userId, home);
   const observedAtUtc = isoNow(obs.observedAt);
   const deviceId = sanitizeLabel(obs.deviceId, 40);
 
@@ -204,7 +208,7 @@ export function observeZone(
 
 /** The user said yes to a pending device zone. */
 export function confirmDeviceZone(userId: string, deviceId: string, home?: HomeDefault): TemporalContextRecord {
-  const rec = loadTemporalContext(userId, home);
+  const rec = contextToChange(userId, home);
   const id = sanitizeLabel(deviceId, 40);
   return save({
     ...rec,
@@ -221,7 +225,7 @@ export function setManualOverride(
   requireZone(ov.zone);
   if (ov.scope === "until" && !ov.expiresAt) throw new Error("override scope 'until' needs expiresAt");
   if (ov.scope === "session" && !ov.sessionId && !ov.deviceId) throw new Error("override scope 'session' needs sessionId or deviceId");
-  const rec = loadTemporalContext(userId, home);
+  const rec = contextToChange(userId, home);
   return save(
     {
       ...rec,
@@ -239,7 +243,7 @@ export function setManualOverride(
 }
 
 export function clearOverride(userId: string, home?: HomeDefault): TemporalContextRecord {
-  const rec = loadTemporalContext(userId, home);
+  const rec = contextToChange(userId, home);
   const { override: _drop, ...rest } = rec;
   return save(rest as TemporalContextRecord);
 }
@@ -252,7 +256,7 @@ export function setUserStatement(
   now?: Date,
 ): TemporalContextRecord {
   requireZone(st.zone);
-  const rec = loadTemporalContext(userId, home);
+  const rec = contextToChange(userId, home);
   return save(
     {
       ...rec,
@@ -268,26 +272,26 @@ export function setUserStatement(
 }
 
 export function clearUserStatement(userId: string, home?: HomeDefault): TemporalContextRecord {
-  const rec = loadTemporalContext(userId, home);
+  const rec = contextToChange(userId, home);
   const { statement: _drop, ...rest } = rec;
   return save(rest as TemporalContextRecord);
 }
 
 /** Return home: clears statement and override; device observations are kept (they are per device). */
 export function returnHome(userId: string, home?: HomeDefault): TemporalContextRecord {
-  const rec = loadTemporalContext(userId, home);
+  const rec = contextToChange(userId, home);
   const { statement: _s, override: _o, ...rest } = rec;
   return save(rest as TemporalContextRecord);
 }
 
 export function setAutomaticZone(userId: string, enabled: boolean, home?: HomeDefault): TemporalContextRecord {
-  const rec = loadTemporalContext(userId, home);
+  const rec = contextToChange(userId, home);
   return save({ ...rec, automaticZone: enabled });
 }
 
 /** Revoking location consent also deletes every stored location observation. */
 export function setLocationConsent(userId: string, enabled: boolean, home?: HomeDefault): TemporalContextRecord {
-  const rec = loadTemporalContext(userId, home);
+  const rec = contextToChange(userId, home);
   return save({
     ...rec,
     locationConsent: enabled,
@@ -296,14 +300,14 @@ export function setLocationConsent(userId: string, enabled: boolean, home?: Home
 }
 
 export function deleteLocationObservations(userId: string, home?: HomeDefault): TemporalContextRecord {
-  const rec = loadTemporalContext(userId, home);
+  const rec = contextToChange(userId, home);
   return save({ ...rec, observations: rec.observations.filter((o) => o.source !== "location-service" && o.source !== "ip-hint") });
 }
 
 /** Explicit home edit (onboarding / settings). The only path that changes home. */
 export function setHome(userId: string, zone: string, label?: string, home?: HomeDefault): TemporalContextRecord {
   requireZone(zone);
-  const rec = loadTemporalContext(userId, home);
+  const rec = contextToChange(userId, home);
   return save({ ...rec, home: { zone, label: sanitizeLabel(label, 60), source: "user-edit" } });
 }
 

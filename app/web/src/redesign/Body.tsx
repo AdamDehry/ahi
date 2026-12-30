@@ -16,6 +16,7 @@ import Review, { ReviewList } from "../views/Review";
 import BuildsBoard from "./BuildsBoard";
 import Feed from "../views/Feed";
 import { PAGE_OF, canOpen } from "./nav";
+import { useSetup } from "../lib/setup";
 import { FramedPage } from "./pages";
 import AgentRail from "./AgentRail";
 import Home from "./Home";
@@ -90,6 +91,7 @@ function PageBody({ activeBot, chat, phone }: { activeBot: string | null; chat: 
   const s = useAppState();
   // Never render a view this session may not open, whatever put it in the store (a role change on
   // reconnect, a stale snapshot): history.ts moves the store back to Home on the same change.
+  useSetup();
   const view = canOpen(s.view, !!s.user?.admin) ? s.view : "home";
   const page = PAGE_OF[view];
   switch (page) {

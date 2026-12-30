@@ -472,7 +472,7 @@ export function ConnectModal({ picture, onClose }: { picture: VaultPicture; onCl
       setStage("pick");
       return setError(r.error);
     }
-    setResult(tn("vault.connectResult", r.value.accounts, { institution: r.value.institution, owner: ownerLabel(owner) }));
+    setResult(r.value.waiting ? t("vault.connectedWaiting") : tn("vault.connectResult", r.value.accounts, { institution: r.value.institution, owner: ownerLabel(owner) }));
     setStage("done");
   }
 
@@ -652,7 +652,7 @@ export default function Vault() {
 
   return (
     <div className="tool-page">
-      {/* Redesign (slice 8): FINAL's net-worth hero and three side cards, same figures as before. */}
+      {/* Redesign: FINAL's net-worth hero and three side cards, same figures as before. */}
       <div className="vault-hero">
         <div className="vault-net">
           <div className="rd-eyebrow">{t("vault.netWorthEyebrow")}</div>

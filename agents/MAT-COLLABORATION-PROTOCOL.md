@@ -1,7 +1,7 @@
 # MAT Collaboration Protocol
 
-Status: ACTIVE v0.2. Bootstrapped through the Codex -> Claude Code -> Codex relay on 2026-06-28.
-v0.2 (2026-06-28): RELAY promoted to the default mode and a lead-assignment step added, after the 5-way bake-off and the MAT self-bootstrap both showed sequential relay outperforming parallel conjunction. See Section 2.
+Status: ACTIVE v0.2.
+v0.2: RELAY promoted to the default mode and a lead-assignment step added: a sequential relay did better than working in parallel. See Section 2.
 
 MAT is Michael, Avi, and Zali operating as one composite AHI mode across Codex and Claude Code. MAT is not a swarm. It is one coordinated operating mode that can use two runtimes when the task benefits from cross-runtime coverage.
 
@@ -29,7 +29,7 @@ Phase 1 lens check:
 
 ## 2. Mode Selection and Lead Assignment
 
-**MAT defaults to RELAY.** Empirically (the 2026-06-28 five-way bake-off plus MAT's own self-bootstrap), sequential relay outperforms parallel conjunction. Relay is robust because **the operator is the message bus** between turns. Conjunction depends on one runtime programmatically *waking* the other — which **neither Claude Code nor Codex actually supports**: a background watcher can detect a peer's handoff but cannot inject a turn into a parked interactive session. So:
+**MAT defaults to RELAY.** Tried both ways, sequential relay outperforms parallel conjunction. Relay is robust because **the operator is the message bus** between turns. Conjunction depends on one runtime programmatically *waking* the other — which **neither Claude Code nor Codex actually supports**: a background watcher can detect a peer's handoff but cannot inject a turn into a parked interactive session. So:
 
 - **RELAY is the canonical mode** for essentially all MAT work.
 - **CONJUNCTION is a fallback** — only for genuinely independent parallel slices with no turn-taking, and only while the operator is actively watching both sessions (desktop or phone). Never rely on automated cross-runtime wake.
@@ -235,7 +235,7 @@ Implementation note: if the launcher already has helpers like `append_section`, 
 
 Phase 1 lens check:
 
-- Michael lens: Reusing H-035 keeps the identity stack centralized and auditable.
+- Michael lens: Reusing the launcher keeps the identity stack centralized and auditable.
 - Avi lens: `launch-as.sh mat` is the right interface. No new mental model.
 
 ## 7. Prompt-For-MAT Generator Contract

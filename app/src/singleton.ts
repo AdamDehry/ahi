@@ -7,7 +7,7 @@
  * works ONLY within a single Node process. If launchd, a manual start, or
  * a stale restart leaves two gateway processes running simultaneously,
  * each process has its own cap, neither knows about the other, and the
- * effective concurrency doubles — exactly the burst scenario the owner saw.
+ * effective concurrency doubles — exactly the burst the cap is there to prevent.
  *
  * Fix:
  * Before ANY polling or Claude init, atomically create `~/ai/logs/gateway.pid`
@@ -19,9 +19,17 @@
  *   - If alive: log loudly, drop a marker at
  *     ~/ai/logs/gateway.SINGLETON-REJECTED, and exit(1). launchd can
  *     restart us — the existing instance will still own the lock.
- *   - If dead (stale): delete the file and retry the exclusive create
- *     exactly once. If the retry fails (another process beat us in the
- *     race), exit(1). Launchd retry will resolve it cleanly.
+ *   - If dead (stale): delete the file and try again. If another process
+ *     beat us in the race, it is alive now: exit(1) as above.
+ *
+ * Two rules keep a race from ending with two owners. AHI Setup takes the same
+ * lock by the same rules (onboarding/src/ahi-runtime.cjs):
+ *   - The file is complete from the first moment anyone can see it: written
+ *     under another name, then linked. An empty one comes from a release that
+ *     wrote its pid a moment later, so it counts as stale only after 10 s.
+ *   - Two processes can find the same lock stale. Only the one holding a guard
+ *     named after that very file removes it, after looking again, so the
+ *     slower one never deletes the lock the faster one just took.
  *
  * On clean exit (SIGTERM, SIGINT, normal exit), we remove the lockfile.
  * Crashes skip cleanup; the next boot will detect the stale PID and reap
@@ -29,7 +37,7 @@
  *
  * Escape hatch — AHI_GATEWAY_LOCK_PATH:
  * The one case where a second gateway is legitimate is an isolated build
- * running side by side with production for a live test. That instance sets
+ * running side by side with production for a test. That instance sets
  * AHI_GATEWAY_LOCK_PATH to its own lockfile so it never contends for
  * production's, and (because it is a different lock) it must also move its
  * state roots — see the ISOLATED INSTANCE block in .env.example. Unset,
@@ -37,9 +45,9 @@
  */
 import { AI_ROOT } from "./ai-root.js";
 
-import { openSync, writeSync, closeSync, readFileSync, unlinkSync, existsSync, mkdirSync, writeFileSync } from "fs";
+import { linkSync, readFileSync, rmSync, statSync, unlinkSync, existsSync, mkdirSync, writeFileSync } from "fs";
+import { randomUUID } from "crypto";
 import { dirname, resolve } from "path";
-import { homedir } from "os";
 
 const DEFAULT_PID_FILE = resolve(AI_ROOT, "logs", "gateway.pid");
 
@@ -87,21 +95,56 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-function tryAtomicCreate(): number | null {
-  // 'wx' = O_WRONLY | O_CREAT | O_EXCL — fails if file exists.
+const WRITING_MS = 10_000;
+
+interface Lock { text: string; pid: number; mark: string; age: number }
+/** Who has a lock and which file it is, or null when it is free. */
+function lockNow(file: string): Lock | null {
   try {
-    const fd = openSync(PID_FILE, "wx");
-    return fd;
+    const { ino, mtimeNs, mtimeMs } = statSync(file, { bigint: true });
+    const text = readFileSync(file, "utf-8");
+    return { text, pid: parseInt(text, 10), mark: `${ino}-${mtimeNs}`, age: Date.now() - Number(mtimeMs) };
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "EEXIST") return null;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
   }
 }
 
-function writePidAndClose(fd: number, pid: number): void {
-  writeSync(fd, `${pid}\n`);
-  closeSync(fd);
+/** Take a lock with our pid in it. False if someone has it. */
+function takeLock(file: string): boolean {
+  const whole = `${file}.${process.pid}.${randomUUID()}`;
+  const taken = (err: unknown) => (err as NodeJS.ErrnoException).code === "EEXIST";
+  try {
+    writeFileSync(whole, `${process.pid}\n`, { flag: "wx" });
+    try {
+      linkSync(whole, file);
+    } catch (err) {
+      if (taken(err)) throw err;
+      writeFileSync(file, `${process.pid}\n`, { flag: "wx" }); // a disk without links (exFAT)
+    }
+    return true;
+  } catch (err) {
+    if (taken(err)) return false;
+    throw err;
+  } finally {
+    rmSync(whole, { force: true });
+  }
+}
+
+/** Remove the lock we judged stale, unless it is no longer that one or another process is at it. */
+function clearStale(judged: Lock): void {
+  const guard = (n: number) => `${PID_FILE}.stale-${judged.mark}-${n}`;
+  let n = 1;
+  for (; !takeLock(guard(n)); n++) {
+    const g = lockNow(guard(n));
+    if (!g || (g.age < 60_000 && isPidAlive(g.pid))) return;
+  }
+  try {
+    const now = lockNow(PID_FILE);
+    if (now?.mark === judged.mark && now.text === judged.text) unlinkSync(PID_FILE);
+  } finally {
+    for (; n; n--) rmSync(guard(n), { force: true });
+  }
 }
 
 function writeRejectedMarker(existingPid: number, ourPid: number): void {
@@ -135,44 +178,31 @@ export function acquireSingletonLockOrExit(): void {
   ensureDir();
   const ourPid = process.pid;
 
-  // First attempt: exclusive create.
-  let fd = tryAtomicCreate();
-
-  if (fd === null) {
-    // Lockfile exists — figure out if owner is alive.
-    let existingPid = NaN;
-    try {
-      const raw = readFileSync(PID_FILE, "utf-8").trim();
-      existingPid = parseInt(raw, 10);
-    } catch (err) {
-      console.warn(`[singleton] could not read existing pid file:`, (err as Error).message);
+  try {
+    for (let tries = 0; !takeLock(PID_FILE); tries++) {
+      const held = lockNow(PID_FILE);
+      if (held && (Number.isInteger(held.pid) ? isPidAlive(held.pid) : held.age < WRITING_MS)) {
+        console.error(
+          `[singleton] ANOTHER GATEWAY RUNNING (pid=${held.pid}, ours=${ourPid}), exiting`,
+        );
+        writeRejectedMarker(held.pid, ourPid);
+        process.exit(1);
+      }
+      if (tries >= 20) {
+        console.error(`[singleton] ANOTHER GATEWAY RUNNING or starting: could not claim the lockfile, exiting`);
+        process.exit(1);
+      }
+      if (held) {
+        console.warn(`[singleton] stale pid=${held.pid} reaped, claiming lock`);
+        clearStale(held);
+      }
+      if (tries) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); // another process is at it too
     }
-
-    if (isPidAlive(existingPid)) {
-      console.error(
-        `[singleton] ANOTHER GATEWAY RUNNING (pid=${existingPid}, ours=${ourPid}), exiting`,
-      );
-      writeRejectedMarker(existingPid, ourPid);
-      process.exit(1);
-    }
-
-    console.warn(`[singleton] stale pid=${existingPid} reaped, claiming lock`);
-    try {
-      unlinkSync(PID_FILE);
-    } catch (err) {
-      console.error(`[singleton] failed to remove stale pid file:`, (err as Error).message);
-      process.exit(1);
-    }
-
-    // Retry exactly once. If we lose the race, bail; launchd will retry.
-    fd = tryAtomicCreate();
-    if (fd === null) {
-      console.error(`[singleton] lost race for lockfile after reaping stale pid, exiting`);
-      process.exit(1);
-    }
+  } catch (err) {
+    console.error(`[singleton] could not take the lockfile:`, (err as Error).message);
+    process.exit(1);
   }
 
-  writePidAndClose(fd, ourPid);
   console.log(`[singleton] acquired lock pid=${ourPid} path=${PID_FILE}`);
 
   // Best-effort cleanup on clean shutdown. Crashes won't reach these —

@@ -1,5 +1,5 @@
 /* ============================================================================
-   Home, Today, Live sessions and shared page atoms (slice 4).
+   Home, Today, Live sessions and shared page atoms.
    ========================================================================== */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .rd-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 9px; font-size: 12px; font-weight: 500; color: var(--text); background: var(--bg); white-space: nowrap; }
@@ -82,7 +82,7 @@
 .rd-moving ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .rd-moving li button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 4px; border-radius: 8px; text-align: start; font-size: 13px; color: var(--text); }
 .rd-moving li button:hover { background: var(--raised); }
-.rd-moving li button > span:not(.rd-avatar) { flex: 1; min-width: 0; }
+.rd-moving-text { flex: 1; min-width: 0; }
 .rd-moving li small { display: block; margin-top: 3px; font-size: 10.5px; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rd-moving li .rd-icon { width: 14px; height: 14px; color: var(--text-mute); }
 .rd-team-foot { width: 100%; font-size: 10.5px; color: var(--text-mute); text-align: start; }
@@ -509,7 +509,15 @@ button.rd-app-card:hover, .rd-app-card.open { border-color: color-mix(in srgb, v
 .rd-team-stack .rd-avatar:first-child { margin-inline-start: 0; }
 .rd-moving-state { display: grid; place-items: center; width: 18px; height: 18px; flex: none; }
 .rd-moving-state.done .rd-icon { color: var(--text-mute); }
-.rd-moving-state.working { border-radius: 50%; border: 2px solid color-mix(in srgb, var(--text) 25%, transparent); border-top-color: var(--text); animation: rd-spin 1s linear infinite; width: 14px; height: 14px; }
+/* FINAL's progress ring (concept.css .progress-ring): 15px, a positive arc on the hairline,
+   the hole cut by a mask so it stays true on the row's hover fill. Turns slowly while live. */
+.rd-moving-state.working {
+  width: 15px; height: 15px; border-radius: 50%;
+  background: conic-gradient(var(--positive) 0 75%, var(--line) 75%);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+  animation: rd-spin 1.6s linear infinite;
+}
 @keyframes rd-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .rd-moving-state.working { animation: none; } }
 .rd-app-cell { position: relative; display: grid; }
@@ -781,7 +789,7 @@ button.rd-esc-hint { font-size: 10px; padding: 5px 7px; height: auto; cursor: po
 .rd-fin-cats .label-add { width: 32px; height: 40px; border: 0; background: none; border-radius: 8px; color: var(--text-mute); }
 .rd-fin-cats .label-add svg { width: 15px; height: 15px; }
 .rd-fin-cats .label-more:disabled { opacity: .4; cursor: default; }
-/* Walkthrough round 3 : Connections and Your team are three cards a row on desktop, every card one
+/* Connections and Your team are three cards a row on desktop, every card one
    height. Rows share the tallest card's height (grid-auto-rows: 1fr), so a description that wraps (Michael's)
    lifts every card equally; nothing is clamped or shortened. Two a row on a narrow desktop window. */
 .rd-app:not(.phone) :is(.rd-app-grid, .rd-team-grid) { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: 1fr; }

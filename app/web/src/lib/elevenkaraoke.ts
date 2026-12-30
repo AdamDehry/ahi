@@ -7,7 +7,7 @@ import type { KaraokeState, KaraokeWord } from "./karaoke";
    so its karaoke clock IS the audio clock. On ElevenLabs the SDK plays the
    audio (a WebRTC track) and we never touch it; what we do get, per audio
    chunk, is the engine's own alignment: every character with its start time
-   and duration, relative to that chunk (measured 10/22 on the side engine —
+   and duration, relative to that chunk (measured on the side engine —
    the Agents stream carries it over WebRTC too, as data messages next to the
    track).
 

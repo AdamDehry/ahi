@@ -5,19 +5,21 @@ const path=require('node:path');
 const {SetupService}=require('../src/service.cjs');
 const {RemoteSetup,hostname}=require('../src/remote.cjs');
 const {cleanEnv,run,terminal}=require('../src/system.cjs');
-const {homeId}=require('../src/ahi-runtime.cjs');
+const {homeId,serverEnv}=require('../src/ahi-runtime.cjs');
 const base=path.resolve(__dirname,'../.tmp/tests');
 async function fixture(options={}){
   await fs.mkdir(base,{recursive:true});const dir=await fs.mkdtemp(path.join(base,'case-'));await fs.mkdir(path.join(dir,'home'));
   const s=new SetupService({dataDir:path.join(dir,'state'),chooseFolder:async()=>path.join(dir,'home'),openExternal:async()=>{},runner:async(_c,args)=>({code:0,out:args.includes('status')?'{"loggedIn":true}\n':'AHI_READY'}),...options});await s.init();return {s,dir};
 }
 async function prepared(options={}){const f=await fixture(options);await f.s.patch({owner:'Alex',workspace:'My AHI'});await f.s.prepareFolder();return f;}
+/** A finished home has its sign-in file: AHI never starts without one. */
+async function finished(s){await s.verifyProvider('claude');s.state.completed=true;const d=path.join(await s.managed(),'state');await fs.mkdir(d,{recursive:true});await fs.writeFile(path.join(d,'users.json'),JSON.stringify([{id:'owner',admin:true,token:'synthetic-owner-key'}]));}
 test('provider processes inherit only a positive environment allowlist',()=>{
   const env=cleanEnv('/fixture',{PATH:'/usr/bin',OPENAI_API_KEY:'synthetic-do-not-inherit',CLAUDE_CODE_OAUTH_TOKEN:'synthetic',CODEX_HOME:'/live',AHI_HOME:'/live',NODE_OPTIONS:'--require bad',HTTP_PROXY:'synthetic',SystemRoot:'C:\\Windows'});
   assert.deepEqual(Object.keys(env).filter(k=>/TOKEN|KEY|PROXY|NODE_OPTIONS|AHI_HOME/.test(k)),[]);assert.equal(env.CODEX_HOME,path.join('/fixture','.codex'));assert.equal(env.SystemRoot,'C:\\Windows');
 });
 test('navigation cannot bypass space, folder, models or brain',async()=>{
-  const {s}=await fixture();await assert.rejects(s.navigate('ready'),/name/);await s.patch({owner:'Alex',workspace:'Home'});await assert.rejects(s.navigate('models'),/folder/);await s.prepareFolder();await assert.rejects(s.navigate('brain'),/Claude/);await assert.rejects(s.patch({brain:'claude'}),/verified/);
+  const {s}=await fixture();await assert.rejects(s.navigate('ready'),/name/);await s.patch({owner:'Alex',workspace:'Home'});await assert.rejects(s.navigate('models'),/folder/);await s.prepareFolder();await assert.rejects(s.navigate('brain'),/Connect one AI/);await assert.rejects(s.patch({brain:'claude'}),/verified/);
 });
 test('native folder plan creates only the expected empty home and resumes idempotently',async()=>{
   const {s}=await prepared();assert.deepEqual((await fs.readdir(s.state.root)).sort(),['.ahi-setup-claim','AHI_OS','Personal','Work']);const first=s.state.root;await s.prepareFolder();assert.equal(s.state.root,first);const second=new SetupService({dataDir:s.dataDir});await second.init();assert.equal(second.state.root,first);assert.equal(second.state.folderReady,true);
@@ -28,8 +30,17 @@ test('managed-directory symlink is refused',async t=>{if(process.platform==='win
 test('nested provider-directory symlink is refused',async t=>{if(process.platform==='win32'){t.skip('Windows symlink creation requires a separate native permission check.');return;}const {s,dir}=await prepared();await fs.symlink(dir,path.join(s.state.root,'AHI_OS','providers'));await assert.rejects(s.providerHome('gemini'),/link/);});
 test('interrupted folder preparation resumes from this setup claim',async()=>{const {s}=await prepared();s.state.folderReady=false;await s.save();await s.prepareFolder();assert.equal(s.state.folderReady,true);});
 test('saved provider queue and the default brain survive restart',async()=>{const {s}=await prepared();await s.patch({selected:['gemini','claude']});await s.verifyProvider('gemini');assert.equal(s.state.brain,null);await s.verifyProvider('claude');assert.equal(s.state.brain,'claude');await s.navigate('voice');const resumed=new SetupService({dataDir:s.dataDir});await resumed.init();assert.equal(resumed.state.step,'voice');assert.deepEqual(resumed.state.selected,['gemini','claude']);assert.equal(resumed.state.brain,'claude');});
-test('a setup without Claude cannot finish or open AHI, because the agents run on Claude',async()=>{const {s}=await prepared();await s.verifyProvider('gemini');await s.verifyProvider('codex');assert.equal(s.state.providers.gemini.status,'verified');await assert.rejects(s.navigate('brain'),/Claude/);await assert.rejects(s.patch({brain:'gemini'}),/Claude/);await assert.rejects(s.complete(),/Claude/);s.ahi={serverDir:'/nowhere',seed:'/nowhere'};s.state.completed=true;await assert.rejects(s.openAhi(),/Claude/);});
-test('login status alone does not pass when model access fails',async()=>{const {s}=await prepared({runner:async(_c,args)=>({code:args.includes('status')?0:1,out:'Logged in'})});await assert.rejects(s.verifyProvider('codex'),/model check failed/);assert.equal(s.state.providers.codex.status,'unavailable');await assert.rejects(s.navigate('ready'),/Claude/);});
+test('one AI is enough, whichever it is, and none is chosen beforehand: an AI agents cannot work on yet does not count',async()=>{
+  for(const only of ['claude','codex']){
+    const {s}=await prepared();assert.equal(s.state.brain,null);assert.equal(s.main,null);assert.deepEqual(s.state.selected,[]);
+    await s.verifyProvider('gemini');assert.equal(s.main,null);await assert.rejects(s.navigate('brain'),/Connect one AI/);await assert.rejects(s.patch({brain:'gemini'}),/Gemini cannot/);await assert.rejects(s.complete(),/Connect one AI/);
+    s.ahi={serverDir:'/nowhere',seed:'/nowhere'};s.state.completed=true;await assert.rejects(s.openAhi(),/Connect one AI/);s.ahi=null;s.state.completed=false;
+    await s.verifyProvider(only);assert.equal(s.state.brain,only);await s.navigate('voice');await s.complete();assert.equal(s.state.completed,true);
+    assert.equal(JSON.parse(await fs.readFile(path.join(await s.managed(),'setup-handoff.json'),'utf8')).defaultBrain,only);
+  }
+});
+test('with two connected the owner picks who starts, and one that stops answering hands over to the other',async()=>{const {s}=await prepared();await s.verifyProvider('claude');await s.verifyProvider('codex');assert.equal(s.main,'claude');await s.patch({brain:'codex'});assert.equal(s.main,'codex');const runner=s.runner;s.runner=async()=>({code:1,out:''});await assert.rejects(s.verifyProvider('codex'));s.runner=runner;assert.equal(s.main,'claude');await s.navigate('voice');assert.equal(s.state.brain,'claude');});
+test('login status alone does not pass when model access fails',async()=>{const {s}=await prepared({runner:async(_c,args)=>({code:args.includes('status')?0:1,out:'Logged in'})});await assert.rejects(s.verifyProvider('codex'),/model check failed/);assert.equal(s.state.providers.codex.status,'unavailable');await assert.rejects(s.navigate('ready'),/Connect one AI/);});
 test('Claude JSON must confirm loggedIn before it can connect',async()=>{const {s}=await prepared({runner:async()=>({code:0,out:'{"loggedIn":false}'})});await assert.rejects(s.verifyProvider('claude'),/Not signed in/);assert.equal(s.state.providers.claude.status,'disconnected');});
 test('failed recheck clears the default brain and blocks progression',async()=>{const {s}=await prepared();await s.verifyProvider('claude');s.runner=async()=>({code:1,out:''});await assert.rejects(s.verifyProvider('claude'));assert.equal(s.state.brain,null);await assert.rejects(s.navigate('ready'));});
 test('key verification precedes keychain storage and secret never enters state',async()=>{const saved=[];const {s}=await prepared({fetcher:async()=>({ok:true}),keyring:{set:async(...v)=>saved.push(v)}});const key='synthetic-voice-key-ONLY';await s.saveVoice({id:'openai',key});assert.equal(saved[0][1],key);assert.equal(s.state.voice.openai.storage,'keychain');assert.equal(JSON.stringify(s.snapshot()).includes(key),false);assert.equal((await fs.readFile(s.file,'utf8')).includes(key),false);});
@@ -55,7 +66,7 @@ test('a voice key saved after AHI is open restarts the AHI server this Setup sta
   runtime.start=async({extra,onSpawn})=>{starts.push(extra);if(live&&live.exitCode===null)return {url:'http://localhost:18789/',child:null};
     live=Object.assign(new EventEmitter(),{exitCode:null,signalCode:null,kill(){this.exitCode=0;this.emit('exit',0);}});onSpawn(live);return {url:'http://localhost:18789/',child:live};};
   const keys=new Map();const {s}=await prepared({fetcher:async()=>({ok:true}),keyring:{set:async(r,k)=>keys.set(r,k),get:async r=>keys.get(r)},ahi:{serverDir:'/x',seed:'/x',port:18789}});
-  await s.verifyProvider('claude');s.state.completed=true;
+  await finished(s);
   await s.ensureAhi();const first=s.ahiChild;assert.equal(starts[0].OPENAI_API_KEY,undefined);
   await s.ensureAhi();assert.equal(s.ahiChild,first,'nothing changed: the running server is kept');assert.equal(first.exitCode,null);
   await s.saveVoice({id:'openai',key:'synthetic-voice-key-ONLY'});await s.ensureAhi();
@@ -64,7 +75,7 @@ test('a voice key saved after AHI is open restarts the AHI server this Setup sta
 });
 test('a failed start is logged, and a stale lock costs exactly one retry',async t=>{
   const runtime=require('../src/ahi-runtime.cjs'),real={start:runtime.start,clear:runtime.clearStaleLock};t.after(()=>Object.assign(runtime,{start:real.start,clearStaleLock:real.clear}));
-  const {s}=await prepared({ahi:{serverDir:'/x',seed:'/x',port:18789}});await s.verifyProvider('claude');s.state.completed=true;
+  const {s}=await prepared({ahi:{serverDir:'/x',seed:'/x',port:18789}});await finished(s);
   let starts=0,stale=true;runtime.clearStaleLock=async()=>{const was=stale;stale=false;return was;};
   runtime.start=async()=>{starts++;if(starts===1)throw Error('AHI stopped while starting.');return {url:'http://localhost:18789/',child:null};};
   assert.equal(await s.ensureAhi(),'http://localhost:18789/');assert.equal(starts,2);
@@ -84,10 +95,35 @@ test('the AHI window signs in with the owner key from this home, and start-at-lo
 });
 test('a cancelled start (Quit) is not retried, and what it spawned is no longer counted as running',async t=>{
   const runtime=require('../src/ahi-runtime.cjs'),real={start:runtime.start,clear:runtime.clearStaleLock};t.after(()=>Object.assign(runtime,{start:real.start,clearStaleLock:real.clear}));
-  const {s}=await prepared({ahi:{serverDir:'/x',seed:'/x',port:18789}});await s.verifyProvider('claude');s.state.completed=true;
+  const {s}=await prepared({ahi:{serverDir:'/x',seed:'/x',port:18789}});await finished(s);
   const abort=new AbortController();let starts=0,cleared=0,seen=null;
   runtime.clearStaleLock=async()=>{cleared++;return true;};
   runtime.start=async({signal,onSpawn})=>{starts++;onSpawn({exitCode:null});seen=s.ahiChild;abort.abort();if(signal.aborted)throw Error('Starting AHI was cancelled.');};
   await assert.rejects(s.ensureAhi({signal:abort.signal}),/cancelled/);
   assert.ok(seen,'owned while starting');assert.equal(s.ahiChild,null);assert.equal(starts,1);assert.equal(cleared,0);
+});
+
+test('Codex finds its own folder when it is first started: it will not sign in without one', async () => {
+  const dir = path.join(__dirname, '../.tmp/tests', `codex-home-${process.pid}-${Date.now()}`);
+  await fs.mkdir(path.join(dir, 'home'), { recursive: true });
+  const s = new SetupService({ dataDir: path.join(dir, 'state'), chooseFolder: async () => path.join(dir, 'home'), openExternal: async () => {}, runner: async () => ({ code: 0, out: '' }) });
+  await s.init(); await s.patch({ owner: 'Dana' }); await s.prepareFolder();
+  const { home } = await s.cli('codex');
+  assert.ok((await fs.stat(path.join(home, '.codex'))).isDirectory());
+});
+test('the name AHI has for strangers is not taken by a new owner, and one who already has it goes on',async()=>{
+  const {s}=await fixture();await s.patch({owner:' Unknown ',workspace:'Home'});await assert.rejects(s.navigate('brain'),/does not know/);
+  s.state.everCompleted=true;await s.navigate('brain').catch((e)=>assert.doesNotMatch(e.message,/does not know/));
+});
+test('the server is told of the Codex this computer has when AHI has no copy, and never of a Claude that was not linked',async t=>{
+  if(process.platform==='win32'){t.skip('A shell script stands in for Codex here.');return;}
+  const {s,dir}=await prepared({runner:async(c,args)=>c==='claude'?{code:1,out:'{"loggedIn":false}'}:{code:0,out:args.includes('status')?'Logged in':'AHI_READY'}}),was=process.env.PATH,bin=path.join(dir,'bin'),codex=path.join(bin,'codex');
+  await fs.mkdir(bin);await fs.writeFile(codex,'#!/bin/sh\n',{mode:0o755});process.env.PATH=bin+path.delimiter+was;
+  try{
+    await assert.rejects(s.verifyProvider('claude'));await s.verifyProvider('codex');const env=await s.brainEnv();
+    assert.equal(env.codex,codex);assert.equal(env.bin,null,'a sign-in that never worked is not a link that was lost');
+    const given=serverEnv({managed:'/h/AHI_OS',root:'/h',claude:env});assert.equal(given.AHI_CODEX_BIN,codex);assert.equal('AHI_CLAUDE_BIN' in given,false);
+    // Claude worked once and then lost its sign-in: that one is said.
+    s.runner=async()=>({code:0,out:'{"loggedIn":true} AHI_READY'});s.state.providers.claude={status:'verified'};s.runner=async()=>({code:1,out:''});await assert.rejects(s.verifyProvider('claude'));assert.equal((await s.brainEnv()).bin,'claude');
+  }finally{process.env.PATH=was;}
 });

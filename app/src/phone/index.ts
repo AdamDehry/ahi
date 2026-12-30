@@ -24,14 +24,14 @@
    present both in its `start` message. A stream with no valid ticket is
    closed before it is heard.
 
-   THE CALL OUTLIVES ITS STREAM (voice step 2). The TwiML after <Connect> is
+   THE CALL OUTLIVES ITS STREAM. The TwiML after <Connect> is
    a <Redirect> back here, not <Hangup/>: when the media socket breaks
-   (Twilio alert 31903 — three calls the week of 10/20), Twilio asks us what
+   (Twilio alert 31903), Twilio asks us what
    next on the same call. While that call is live the answer is a new stream
    with a fresh ticket marked `reattach`, and the stream hands its socket to
    the call (phone/stream.ts `attach`): same session, passphrase state as it
    was, no opener. Bounded per call. Every re-attach is logged next to the
-   step-0 door line that says why the stream broke: recovery, never hiding.
+   door line that says why the stream broke: recovery, never hiding.
    ============================================================ */
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -69,6 +69,8 @@ export interface PhoneDeps {
   passphraseFile: string;
   /** Bearer token for POST /api/phone/call. Unset = the endpoint answers 503. */
   serviceToken(): string | undefined;
+  /** His own switch in Settings: Michael may ring his phone. */
+  mayRing?(): boolean;
   rest?: TwilioRest;
   streamOptions?: Partial<PhoneStreamOptions>;
   /** Seconds Michael's outbound call rings before giving up (before voicemail picks up). */
@@ -271,6 +273,7 @@ export function registerPhoneRoutes(app: Hono<any>, deps: PhoneDeps): PhoneInsta
     const expected = deps.serviceToken();
     if (!expected) return c.json({ error: "Phone service API disabled (no REVIEW_DESK_TOKEN)" }, 503);
     if (!tokenMatches(c.req.header("authorization"), expected)) return c.json({ error: "Unauthorized" }, 401);
+    if (deps.mayRing && !deps.mayRing()) return c.json({ error: "Calls to the phone are switched off in Settings. Send a message instead." }, 409);
     let body: { reason?: unknown } = {};
     try {
       body = (await c.req.json()) as { reason?: unknown };

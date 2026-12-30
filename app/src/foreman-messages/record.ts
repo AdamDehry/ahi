@@ -55,6 +55,14 @@ export interface StatusRecord {
   at: string | null;
 }
 
+/**
+ * A builder's own "closed" record: his round is over, the build is not. Only
+ * the foreman's close (build_done.sh, source foreman or michael) ends a build.
+ */
+export function isRoundEnd(rec: Pick<StatusRecord, "kind" | "source">): boolean {
+  return rec.kind === "closed" && rec.source === "executor";
+}
+
 export type TextField = "finished" | "now" | "question" | "title";
 
 export interface ParseResult {

@@ -67,12 +67,12 @@ jobs:
         run: node --import tsx --test test/retrieval-hook.test.ts
       - name: Build the AHI web app
         working-directory: app/web
-        env:
-          # The Create account card's Download AHI Setup button: this repo's latest release.
-          VITE_AHI_SETUP_URL: ${{ github.server_url }}/${{ github.repository }}/releases/latest
         run: |
           npm ci --include=dev
           npm run build
+      # The last release's own server, for an update that fails on an owner's computer (previousRelease in package.json).
+      - name: Stage the version an update can go back to
+        run: node scripts/stage-previous.cjs
       - name: Keep only the server's production packages
         working-directory: app
         run: npm prune --omit=dev
@@ -80,6 +80,9 @@ jobs:
       - run: npm test
       - name: Bundle native Node runtime
         run: npm run stage:runtime
+      - name: The installer carries the version an update can go back to
+        run: test -f ../previous/dist/index.js -a -f ../previous/web/dist/index.html
+        shell: bash
       - name: Build installers without publishing
         run: npm run dist -- --${{ matrix.target }} --${{ matrix.arch }}
         env:

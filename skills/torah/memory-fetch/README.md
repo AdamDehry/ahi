@@ -1,6 +1,6 @@
-# memory-fetch — H-034 lazy-loader
+# memory-fetch — lazy-loader
 
-The H-034 stable system prompt for AHI agents intentionally ships ~1.5–2K tokens — only what is universal: identity paragraph, the four worlds, three modes, methodology pointer, tool scope, state pointer. Everything else lives at a (Sha'ar, Shoresh) address. This skill is how an agent reaches into the rest of memory on demand.
+The stable system prompt for AHI agents intentionally ships ~1.5–2K tokens — only what is universal: identity paragraph, the four worlds, three modes, methodology pointer, tool scope, state pointer. Everything else lives at a (Sha'ar, Shoresh) address. This skill is how an agent reaches into the rest of memory on demand.
 
 ## Files
 
@@ -31,4 +31,4 @@ Zero LLM spawn. Index file is ~375KB; warm-cache reads are ~20–80ms.
 
 ## Foundational principle
 
-This skill is the answer to the H-034 question: "does this move us closer to the שערים/שרשים structure, or away from it?" Letters as coordinates first, summaries at those coordinates second. Every retrieval here goes through the address.
+This skill is the answer to one question: "does this move us closer to the שערים/שרשים structure, or away from it?" Letters as coordinates first, summaries at those coordinates second. Every retrieval here goes through the address.

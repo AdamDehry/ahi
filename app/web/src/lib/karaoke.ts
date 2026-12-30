@@ -34,7 +34,7 @@
 /**
  * Clean agent prose for committed transcript display. Timing tokens stay raw.
  *
- * ── THE RULE THIS BROKE, AND WHY IT IS NARROW NOW (R4-6) ─────────────────
+ * ── THE RULE THIS BROKE, AND WHY IT IS NARROW NOW ─────────────────
  * The saved transcript must be the words that were SAID. Every rule here
  * removes something that is written but not spoken — markdown scaffolding,
  * SSML delivery tags, bullet glyphs. None of them may remove a WORD.

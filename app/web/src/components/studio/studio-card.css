@@ -1,5 +1,5 @@
 /* ============================================================
-   studio-card.css — the live studio card (11/03). Self-contained.
+   studio-card.css — the live studio card. Self-contained.
 
    Same PORTABILITY CONTRACT as search-card.css: every color, font, radius
    and size is read through the --ast-* aliases below, each falling back from

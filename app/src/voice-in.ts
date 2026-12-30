@@ -1,4 +1,4 @@
-import OpenAI from "openai";
+import { openaiClient } from "./openai-client.js";
 import { toFile } from "openai";
 
 export interface TranscriptionResult {
@@ -7,16 +7,7 @@ export interface TranscriptionResult {
   duration?: number;
 }
 
-let openaiClient: OpenAI | null = null;
-
 const AHI_VOCAB = "Conversation between a person and their AHI agents. Proper nouns that may appear: Michael, Zali, Avi, Miriam, AHI.";
-
-function getClient(): OpenAI {
-  if (!openaiClient) {
-    openaiClient = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-  }
-  return openaiClient;
-}
 
 // MIME types the transcriber reads, with the file extension OpenAI expects for each.
 const TRANSCRIBE_EXT: Record<string, string> = {
@@ -50,7 +41,9 @@ export function noteTranscriber(env: NodeJS.ProcessEnv = process.env): "openai" 
 export async function transcribeAudio(
   fileBuffer: Buffer,
   mimeType: string,
-  { env = process.env, fetchImpl = fetch }: { env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch } = {},
+  signal?: AbortSignal,
+  // `quiet`: nothing of the words goes to the log (a recording that has not been sent yet).
+  { env = process.env, fetchImpl = fetch, ...opts }: { env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; quiet?: boolean } = {},
 ): Promise<TranscriptionResult> {
   const ext = TRANSCRIBE_EXT[mimeType] || "ogg";
   const provider = noteTranscriber(env);
@@ -65,12 +58,12 @@ export async function transcribeAudio(
       method: "POST",
       headers: { "X-API-Key": env.CARTESIA_API_KEY as string, "Cartesia-Version": CARTESIA_VERSION },
       body: form,
-      signal: AbortSignal.timeout(60_000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
     });
     if (!res.ok) throw new Error(`Cartesia could not transcribe the voice note (HTTP ${res.status}).`);
     const out = (await res.json()) as { text?: unknown; language?: unknown; duration?: unknown };
     const text = typeof out.text === "string" ? out.text : "";
-    console.log(`[stt] Transcribed via Cartesia: "${text.substring(0, 80)}..." (${ext})`);
+    if (!opts.quiet) console.log(`[stt] Transcribed via Cartesia: ${text.length} characters (${ext})`);
     return {
       text,
       language: typeof out.language === "string" ? out.language : undefined,
@@ -78,15 +71,15 @@ export async function transcribeAudio(
     };
   }
 
-  const client = getClient();
+  const client = openaiClient();
   const file = await toFile(fileBuffer, `voice.${ext}`, { type: mimeType });
   const transcription = await client.audio.transcriptions.create({
     model: "gpt-4o-mini-transcribe",
     file,
     prompt: AHI_VOCAB,
-  });
+  }, { signal });
 
-  console.log(`[stt] Transcribed: "${transcription.text.substring(0, 80)}..." (${ext})`);
+  if (!opts.quiet) console.log(`[stt] Transcribed: ${transcription.text.length} characters (${ext})`);
 
   return {
     text: transcription.text,

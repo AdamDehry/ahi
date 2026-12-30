@@ -10,9 +10,9 @@ import { dateLocale, t as tr, useT } from "../../i18n";
 // like every stylesheet here: Node-run UI tests import this file and cannot load CSS.
 
 /* ============================================================
-   SearchCard — inline web / image results in the thread (10/21).
+   SearchCard — inline web / image results in the thread.
 
-   Self-contained on purpose (10/21): one component and its own
+   Self-contained on purpose: one component and its own
    stylesheet, which reads ONLY design tokens through local --asc-* aliases
    with fallbacks for both the current shell's names (--text-body,
    --surface-dim, --accent-strong) and the redesign's (--ink, --raised,

@@ -1,4 +1,4 @@
-import OpenAI from "openai";
+import { openaiClient } from "./openai-client.js";
 import { execSync, spawn } from "child_process";
 import { writeFileSync, unlinkSync, readFileSync, mkdirSync, appendFile } from "fs";
 import { readFile, unlink, writeFile } from "fs/promises";
@@ -37,17 +37,6 @@ export interface TTSOptions {
 export interface TTSResult {
   audioBuffer: Buffer;
   mimeType: string;
-}
-
-// ── OpenAI client (lazy) ──────────────────────────────────────────────
-
-let openaiClient: OpenAI | null = null;
-
-function getOpenAIClient(): OpenAI {
-  if (!openaiClient) {
-    openaiClient = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-  }
-  return openaiClient;
 }
 
 // ── Chunk limits ──────────────────────────────────────────────────────
@@ -147,7 +136,7 @@ async function synthesizeOpenAI(
   speed: number,
   instructions?: string
 ): Promise<TTSResult> {
-  const client = getOpenAIClient();
+  const client = openaiClient();
   const params: Parameters<typeof client.audio.speech.create>[0] = {
     model: "gpt-4o-mini-tts",
     voice: voice as "cedar",
@@ -776,7 +765,7 @@ function prepareCall(opts: TTSOptions): {
   }
   if (!written || written.length < 2) return null;
   // Every provider gets the text as it should be SAID: no period after an
-  // initial ("Y. Orzechowitz"), no "one." <pause> on a numbered line.
+  // initial ("J. Cohen"), no "one." <pause> on a numbered line.
   const text = sayText(written);
   logSayText("voice-note", written, text);
 

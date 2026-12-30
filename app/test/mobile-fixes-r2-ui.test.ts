@@ -1,5 +1,5 @@
 /**
- * Mobile fixes round 2:
+ * Mobile fixes, further:
  *   (4) chat images are fixed boxes that show a tall picture's top, and a thumbnail shown far bigger than it is
  *       swaps to the full image (sharp, never a blurry strip)
  *   (5) a voice note is the bare floating player; the owner's is the same player, with no bubble around it

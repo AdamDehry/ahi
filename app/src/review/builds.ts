@@ -17,10 +17,10 @@
  * tests pin it against real ledger fixtures.
  */
 import { FALLBACK } from "../foreman-messages/render.js";
-import type { StatusRecord } from "../foreman-messages/record.js";
+import { isRoundEnd, type StatusRecord } from "../foreman-messages/record.js";
 import type { TimelineEntry } from "../foreman-messages/timeline.js";
 import { shipState, type ShipState } from "../foreman-messages/ship.js";
-import { runGroupKey, type BuildSummary } from "./ledger.js";
+import { runGroupKey, withoutCode, type BuildSummary } from "./ledger.js";
 import { isOpen, type Track, type TrackStep } from "./tracks.js";
 import { canonicalAgentId } from "../agent-rename.js";
 import type { ReviewItem } from "./types.js";
@@ -189,7 +189,7 @@ export function groupRuns(runs: BuildSummary[]): Map<string, string> {
 /** Why a run does not count, or null when it does (BUILD-NOTES §2.4 rule 1). */
 export function uncountedReason(run: BuildSummary, group: BuildSummary[]): string | null {
   const later = group.filter((o) => o.id !== run.id && o.created > run.created);
-  if (run.state === "failed" && /never launched/i.test(run.stateDetail ?? "")) return "never-launched";
+  if ((run.state === "failed" || run.state === "abandoned") && /never (launched|ran)/i.test(run.stateDetail ?? "")) return "never-launched";
   if (run.superseded) return "superseded";
   if (TROUBLE.has(run.state) && later.some((o) => FINISHED.has(o.state))) return "redone";
   // A run that never logged a start (no events at all) and was followed by
@@ -245,7 +245,7 @@ export function timelineItems(entries: TimelineEntry[] | undefined): TimelineIte
     if (e.type !== "record" || !e.record) continue;
     const r: DatedRecord = { ...e.record, at: e.record.at ?? e.ts, bad: new Set(Object.keys(e.textErrors ?? {})) };
     out.push({
-      kind: r.kind,
+      kind: isRoundEnd(r) ? "progress" : r.kind,
       at: r.at,
       finished: clean(r, "finished") ?? (r.finished ? FALLBACK.finished : null),
       now: clean(r, "now") ?? (r.kind === "failed" && r.now ? FALLBACK.failed : null),
@@ -260,7 +260,8 @@ export function timelineItems(entries: TimelineEntry[] | undefined): TimelineIte
 /** A record title that is just the build's slug reads like one — humanize it; real prose stays as written. */
 function titleOf(t: string | null): string | null {
   if (!t) return null;
-  return /^[a-z0-9]+(?:[-_.][a-z0-9]+)+$/.test(t) ? humanize(t) : t;
+  const bare = withoutCode(t) || t;
+  return /^[a-z0-9]+(?:[-_.][a-z0-9]+)+$/.test(bare) ? humanize(bare) : bare;
 }
 
 /** "torah-convert-fix" → "Torah convert fix". Acronyms belong in a track title. */
@@ -329,15 +330,16 @@ export function deriveBuildDetail(input: BuildsInput, id: string): BuildDetail |
 }
 
 /**
- * A run the ledger still calls "running" whose newest status record says it
- * closed (or failed) HAS ended — the executor's own word is the later fact.
+ * A run the ledger still calls "running" HAS ended once the foreman closed it
+ * or it failed, whatever its builder still writes; only a later order or a
+ * reopening in the ledger starts it again. A builder's end of round does not
+ * end it, and going dark is an alarm that the next record clears.
  */
 export function effectiveRun(run: BuildSummary, entries: TimelineEntry[] | undefined): BuildSummary {
   if (run.state !== "running") return run;
-  const last = recordsOf(entries).at(-1);
-  if (last?.kind === "closed") return { ...run, state: "done", stateAt: new Date(last.at) };
-  if (last?.kind === "failed") return { ...run, state: "failed", stateAt: new Date(last.at) };
-  return run;
+  const end = recordsOf(entries).filter((r, i, all) => (r.kind === "closed" && !isRoundEnd(r)) || (r.kind === "failed" && (r.cause !== "dark" || i === all.length - 1))).at(-1);
+  if (!end || (run.resumedAt && run.resumedAt.getTime() > Date.parse(end.at))) return run;
+  return { ...run, state: end.kind === "closed" ? "done" : "failed", stateAt: new Date(end.at) };
 }
 
 function draftCards(raw: BuildsInput): Draft[] {
@@ -411,6 +413,12 @@ function uniq(runs: BuildSummary[]): BuildSummary[] {
   return runs.filter((r) => (seen.has(r.id) ? false : (seen.add(r.id), true))).sort((a, b) => a.created.getTime() - b.created.getTime());
 }
 
+/** A question nobody has to answer any more: the run ended after it, his answer went to the builder, or it was about Michael being silent and he spoke. */
+function overtaken(run: BuildSummary, q: DatedRecord): boolean {
+  const after = (d: Date | null | undefined) => !!d && d.getTime() > Date.parse(q.at);
+  return (/^(?:done|shipped|failed|abandoned)$/.test(run.state) && after(run.stateAt)) || after(run.answeredAt) || (/\bwaiting on Michael\b/.test(q.question ?? "") && after(run.resumedAt));
+}
+
 function baseCard(id: string, track: Track | null, runs: BuildSummary[], trackIds: string[], input: BuildsInput): Card {
   const cardRuns: CardRun[] = runs.map((r) => {
     const why = uncountedReason(r, runs);
@@ -443,7 +451,7 @@ function baseCard(id: string, track: Track | null, runs: BuildSummary[], trackId
   for (const r of runs) {
     const recs = recordsOf(input.timelines.get(r.id));
     const last = recs[recs.length - 1];
-    if (last?.kind === "needs_operator" && Date.parse(last.at) >= askAt) {
+    if (last?.kind === "needs_operator" && Date.parse(last.at) >= askAt && !overtaken(r, last)) {
       ask = clean(last, "question") ?? FALLBACK.question;
       askBuild = r.id;
       askRecord = last.id;
@@ -452,7 +460,7 @@ function baseCard(id: string, track: Track | null, runs: BuildSummary[], trackId
   }
 
   const lastCounted = counted[counted.length - 1] ?? null;
-  const closedRec = lastCounted ? [...recordsOf(input.timelines.get(lastCounted.id))].reverse().find((r) => r.kind === "closed") ?? null : null;
+  const closedRec = lastCounted && FINISHED.has(lastCounted.state) ? [...recordsOf(input.timelines.get(lastCounted.id))].reverse().find((r) => r.kind === "closed") ?? null : null;
   const lead = lastCounted ?? runs[runs.length - 1] ?? null;
   const agent = lead?.agent ? (canonicalAgentId(lead.agent.toLowerCase()) as Agent) : undefined;
   // Age runs from the first run that counts: a launch that never happened doesn't make the job older.
@@ -484,7 +492,7 @@ function baseCard(id: string, track: Track | null, runs: BuildSummary[], trackId
     done: track?.source !== "build" ? track?.done ?? "" : "",
     left: track?.source !== "build" ? track?.left ?? "" : "",
     steps: track?.steps?.length ? track.steps.map((s) => ({ ...s })) : null,
-    now: newest((x) => (x.rec.kind === "progress" && clean(x.rec, "now") ? { text: clean(x.rec, "now")!, at: x.rec.at } : null)),
+    now: newest((x) => ((x.rec.kind === "progress" || (isRoundEnd(x.rec) && x.run.state === "running")) && clean(x.rec, "now") ? { text: clean(x.rec, "now")!, at: x.rec.at } : null)),
     checks: closedRec?.checks ?? newest((x) => x.rec.checks),
     close_note: closedRec ? clean(closedRec, "finished") ?? FALLBACK.finished : null,
     runs: cardRuns,
@@ -545,6 +553,8 @@ function sectionOf(d: Draft, input: BuildsInput): SectionKey | null {
     c.kicker = c.now ? "now" : "started";
     return "moving";
   }
+  // Every run of it was replaced by one that finished: nothing is left here to wait for.
+  if (!counted.length && d.runs.some((r) => r.superseded?.done)) return null;
   const last = counted[counted.length - 1];
   if (last && TROUBLE.has(last.state)) {
     c.kicker = "stuck";

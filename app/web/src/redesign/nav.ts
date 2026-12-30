@@ -1,5 +1,5 @@
 /**
- * The redesign's page model and URL contract (slice 1).
+ * The redesign's page model and URL contract.
  *
  * A Page is a rail/dock destination; a View is the existing store's screen.
  * Old views live on as tabs/folders of the new pages, so every existing deep
@@ -9,6 +9,7 @@
 import type { View } from "../store";
 import type { IconName } from "./icons";
 import type { Key } from "../i18n";
+import { isSetUp } from "../lib/setup";
 
 export type Page =
   | "home" | "today" | "messages" | "work" | "documents" | "finances" | "vault"
@@ -25,8 +26,13 @@ export const PAGE_OF: Record<View, Page> = {
 /** Views only an admin may open (mirrors the current VIEW_META gate and the server's). */
 export const ADMIN_VIEWS: ReadonlySet<View> = new Set<View>(["feed", "builds", "review", "live", "whatsapp", "costs", "vault", "today"]);
 
+/** Views that exist only where their part is set up (lib/setup.ts). */
+const NEEDS: Partial<Record<View, string>> = { gmail: "mail", vault: "vault", builds: "builds", live: "builds", review: "review" };
+
+/** Whoever renders from this also calls useSetup(), so a menu changes the moment something is linked. */
 export function canOpen(view: View, admin: boolean): boolean {
-  return admin || !ADMIN_VIEWS.has(view);
+  const part = NEEDS[view];
+  return (admin || !ADMIN_VIEWS.has(view)) && (!part || isSetUp(part));
 }
 
 /** `label` is a catalog key, translated where it is rendered. */

@@ -1,5 +1,5 @@
 /**
- * Today (slice 4, FINAL) on the existing schedule service (/app/schedule):
+ * Today on the existing schedule service (/app/schedule):
  * your focus right now (the current block and its briefing), a moment of
  * your attention (questions, review items, decisions), the rest of your day,
  * a note from the lead agent (the latest decision) and what is quietly
@@ -8,6 +8,8 @@
  */
 import { useEffect, useState } from "react";
 import { actions, useAppState } from "../store";
+import { readHeld } from "../lib/held";
+import { getFresh } from "../lib/api";
 import { SCHEDULE_URL, clock, dayLabel, scheduleUi, useScheduleUi, type AttentionRow, type ScheduleView } from "../lib/schedule";
 import { BOT_LABELS } from "../lib/types";
 import { Icon } from "./icons";
@@ -23,12 +25,14 @@ function useSchedule() {
   const { buildsRev, reviewRev } = useAppState();
   useEffect(() => {
     let live = true;
-    fetch(SCHEDULE_URL, { cache: "no-store" })
-      .then((r) => (r.ok ? (r.json() as Promise<ScheduleView>) : Promise.reject(new Error(String(r.status)))))
-      .then((v) => live && (setView(v), setFailed(false)))
-      .catch(() => live && setFailed(true));
+    const stop = readHeld<ScheduleView>(
+      SCHEDULE_URL,
+      () => getFresh<ScheduleView>(SCHEDULE_URL).then((v) => (v === null && live && setFailed(true), v)),
+      (v) => (setView(v), setFailed(false)),
+    );
     return () => {
       live = false;
+      stop();
     };
   }, [rev, buildsRev, reviewRev, retry]);
   return { view, failed, again: () => setRetry((n) => n + 1) };

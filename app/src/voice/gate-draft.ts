@@ -2,10 +2,10 @@ import type { GateClaim, GateVerdict } from "./front-gate.js";
 
 /* ============================================================
    gate-draft.ts — the fast layer drafts its verdict while he is still
-   talking (voice step 4, the owner: "by the time he stops, the reply is ready").
+   talking, so that by the time he stops the reply is ready.
 
    The turn does not exist until the composer commits his thought, and that
-   is 0.8–2.8 s after he stopped on the 10/27 test call: the recognizer
+   is 0.8–2.8 s after he stopped on a test call: the recognizer
    closes the utterance, then the composer holds it (350 ms for a finished
    sentence, up to 2.2 s for a dangling one) in case he goes on. Every one of
    those milliseconds the fast gate used to spend idle, then took 0.8–2.8 s
@@ -21,7 +21,7 @@ import type { GateClaim, GateVerdict } from "./front-gate.js";
    committed turn does.
 
    Cost: one more fast-model request per pause that is not the end of his
-   thought (≈7% of turns had two or more utterances, gateway log 10/27), on
+   thought (≈7% of turns had two or more utterances), on
    the call's two warm lanes. No new processes.
 
    Never drafted: a phone call still waiting for its passphrase (the phrase

@@ -20,8 +20,10 @@
  *
  * Side effects arrive as injected deps, so this runs in tests with no gateway.
  */
-import { CHAT_KINDS, parseRecord, type ParseResult } from "./record.js";
-import { chatKey, displayName, renderForOperator } from "./render.js";
+import { shellPath } from "../agent-scripts.js";
+import { osPath } from "../ai-root.js";
+import { CHAT_KINDS, isRoundEnd, parseRecord, type ParseResult } from "./record.js";
+import { chatKey, displayName, renderForOperator, roundKey } from "./render.js";
 import { ForemanTimeline } from "./timeline.js";
 import { ANSWERED_FINISHED, hasOpenQuestion, openQuestionId } from "./answer.js";
 import { parseStage, renderReady, shipState, shipWakeText, type RestartChoice, type ShipState } from "./ship.js";
@@ -33,6 +35,8 @@ export interface ForemanMessagesDeps {
   telegram?(userId: string, text: string): Promise<void>;
   /** Run Michael's supervision turn on the raw wake; resolves to his reply text. */
   invokeWake?(userId: string, text: string): Promise<string>;
+  /** Who is building it ("zali"), or null when the ledger does not say. */
+  agentOf?(build: string): string | null;
   /** Something on a build's timeline changed in a way the app shows (an ask, a close, a ship stage). */
   onBuildChange?(build: string): void;
   /** A ship reached its result — the review desk closes the card / marks the review item done. */
@@ -64,10 +68,11 @@ export type IngestOutcome =
     };
 
 /** Fixed note appended to every quiet wake, so Michael knows where his reply goes. */
-export const WAKE_DELIVERY_NOTE =
+const wakeDeliveryNote = (): string =>
   "\n\n(delivery: this wake and your reply stay off the owner's chat — your reply is kept on the build's timeline. " +
-  "The owner's chat gets only \"I need you\", \"Build closed\" and \"Build failed\", rendered in code from status records. " +
-  "To put a question in front of the owner: ~/AHI/AHI_OS/foreman/bin/build_ask.sh <build-id> \"<one question?>\")";
+  "The owner's chat gets only \"I need you\", \"Build closed\" and \"Build failed\", rendered in code from status records, " +
+  "plus one plain line the first time a builder ends a round: that you are checking it. " +
+  `To put a question in front of the owner: ${shellPath(osPath("foreman/bin/build_ask.sh"))} <build-id> "<one question?>")`;
 
 const WAKE_BUILD_RE = /\bbuild (\d{8}-\d{6}-[a-z0-9][a-z0-9._-]{0,80})\b/;
 
@@ -142,7 +147,9 @@ export class ForemanMessages {
     const stale = this.staleAnswer(rec);
     if (stale) return { ok: false, status: 422, errors: [stale], textErrors: parsed.textErrors };
 
-    if (!this.timeline.claim(`id:${rec.build}:${rec.id}`)) {
+    // The foreman's ids are claimed apart from the builder's, who picks his own: his record can never use up a real close.
+    const idKey = rec.source === "executor" ? `id:${rec.build}:${rec.id}` : `sid:${rec.source}:${rec.build}:${rec.id}`;
+    if (!this.timeline.claim(idKey)) {
       return { ok: true, duplicate: true, build: rec.build, kind: rec.kind, chat: false, dedupedBy: `id:${rec.id}`, rendered: null, textErrors: parsed.textErrors };
     }
 
@@ -151,19 +158,24 @@ export class ForemanMessages {
     let dedupedBy: string | null = null;
     const key = CHAT_KINDS.has(rec.kind) ? chatKey(rec) : null;
     if (key) {
-      if (this.timeline.claim(`chat:${key}`)) {
-        rendered = renderForOperator(parsed);
+      const round = isRoundEnd(rec);
+      // A close from before closes had their own key is on the timeline: it is not said again.
+      const closedBefore = rec.kind === "closed" && !round && this.timeline.read(rec.build).some((e) => e.type === "record" && e.record.kind === "closed" && !isRoundEnd(e.record));
+      if (!closedBefore && this.timeline.claim(`chat:${key}`)) {
+        rendered = renderForOperator(parsed, round ? this.builderOf(rec.build) : null);
         if (rendered) {
           try {
-            this.deps.postAsAgent({ userId: opts.userId, bot: this.agent, text: rendered, build: rec.build, kind: rec.kind });
+            this.deps.postAsAgent({ userId: opts.userId, bot: this.agent, text: rendered, build: rec.build, kind: round ? "round" : rec.kind });
             chat = true;
           } catch (err) {
             // Delivery failed: give the key back so the next path can say it,
             // and give the record id back so a retry of THIS record is not a no-op.
             this.timeline.release(`chat:${key}`);
-            this.timeline.release(`id:${rec.build}:${rec.id}`);
+            this.timeline.release(idKey);
             throw err;
           }
+          // Once Michael ended a build, a late record from its builder is no longer news.
+          if (rec.source !== "executor" && (rec.kind === "closed" || rec.cause === "error" || rec.cause === "abandoned")) this.timeline.claim(`chat:${roundKey(rec.build)}`);
           if (this.telegramCopy && this.deps.telegram) {
             this.deps.telegram(opts.userId, rendered.replace(/\*\*/g, "")).catch((e) =>
               this.deps.log?.(`[foreman-messages] telegram copy failed: ${String(e)}`),
@@ -189,6 +201,16 @@ export class ForemanMessages {
     });
     if (rec.kind !== "progress" || answers) this.notifyChange(rec.build);
     return { ok: true, duplicate: false, build: rec.build, kind: rec.kind, chat, dedupedBy, rendered: chat ? rendered : null, textErrors: parsed.textErrors };
+  }
+
+  /** The name is a nicety: a ledger that cannot be read never costs the message. */
+  private builderOf(build: string): string | null {
+    try {
+      return this.deps.agentOf?.(build) ?? null;
+    } catch (err) {
+      this.deps.log?.(`[foreman-messages] builder lookup failed: ${String(err)}`);
+      return null;
+    }
   }
 
   private notifyChange(build: string): void {
@@ -298,7 +320,7 @@ export class ForemanMessages {
     };
     if (!this.deps.invokeWake) throw new Error("wake path not configured");
     try {
-      const reply = await this.deps.invokeWake(userId, text + WAKE_DELIVERY_NOTE);
+      const reply = await this.deps.invokeWake(userId, text + wakeDeliveryNote());
       record({ ts: this.nowIso(), type: "michael-wake", bytes: Buffer.byteLength(text), ok: true });
       if (reply && reply.trim()) record({ ts: this.nowIso(), type: "michael-reply", text: reply });
       return true;

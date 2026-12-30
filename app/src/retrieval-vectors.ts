@@ -15,7 +15,7 @@
  */
 import { AI_ROOT } from "./ai-root.js";
 
-import { readFileSync, existsSync, writeFileSync, mkdirSync, statSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import { resolve } from "path";
 import { homedir } from "os";
 import { createHash } from "crypto";
@@ -24,7 +24,7 @@ import { ahiSessionsRoot } from "./multi-user-paths.js";
 const VECTOR_DIR = resolve(ahiSessionsRoot(), "vectors");
 const META_PATH = `${VECTOR_DIR}/vectors.json`;
 const BIN_PATH = `${VECTOR_DIR}/vectors.bin`;
-const QUERY_CACHE_PATH = `${VECTOR_DIR}/query-cache.json`;
+const QUERY_CACHE_DIR = `${VECTOR_DIR}/query-cache`;
 
 const EMBED_MODEL = "text-embedding-3-small";
 const EMBED_DIM = 512;
@@ -123,27 +123,32 @@ function apiKey(): string | null {
 
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex").slice(0, 16);
 
-// Disk-backed query cache. The owner repeats himself more than he thinks, and a hit
-// removes the only network call on the retrieval path entirely.
-let queryCache: Record<string, number[]> | null = null;
-function loadQueryCache(): Record<string, number[]> {
-  if (queryCache) return queryCache;
+// Disk-backed query cache. People repeat themselves more than they think, and a hit
+// removes the only network call on the retrieval path entirely. One small file per
+// question: as one file for all of them, reading and rewriting it came to cost a turn
+// more than the call it saves.
+const QUERY_CACHE_MAX = 4_000;
+
+function cachedQuery(key: string): Float32Array | null {
   try {
-    queryCache = JSON.parse(readFileSync(QUERY_CACHE_PATH, "utf-8"));
+    const buf = readFileSync(resolve(QUERY_CACHE_DIR, key));
+    if (buf.byteLength !== EMBED_DIM * 4) return null;
+    return new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
   } catch {
-    queryCache = {};
+    return null;
   }
-  return queryCache!;
 }
 
-function persistQueryCache(): void {
+function cacheQuery(key: string, vector: Float32Array): void {
   try {
-    if (!existsSync(VECTOR_DIR)) mkdirSync(VECTOR_DIR, { recursive: true });
-    const c = queryCache ?? {};
-    const keys = Object.keys(c);
-    // Bounded — drop the oldest half rather than growing without limit.
-    if (keys.length > 4000) for (const k of keys.slice(0, 2000)) delete c[k];
-    writeFileSync(QUERY_CACHE_PATH, JSON.stringify(c));
+    mkdirSync(QUERY_CACHE_DIR, { recursive: true });
+    const tmp = resolve(QUERY_CACHE_DIR, `.${key}.${process.pid}`);
+    writeFileSync(tmp, Buffer.from(vector.buffer));
+    renameSync(tmp, resolve(QUERY_CACHE_DIR, key));
+    // Bounded: now and then, the oldest beyond the limit go.
+    if (Math.random() > 0.01) return;
+    const files = readdirSync(QUERY_CACHE_DIR).map((f) => ({ f, at: statSync(resolve(QUERY_CACHE_DIR, f), { throwIfNoEntry: false })?.mtimeMs ?? 0 }));
+    for (const { f } of files.sort((a, b) => b.at - a.at).slice(QUERY_CACHE_MAX)) rmSync(resolve(QUERY_CACHE_DIR, f), { force: true });
   } catch {
     // The cache is an optimisation, never a hard dependency.
   }
@@ -156,8 +161,8 @@ function persistQueryCache(): void {
 export async function embedQuery(text: string): Promise<Float32Array | null> {
   const input = text.slice(0, 6000);
   const cacheKey = sha(input);
-  const c = loadQueryCache();
-  if (c[cacheKey]) return Float32Array.from(c[cacheKey]);
+  const hit = cachedQuery(cacheKey);
+  if (hit) return hit;
 
   const key = apiKey();
   if (!key) return null;
@@ -176,11 +181,9 @@ export async function embedQuery(text: string): Promise<Float32Array | null> {
     let n = 0;
     for (const v of raw) n += v * v;
     n = Math.sqrt(n) || 1;
-    const normalised = raw.map((v) => v / n);
-
-    c[cacheKey] = normalised;
-    persistQueryCache();
-    return Float32Array.from(normalised);
+    const normalised = Float32Array.from(raw, (v) => v / n);
+    cacheQuery(cacheKey, normalised);
+    return normalised;
   } catch {
     return null;
   }

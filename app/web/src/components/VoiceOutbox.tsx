@@ -1,16 +1,16 @@
 import { useState } from "react";
 import { BOT_LABELS } from "../lib/types";
-import { useAppState, type VoiceOutboxItem } from "../store";
+import { useAppState } from "../store";
 import { discardVoiceNote, retryVoiceNote } from "../lib/voice-outbox";
 import { IconMic, IconTrash } from "./icons";
-import { t, useT } from "../i18n";
+import { useT } from "../i18n";
 
 /**
  * The outbox strip — a voice note that has not reached the gateway is
  * VISIBLE (brief item 3). It sits above the composer pill, in the same
  * position and grammar as the steer preview.
  *
- * It renders this agent's queued notes, and a count for any belonging to
+ * It renders this agent's refused notes (a waiting one is a bubble in the thread), and a count for any belonging to
  * other agents so that a note can never be waiting somewhere the user
  * cannot see it. The warning line appears when the device would not store
  * the note at all — the one case where a failed send is still lost.
@@ -18,13 +18,6 @@ import { t, useT } from "../i18n";
 function formatDuration(sec: number): string {
   const s = Math.max(1, Math.round(sec));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
-
-function describe(item: VoiceOutboxItem): string {
-  if (item.state === "sending") return t("media.outboxSending");
-  if (item.state === "failed") return item.lastError ? t("media.outboxFailedWith", { error: item.lastError }) : t("media.outboxFailed");
-  if (item.attempts > 0) return t("media.outboxWaitingNetwork");
-  return t("media.outboxQueued");
 }
 
 export default function VoiceOutbox({ bot }: { bot: string }) {
@@ -35,7 +28,8 @@ export default function VoiceOutbox({ bot }: { bot: string }) {
   // first tap asks and the second one does it.
   const [armed, setArmed] = useState<string | null>(null);
 
-  const mine = voiceOutbox.filter((item) => item.bot === bot);
+  // A waiting note is a bubble in the thread now; only a refused one needs this row's Retry and Delete.
+  const mine = voiceOutbox.filter((item) => item.bot === bot && item.state === "failed");
   const elsewhere = voiceOutbox.filter((item) => item.bot !== bot);
   if (!mine.length && !elsewhere.length && !voiceOutboxWarning) return null;
 
@@ -48,18 +42,11 @@ export default function VoiceOutbox({ bot }: { bot: string }) {
             <IconMic />
           </span>
           <span className="mono-label voice-outbox-time">{formatDuration(item.durationSec)}</span>
-          <span className="voice-outbox-state">{describe(item)}</span>
-          {item.state !== "sending" && (
-            <button
-              type="button"
-              className="voice-outbox-action"
-              onClick={() => void retryVoiceNote(item.id)}
-            >
-              {t("common.retry")}
-            </button>
-          )}
-          {item.state !== "sending" &&
-            (armed === item.id ? (
+          <span className="voice-outbox-state">{item.lastError ? t("media.outboxFailedWith", { error: item.lastError }) : t("media.outboxFailed")}</span>
+          <button type="button" className="voice-outbox-action" onClick={() => void retryVoiceNote(item.id)}>
+            {t("common.retry")}
+          </button>
+          {armed === item.id ? (
               <button
                 type="button"
                 className="voice-outbox-action discard armed"
@@ -80,7 +67,7 @@ export default function VoiceOutbox({ bot }: { bot: string }) {
               >
                 <IconTrash />
               </button>
-            ))}
+            )}
         </div>
       ))}
       {elsewhere.length > 0 && (

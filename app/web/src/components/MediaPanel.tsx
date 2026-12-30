@@ -12,8 +12,7 @@ import { railOrder } from "../redesign/agents";
 import { t as translate, tn, useT, type Key } from "../i18n";
 
 /* ============================================================
-   MediaPanel — the chat's Media / Files / Links (10/13; brings back the
-   old dashboard's media manager, lost in the July rebuild).
+   MediaPanel — the chat's Media / Files / Links.
 
    Sheet on the phone, side panel on desktop. Both directions, scoped to
    the open agent (or every agent). Pages by cursor through the whole

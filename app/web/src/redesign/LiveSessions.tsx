@@ -1,5 +1,5 @@
 /**
- * Your work → Live sessions (slice 4): every build with a run that is live
+ * Your work → Live sessions: every build with a run that is live
  * right now, from the same builds view the board reads. A Codex run shows its
  * live transcript (the existing CodexLivePanel); any other runtime says what
  * it is and opens its build card. No invented progress.
@@ -7,6 +7,8 @@
 import { useEffect, useState } from "react";
 import { actions, useAppState } from "../store";
 import { BUILDS_URL, type BuildsView, type Card, type CardRun } from "../lib/builds";
+import { readHeld } from "../lib/held";
+import { getFresh } from "../lib/api";
 import { BOT_LABELS } from "../lib/types";
 import { CodexLivePanel } from "../views/CodexLive";
 import { AgentAvatar } from "./AgentRail";
@@ -41,12 +43,14 @@ export default function LiveSessions() {
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    fetch(BUILDS_URL, { cache: "no-store" })
-      .then((r) => (r.ok ? (r.json() as Promise<BuildsView>) : Promise.reject(new Error(String(r.status)))))
-      .then((v) => live && (setView(v), setFailed(false)))
-      .catch(() => live && setFailed(true));
+    const stop = readHeld<BuildsView>(
+      BUILDS_URL,
+      () => getFresh<BuildsView>(BUILDS_URL).then((v) => (v === null && live && setFailed(true), v)),
+      (v) => (setView(v), setFailed(false)),
+    );
     return () => {
       live = false;
+      stop();
     };
   }, [buildsRev]);
   const rows = liveRuns(view);

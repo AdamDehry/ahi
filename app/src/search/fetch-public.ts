@@ -1,6 +1,6 @@
 /**
- * Fetch one picture from the public internet, for the search card's image
- * proxy and for "Attach" (saving a result into the chat files).
+ * The guard on everything the gateway fetches from the public internet: the search
+ * card's pictures, "Attach", and the panel's reader (browser/road.ts does the fetching).
  *
  * Why a proxy at all: the app's CSP is `img-src 'self' data: blob:`, and the
  * picture URLs come from strangers' pages. The gateway fetches them instead,
@@ -15,13 +15,7 @@
  * runs again on every redirect hop.
  */
 import { lookup as dnsLookup, type LookupAddress } from "dns";
-import { request as httpRequest, type IncomingMessage } from "http";
-import { request as httpsRequest } from "https";
 import { BlockList, isIP } from "net";
-
-export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const MAX_REDIRECTS = 3;
-const USER_AGENT = "Mozilla/5.0 (compatible; AHI-Gateway/1.0; +inline-search)";
 
 // Two lists: Node's BlockList also matches an IPv4 address against IPv6
 // rules (as ::ffff:a.b.c.d), so one list with a v4-mapped rule would refuse
@@ -37,6 +31,8 @@ for (const [net, bits] of [
   ["172.16.0.0", 12],
   ["192.0.0.0", 24],
   ["192.0.2.0", 24],
+  ["192.88.99.0", 24], // 6to4 relays
+  ["168.63.129.16", 32], // Azure answers its machines' own questions here, on an address that looks public
   ["192.168.0.0", 16],
   ["198.18.0.0", 15],
   ["198.51.100.0", 24],
@@ -47,6 +43,7 @@ for (const [net, bits] of [
 for (const [net, bits] of [
   ["::", 128],
   ["::1", 128],
+  ["::", 96], // an IPv4 address written the old way
   ["64:ff9b::", 96], // NAT64 well-known: embeds an IPv4 — blocked whole rather than re-checked
   ["64:ff9b:1::", 48], // NAT64 local-use
   ["100::", 64],
@@ -55,7 +52,9 @@ for (const [net, bits] of [
   ["fe80::", 10],
   ["fec0::", 10], // site-local (deprecated, still routable inside some networks)
   ["2002::", 16], // 6to4: embeds an IPv4 address we would not otherwise check
-  ["2001::", 32], // Teredo: same
+  ["2001::", 23], // Teredo (same) and the other special uses beside it
+  ["3fff::", 20],
+  ["5f00::", 16],
   ["ff00::", 8],
 ] as const) blocked6.addSubnet(net, bits, "ipv6");
 
@@ -106,7 +105,7 @@ export function checkUrl(raw: string): URL {
 }
 
 /** DNS lookup that refuses to hand the socket a non-public address. */
-function guardedLookup(
+export function guardedLookup(
   hostname: string,
   options: object,
   cb: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void,
@@ -125,68 +124,4 @@ export interface FetchedImage {
   mime: string;
   /** Final URL after redirects (for the saved file's name). */
   url: string;
-}
-
-const ALLOWED_IMAGE = /^image\/(jpeg|png|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)$/;
-
-function getOnce(url: URL, signal: AbortSignal): Promise<IncomingMessage> {
-  return new Promise((resolveP, reject) => {
-    const req = (url.protocol === "https:" ? httpsRequest : httpRequest)(
-      url,
-      {
-        method: "GET",
-        lookup: guardedLookup as never,
-        headers: { "user-agent": USER_AGENT, accept: "image/avif,image/webp,image/*;q=0.8" },
-        signal,
-      },
-      resolveP,
-    );
-    req.on("error", reject);
-    req.end();
-  });
-}
-
-/**
- * GET a picture: public addresses only, ≤3 redirects (each re-checked),
- * image/* only (no SVG — it can carry script), ≤8 MB, one deadline for all.
- */
-export async function fetchPublicImage(raw: string, opts: { timeoutMs?: number; maxBytes?: number } = {}): Promise<FetchedImage> {
-  const signal = AbortSignal.timeout(opts.timeoutMs ?? 10_000);
-  const max = opts.maxBytes ?? MAX_IMAGE_BYTES;
-  let url = checkUrl(raw);
-  for (let hop = 0; ; hop++) {
-    const res = await getOnce(url, signal);
-    const status = res.statusCode ?? 0;
-    if (status >= 300 && status < 400 && res.headers.location) {
-      res.destroy();
-      if (hop >= MAX_REDIRECTS) throw new FetchRefused("too many redirects");
-      url = checkUrl(new URL(res.headers.location, url).toString());
-      continue;
-    }
-    if (status !== 200) {
-      res.destroy();
-      throw new FetchRefused(`upstream ${status}`);
-    }
-    const mime = String(res.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
-    if (!ALLOWED_IMAGE.test(mime)) {
-      res.destroy();
-      throw new FetchRefused(`not a picture (${mime || "no type"})`);
-    }
-    const declared = Number(res.headers["content-length"]);
-    if (Number.isFinite(declared) && declared > max) {
-      res.destroy();
-      throw new FetchRefused("picture too large");
-    }
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for await (const chunk of res) {
-      total += (chunk as Buffer).length;
-      if (total > max) {
-        res.destroy();
-        throw new FetchRefused("picture too large");
-      }
-      chunks.push(chunk as Buffer);
-    }
-    return { bytes: Buffer.concat(chunks), mime, url: url.toString() };
-  }
 }

@@ -1,12 +1,11 @@
 /* ============================================================
-   turn-taking.ts — what a new utterance does to the turn already running
-   (voice-turn-taking, 10/18; REPORT.md in that build).
+   turn-taking.ts — what a new utterance does to the turn already running.
 
-   Before always-on, any real utterance heard while Michael was on a turn
+   At first any real utterance heard while Michael was on a turn
    superseded it. That quietly absorbed the composer's splits: the owner paused a
    second mid-thought, the first half committed, the second half cut the
    half-started reply, and the model answered with both halves in its thread.
-   Slice 1's work gate (work-gate.ts) put "a remark does not abort work" in
+   The work gate (work-gate.ts) put "a remark does not abort work" in
    front of that supersede for EVERY turn in flight — so Michael composing a
    conversational reply counted as work, the rest of the owner's sentence got
    "Want me to stop what I'm doing for that?", and a barge-in whose words
@@ -16,21 +15,20 @@
 
      barge     a barge-in was just confirmed (or the running turn was already
                aborted by one): straight to supersede — never the work gate.
-               CALL_BARGE_STRICT=off restores slice-1 behaviour.
+               CALL_BARGE_STRICT=off restores the gate for it.
      merge     it arrived within CALL_CONTINUATION_MS (8 s) of the running
                turn's commit and that turn has not started a tool: it is the
                rest of the same thought. Supersede, one turn, both pieces.
                CALL_CONTINUATION=off disables.
-     talk      the running turn is NOT real work: supersede, as before
-               always-on.
+     talk      the running turn is NOT real work: supersede.
      gate      real work: the work gate's verdicts (status / addition / stop /
-               ask) apply, exactly as slice 1.
+               ask) apply.
 
-   REAL WORK (Michael's ruling, 10/18): a tool call has started, OR the turn
+   REAL WORK (Michael's ruling): a tool call has started, OR the turn
    is CALL_WORK_GATE_AFTER_MS (15 s) old AND no reply sentence has been
    spoken yet. A conversational reply still talking at 15 s is not work: an
    utterance over it supersedes. CALL_WORK_GATE=work (default) | always
-   (slice 1: every turn in flight is work) | off (pre-always-on: never).
+   (every turn in flight is work) | off (never).
 
    Pure over an injectable clock; index.ts owns one TurnBook per call and
    feeds it the running turn's tool starts and spoken lines.
@@ -47,7 +45,7 @@ export interface TurnTakingConfig {
   bargeWindowMs: number;
 }
 
-const flagOn = (raw: string | undefined, fallback: boolean): boolean => {
+export const flagOn = (raw: string | undefined, fallback: boolean): boolean => {
   if (raw === undefined || raw === "") return fallback;
   const v = raw.toLowerCase();
   if (v === "off" || v === "false" || v === "0" || v === "no") return false;
@@ -55,7 +53,7 @@ const flagOn = (raw: string | undefined, fallback: boolean): boolean => {
   return fallback;
 };
 
-const ms = (raw: string | undefined, fallback: number): number => {
+export const ms = (raw: string | undefined, fallback: number): number => {
   if (raw === undefined || raw === "") return fallback;
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
@@ -88,6 +86,8 @@ export interface RunningTurn {
   spokenLines: number;
   /** A barge-in aborted it; it only waits for its process to exit. */
   aborted: boolean;
+  /** The ledger pieces this turn's message carries (a merge onto it already holds these). */
+  covers: readonly number[];
 }
 
 export type Route =
@@ -126,7 +126,7 @@ export function routeUtterance(
     if (turn?.aborted) return { kind: "barge", sinceBargeMs: Number.isFinite(since) ? since : -1 };
   }
   if (!turn) {
-    // Busy with no record (a turn started outside the book): keep slice 1's
+    // Busy with no record (a turn started outside the book): keep the gate's
     // protection unless the gate is off altogether.
     return cfg.workGate === "off" ? { kind: "talk", ageMs: 0, spokenLines: 0 } : { kind: "gate", ageMs: 0, tool: false };
   }
@@ -170,6 +170,42 @@ export function bargeNote(heard: string | null | undefined): string {
 /** How long after a cut his next turn still carries the cut-in note. */
 export const cutNoteMs = (env: NodeJS.ProcessEnv = process.env): number => ms(env.CALL_CUT_NOTE_MS, 10_000);
 
+/**
+ * A turn that carries everything he said since the last reply he heard in
+ * full (the barge-in ledger, talker build). Some of it may be above; some may
+ * never have reached the model: a turn cut before its first tool call leaves
+ * nothing in the session (part one of four was in no message).
+ */
+export const CARRY_NOTE =
+  "(They cut in before hearing a full answer. This is everything they said since your last complete answer, in order: some of it may be above, some never reached you. Answer it as one; where it conflicts, their latest words win.)";
+
+/**
+ * CALL_BARGE_CARRY: a barge-in turn carries every unanswered word (on with
+ * CALL_TALKER unless set; CALL_BARGE_CARRY=off alone turns it off).
+ */
+export function bargeCarryOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return flagOn(env.CALL_BARGE_CARRY, flagOn(env.CALL_TALKER, false));
+}
+
+/**
+ * Unanswered words wait until a complete reply answers them — no clock
+ * (CALL_CARRY_MS > 0 sets one, from his last piece; 0, the default, = none).
+ * Was 30 s: on one call a full reply ran 35-40 s before he cut in, and the first
+ * part of his instruction expired unanswered. The next complete reply clears
+ * the ledger anyway: every turn carries all of it.
+ */
+export const carryMs = (env: NodeJS.ProcessEnv = process.env): number => ms(env.CALL_CARRY_MS, 0);
+
+/** One piece he said that no complete answer has covered yet. `seq` names it for that answer. */
+export interface Unanswered {
+  seq: number;
+  text: string;
+  at: number;
+}
+
+/** Last-resort bound (no reply completing for hundreds of pieces): the oldest go, and the caller logs it. */
+export const MAX_UNANSWERED = 200;
+
 /** A remark held behind real work and delivered when it finished. */
 export const QUEUED_NOTE = "(He said this on the call while you were busy; it was held until you finished.)";
 
@@ -193,8 +229,8 @@ export class TurnBook {
   }
 
   /** A turn was dispatched (it supersedes whatever ran). Returns its record. */
-  begin(transcript: string, committedAt: number = this.now(), pieces = 1): RunningTurn {
-    const t: RunningTurn = { transcript, pieces, committedAt, toolStarted: false, spokenLines: 0, aborted: false };
+  begin(transcript: string, committedAt: number = this.now(), pieces = 1, covers: readonly number[] = []): RunningTurn {
+    const t: RunningTurn = { transcript, pieces, committedAt, toolStarted: false, spokenLines: 0, aborted: false, covers };
     this.turn = t;
     return t;
   }
@@ -208,6 +244,85 @@ export class TurnBook {
   barge(): void {
     this.bargedAt = this.now();
     if (this.turn) this.turn.aborted = true;
+  }
+
+  /* ── The barge-in ledger (talker build, research REPORT §3 rec 4) ─────
+     Every piece he says goes in, in order; a piece leaves only when a reply
+     that carried it is heard in full. Every turn he starts carries all of
+     it (a cut-in, a supersede, a stop over work, a turn after a cut turn
+     died): say four things, cutting Michael off each time, and the fourth
+     turn answers all four. A queued remark is noted, not carried. The book
+     calls `onChange` so the call checkpoint keeps it across a restart.  */
+  private ledger: Unanswered[] = [];
+  private seq = 0;
+  /** The ledger changed (the call checkpoint follows it). */
+  onChange: ((ledger: readonly Unanswered[]) => void) | null = null;
+
+  /**
+   * What a call resumed after a gateway restart still owed him. Numbered
+   * afresh: no turn from before the restart is left to name a piece, and a
+   * number read from disk is never trusted.
+   */
+  restore(pieces: readonly Unanswered[]): void {
+    this.ledger = pieces.slice(-MAX_UNANSWERED).map((p) => ({ seq: ++this.seq, text: p.text, at: p.at }));
+  }
+
+  /** The unanswered pieces, oldest first (tests and logs). */
+  get unanswered(): readonly Unanswered[] {
+    return this.ledger;
+  }
+
+  /** Add a piece he said (with a clock set, stale pieces go first; none said, nothing added). Returns its seq and how many the bound dropped. */
+  private add(piece: string, windowMs: number): { seq: number; trimmed: number } {
+    const last = this.ledger.at(-1);
+    const stale = windowMs > 0 && last !== undefined && this.now() - last.at > windowMs;
+    if (stale) this.ledger = [];
+    if (!piece) {
+      if (stale) this.onChange?.(this.ledger);
+      return { seq: 0, trimmed: 0 };
+    }
+    this.ledger.push({ seq: ++this.seq, text: piece, at: this.now() });
+    const trimmed = Math.max(0, this.ledger.length - MAX_UNANSWERED);
+    if (trimmed) this.ledger = this.ledger.slice(trimmed);
+    this.onChange?.(this.ledger);
+    return { seq: this.seq, trimmed };
+  }
+
+  /**
+   * What the turn starting now answers: every unanswered piece, `piece` (what
+   * he just said; "" with a wordless drop) last, in the order he said them.
+   * `lead` goes first: a merge onto a turn whose words are not in the ledger
+   * (a drop he said nothing with). `held` = the pieces the running turn
+   * already carries (a merge): `carried` is true when the message holds
+   * others. `covers` names the pieces carried: a reply heard in full clears
+   * exactly those.
+   */
+  carry(
+    piece: string,
+    o: { lead?: string; held?: readonly number[] } = {},
+    windowMs: number = carryMs(),
+  ): { text: string; carried: boolean; covers: number[]; trimmed: number } {
+    const { seq, trimmed } = this.add(piece, windowMs);
+    const text = joinPieces(o.lead ?? "", this.ledger.map((p) => p.text).join(" "));
+    const carried = this.ledger.some((p) => p.seq !== seq && !o.held?.includes(p.seq));
+    return { text, carried, covers: this.ledger.map((p) => p.seq), trimmed };
+  }
+
+  /** A remark queued behind work: it waits in the ledger until its own reply is heard. */
+  note(piece: string, windowMs: number = carryMs()): { covers: number[]; trimmed: number } {
+    const { seq, trimmed } = this.add(piece, windowMs);
+    return { covers: [seq], trimmed };
+  }
+
+  /**
+   * A reply was heard in full: the pieces it carried are answered. Pieces
+   * said after it started (he cut in while it was finishing) stay.
+   */
+  heardInFull(covers: readonly number[]): void {
+    if (!covers.length) return;
+    const n = this.ledger.length;
+    this.ledger = this.ledger.filter((p) => !covers.includes(p.seq));
+    if (this.ledger.length !== n) this.onChange?.(this.ledger);
   }
 
   /* ── One holding sound per thought (voice step 5, answer-ladder.ts) ──── */

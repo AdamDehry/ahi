@@ -65,7 +65,7 @@ export function last4Of(value: string | null | undefined): string | null {
   return digits.slice(-4);
 }
 
-/** The seed's last4 column may hold "0403/2900" — two accounts. Each half is checked. */
+/** The last four may hold "1111/2222" — two accounts. Each half is checked. */
 export function cleanLast4(value: string | null | undefined): string | null {
   if (!value) return null;
   const parts = String(value)

@@ -1,5 +1,5 @@
 /**
- * The redesign's shared frame (slice 1): one rounded content canvas inside a
+ * The redesign's shared frame: one rounded content canvas inside a
  * continuous outer chrome — the rail on the left, the top bar across, no seam
  * between them (FINAL 13-DESIGN). On a phone the rail becomes a full menu and
  * the four primary destinations sit in a bottom dock, menu bottom-right.
@@ -27,6 +27,7 @@ const IS_MAC = (() => {
 })();
 export const MOD_LABEL = IS_MAC ? "⌘" : "Ctrl";
 const modDown = (e: KeyboardEvent): boolean => (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
+import { useSetup } from "../lib/setup";
 import { BOTTOM, PAGE_OF, PRIMARY, WORLD, canOpen, entryView, pageVisible, type Dest, type Page } from "./nav";
 
 const WORLD_KEY = "ahi-rail-world-open";
@@ -79,7 +80,7 @@ function initials(name: string | undefined): string {
   return ((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase() || "·";
 }
 
-/** Count chip per page (admin badges that exist today, FP-013). */
+/** Count chip per page (admin badges that exist today). */
 function useCounts(): Partial<Record<Page, number>> {
   const s = useAppState();
   const admin = !!s.user?.admin;
@@ -121,6 +122,7 @@ export function Rail({ onNavigate, phone = false }: { onNavigate?: () => void; p
     goPage(p);
     onNavigate?.();
   };
+  useSetup();
   const show = (d: Dest) => pageVisible(d.page, admin);
   return (
     <aside className={`rd-rail${collapsed ? " collapsed" : ""}${phone ? " phone" : ""}`} aria-label={t("shell.workspaceNav")}>
@@ -395,6 +397,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
 /** Phone frame: top chrome, the canvas, the bottom dock; the menu is the rail full-screen. */
 export function PhoneShell({ children, menuOpen, setMenuOpen }: { children: ReactNode; menuOpen: boolean; setMenuOpen: (o: boolean) => void }) {
   const t = useT();
+  useSetup();
   const s = useAppState();
   const admin = !!s.user?.admin;
   const page = currentPage(s.view, s.settingsOpen);

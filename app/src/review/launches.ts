@@ -198,6 +198,11 @@ export type Runner = (spec: RunnerSpec) => { ok: true; runner: string } | { ok: 
  * is the fallback — it survives the request, not necessarily a restart, and
  * the ledger entry says which one ran.
  */
+/** A server that may never gain rights starts nothing that may: the user's own manager, which runs the build, does not know that by itself. */
+export function limitsOf(status: string): string[] {
+  return /^NoNewPrivs:\s*1$/m.test(status) ? ["--property=NoNewPrivileges=yes"] : [];
+}
+const ownLimits = () => { try { return limitsOf(readFileSync("/proc/self/status", "utf8")); } catch { return []; } };
 export function defaultRunner(spec: RunnerSpec): ReturnType<Runner> {
   ensureDir(join(spec.logPath, ".."));
   const shell = `exec ${[spec.script, ...spec.args].map(q).join(" ")} >> ${q(spec.logPath)} 2>&1`;
@@ -205,7 +210,7 @@ export function defaultRunner(spec: RunnerSpec): ReturnType<Runner> {
   if (probe.status === 0) {
     const r = spawnSync(
       "systemd-run",
-      ["--user", "--collect", "--quiet", `--unit=${spec.unit}`, `--property=WorkingDirectory=${spec.cwd}`, "/bin/bash", "-c", shell],
+      ["--user", "--collect", "--quiet", `--unit=${spec.unit}`, `--property=WorkingDirectory=${spec.cwd}`, ...ownLimits(), "/bin/bash", "-c", shell],
       { stdio: ["ignore", "pipe", "pipe"], timeout: 15000 },
     );
     if (r.status === 0) return { ok: true, runner: "systemd-run" };

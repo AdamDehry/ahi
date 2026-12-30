@@ -38,11 +38,30 @@ export const ECHO_MAX_UTTERANCE_S = 8;
 /** Share of his words found among the played ones that makes it echo. Same as the app's 0.6. */
 export const ECHO_SHARE = 0.6;
 
-const norm = (w: string): string => w.toLowerCase().replace(/[’']/g, "'").replace(/[^a-z0-9']/g, "");
+/** Letters of any script (Hebrew too), vowel points and accents dropped: "שָׁלוֹם" is "שלום". */
+const norm = (w: string): string =>
+  w
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[’']/g, "'")
+    .replace(/[^\p{L}\p{N}']/gu, "");
+
+const ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+const TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+const say = (n: number): string[] =>
+  n < 20 ? [ONES[n]] : n < 100 ? [TENS[Math.floor(n / 10)], ...(n % 10 ? [ONES[n % 10]] : [])] : [ONES[Math.floor(n / 100)], "hundred", ...(n % 100 ? say(n % 100) : [])];
+/** A number or a clock time as it is said ("5:17" → five seventeen, "5:05" → five oh five), so a voice saying it matches the digits. */
+const spoken = (raw: string): string[] => {
+  const m = raw.match(/^\W*(\d{1,3})(?::(\d{2}))?\W*$/);
+  if (!m) return [raw];
+  const mins = m[2] === undefined || m[2] === "00" ? [] : m[2][0] === "0" ? ["oh", ...say(Number(m[2]))] : say(Number(m[2]));
+  return [...say(Number(m[1])), ...mins];
+};
 
 /** Words as the rule compares them (the app's `wordsOf`). */
 export function echoWords(text: string): string[] {
-  return text.split(/\s+/).map(norm).filter(Boolean);
+  return text.split(/\s+/).flatMap(spoken).map(norm).filter(Boolean);
 }
 
 /** The share of `heard`'s words that are among `played`'s (0 when either is empty). */
@@ -57,6 +76,46 @@ export function echoShare(heard: string, played: string): number {
 /** THE rule: most of what he said is what was playing (the app's `isEchoOf`). */
 export function isEchoOf(heard: string, played: string): boolean {
   return echoShare(heard, played) >= ECHO_SHARE;
+}
+
+/**
+ * A long stretch of the agent's own words, in her order: echo even when it
+ * holds a directive or a question (the intake's protection is for a line of
+ * his that reuses her words; her own 27-word answer replayed through the
+ * speaker, "Start with the cleaning…", became a turn in a test). Her
+ * order, not her vocabulary: runs of ECHO_VERBATIM_RUN or more
+ * words, each found consecutively in what played and each after the last
+ * (her phrases reordered into a question are his), must cover
+ * ECHO_VERBATIM_COVER of what was heard.
+ */
+export const ECHO_VERBATIM_WORDS = 8;
+export const ECHO_VERBATIM_RUN = 4;
+export const ECHO_VERBATIM_COVER = 0.8;
+export function isVerbatimEcho(heard: string, played: string): boolean {
+  const h = echoWords(heard);
+  if (h.length < ECHO_VERBATIM_WORDS) return false;
+  const p = echoWords(played);
+  /** The longest run of h from `i` found consecutively in p at or after `from`: its length and where it ends in p. */
+  const runAt = (i: number, from: number): { k: number; end: number } => {
+    let best = { k: 0, end: from };
+    for (let j = from; j < p.length; j++) {
+      let k = 0;
+      while (i + k < h.length && j + k < p.length && h[i + k] === p[j + k]) k++;
+      if (k > best.k) best = { k, end: j + k };
+    }
+    return best;
+  };
+  let covered = 0;
+  let from = 0;
+  for (let i = 0; i < h.length; ) {
+    const r = runAt(i, from);
+    if (r.k >= ECHO_VERBATIM_RUN) {
+      covered += r.k;
+      i += r.k;
+      from = r.end;
+    } else i++;
+  }
+  return covered / h.length >= ECHO_VERBATIM_COVER;
 }
 
 /** CALL_ECHO_RULE=old: the server and the phone back on their own rules. */

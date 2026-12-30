@@ -18,8 +18,8 @@ recorded or cloned voice.
 - Higgsfield's own claude.ai connector forbids a separate TTS job for talking video. See
   `higgsfield-audit-2026-10.md` §1.
 
-That "acoustic space" sentence is the precise diagnosis of the owner's "a guy recording with
-static in a bad studio".
+That "acoustic space" sentence is the precise diagnosis of a voice that sounds
+recorded in a bad room.
 
 ## 2. What makes native lip sync hold
 
@@ -51,8 +51,8 @@ static in a bad studio".
 - Native audio already carries room tone and foley that share the voice's space, so keep
   it as the main bus. That is the part a dub cannot fake.
 - Music goes under it and ducks under dialogue (the connector says the same: "music
-  ALWAYS ducks under the dialogue", no lyrics). Our measured levels from the David
-  SOUND-SOP still stand: dialogue around −18 dB RMS, music −37, ambience floor −45.
+  ALWAYS ducks under the dialogue", no lyrics). Measured levels that
+  work: dialogue around −18 dB RMS, music −37, ambience floor −45.
 - Native ambience changes between generated shots. A continuous low floor under the
   whole cut, plus short fades at each seam, hides the jump.
 - Captions and titles go in post, never in the generation. [Wireflow](https://www.wireflow.ai/blog/real-voice-seedance-2-5)

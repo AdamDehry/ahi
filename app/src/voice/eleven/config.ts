@@ -2,11 +2,10 @@
    eleven/config.ts — which transport a call uses, and the ElevenLabs
    Speech Engine settings the gateway reads.
 
-   Voice step 3 (10/27): every app call is NATIVE — the gateway-owned call the
+   Every app call is NATIVE — the gateway-owned call the
    phone already uses, where a broken socket is a door that re-attaches, not
-   the end of the call (builds/voice-root-cause/REPORT.md §4). ElevenLabs
-   stays intact as the one-flag rollback until step 4 deletes it, after two
-   weeks of calls with no ending the owner didn't choose:
+   the end of the call. ElevenLabs
+   stays intact as the one-flag way back:
 
      VOICE_CALL_ROLLBACK=elevenlabs   app calls go back over the Speech Engine
 
@@ -15,11 +14,10 @@
    ELEVENLABS_AGENT_ID + ELEVENLABS_LLM_SECRET, the header the engine must send
    on its upstream socket). Anything missing means native: the flag can never
    strand a call on a half-configured path, and the upstream socket is never
-   open on their JWT alone (review, 10/22).
+   open on their JWT alone.
 
-   The pre-step-3 switch, VOICE_CALL_TRANSPORT=elevenlabs, is the line in
-   production's env since 10/22. It no longer decides anything — the flip ships
-   with the code, not with an env edit nobody can review — and the boot log
+   The earlier switch, VOICE_CALL_TRANSPORT=elevenlabs, may still stand in an
+   env file. It no longer decides anything, and the boot log
    says so once (`staleTransportNote`). Deleting that line is tidy, not needed.
 
    Read per call, so the rollback is one env line plus a restart.
@@ -68,16 +66,17 @@ export function staleTransportNote(env: NodeJS.ProcessEnv = process.env): string
     : `VOICE_CALL_TRANSPORT=${old} is ignored since voice step 3: app calls are native (VOICE_CALL_ROLLBACK=elevenlabs puts them back)`;
 }
 
-export function callTransportFor(bot: string, env: NodeJS.ProcessEnv = process.env): CallTransportChoice {
-  if (!elevenRollbackOn(env)) return "native";
+/** `picked`: this person chose the second engine in Settings; without that only the rollback line turns it on. */
+export function callTransportFor(bot: string, env: NodeJS.ProcessEnv = process.env, picked = false): CallTransportChoice {
+  if (!picked && !elevenRollbackOn(env)) return "native";
   if (!elevenCallBots(env).includes(bot.toLowerCase())) return "native";
   if (!elevenEngineConfigured(env)) return "native";
   return "elevenlabs";
 }
 
 /** The subset of `bots` that call over ElevenLabs right now. */
-export function elevenBotsAmong(bots: string[], env: NodeJS.ProcessEnv = process.env): string[] {
-  return bots.filter((b) => callTransportFor(b, env) === "elevenlabs");
+export function elevenBotsAmong(bots: string[], env: NodeJS.ProcessEnv = process.env, picked = false): string[] {
+  return bots.filter((b) => callTransportFor(b, env, picked) === "elevenlabs");
 }
 
 const num = (raw: string | undefined, fallback: number): number => {

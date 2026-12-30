@@ -1,7 +1,7 @@
 import type { CallAudioOut } from "./turn-audio.js";
 
 /* ============================================================
-   echo-window.ts — when was the agent actually audible? (B2, 10/14)
+   echo-window.ts — when was the agent actually audible?
 
    The echo filter (ack-gate.ts `looksLikeEcho`) used to compare words only,
    so a real instruction that reused the agent's words — at any time after
@@ -77,10 +77,10 @@ export function withPlayoutClock(voiceStreamId: string, out: CallAudioOut, now: 
   let bytesPerMs = 0;
   return {
     ...out,
-    start(sampleRate) {
+    start(sampleRate, lane) {
       bytesPerMs = (sampleRate * 2) / 1000; // PCM s16le mono
       beginPlayout(voiceStreamId, now());
-      out.start(sampleRate);
+      out.start(sampleRate, lane);
     },
     frame(pcm) {
       if (bytesPerMs > 0) notePlayout(voiceStreamId, pcm.length / bytesPerMs, now());

@@ -30,7 +30,7 @@ Use this for live demos and paid/licensed tools like a paid or licensed web app.
 
 Important: Chrome 136+ ignores `--remote-debugging-port` when it is launched against the default Chrome user data directory. That means the user's normal already-open Chrome profile cannot be attached to retroactively. Use a non-default profile for the demo, then log in manually once.
 
-## CDP launch command for the user / David
+## CDP launch command for the user
 
 Launch a separate Chrome instance with remote debugging enabled:
 
@@ -50,7 +50,7 @@ Quick verification:
 curl http://127.0.0.1:9222/json/version
 ```
 
-## H-037: VPS to Mac CDP bridge
+## VPS to Mac CDP bridge
 
 From `your remote host`, after Tailscale and SSH are live:
 

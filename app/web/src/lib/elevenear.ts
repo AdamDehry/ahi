@@ -5,8 +5,8 @@ import { sendVoiceControl, sendVoiceFrame } from "./voicebus";
    elevenear.ts — his words on screen as he says them, on an ElevenLabs call.
 
    ElevenLabs gives us his transcript only once a turn is final. The native
-   call painted it live, and the owner wants that back ("I have no feedback that
-   I'm saying anything", 10/22). So the app taps the microphone the SDK
+   call painted it live, and without it he has no sign that he
+   is heard. So the app taps the microphone the SDK
    already opened — its own track, echo-cancelled, the exact audio ElevenLabs
    hears; no second getUserMedia (on iOS a second capture can silence the
    first) — and streams it to the gateway's own recognizer through the same
@@ -18,7 +18,7 @@ import { sendVoiceControl, sendVoiceFrame } from "./voicebus";
    the frames on the device (voicebus's uplink gate) and on the gateway. The
    tap stops when the call ends, and the gateway stops its side too.
 
-   The phone (10/23): the ear announced itself and then sent nothing, ever
+   The phone: the ear announced itself and then sent nothing, ever
    (0 frames, desktop 18,005). Its AudioContext was built seconds after the
    tap, from a callback, with a fire-and-forget resume — iOS keeps such a
    context suspended, so the worklet is never pulled. Now:

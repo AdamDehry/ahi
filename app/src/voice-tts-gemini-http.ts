@@ -28,8 +28,8 @@ import { stripAudioTags } from "./voice-tts-eleven.js";
    A sentence that errors, returns no audio, or produces nothing within the
    first-audio timeout is retried once. A second failure skips that sentence
    (its words are still on screen) and logs it. There is deliberately NO
-   switch to another provider mid-turn: the owner's rule for this voice is never
-   to swap it silently.
+   switch to another provider mid-turn: the voice he chose is never
+   swapped silently.
 
    ── Word timings ─────────────────────────────────────────────────────────
    Gemini returns no timings. Once a sentence's audio is complete its words
@@ -164,6 +164,8 @@ interface Job {
   controller?: AbortController;
   /** Words emitted for this job already. */
   wordsSent: boolean;
+  /** Its text went out as playing (onUntimedText) already. */
+  textSent: boolean;
 }
 
 interface Turn {
@@ -268,6 +270,7 @@ export class GeminiHttpTtsStream implements CallTtsStream {
       startedAt: 0,
       firstAudioMs: 0,
       wordsSent: false,
+      textSent: false,
     });
     this.pump(t);
   }
@@ -426,6 +429,10 @@ export class GeminiHttpTtsStream implements CallTtsStream {
     if (this.turn !== t) return;
     while (t.head < t.jobs.length) {
       const j = t.jobs[t.head];
+      if (j.pending.length && !j.textSent) {
+        j.textSent = true;
+        this.handlers.onUntimedText?.(j.text, t.contextId);
+      }
       for (const pcm of j.pending.splice(0)) this.handlers.onAudio?.(pcm, t.contextId);
       if (!j.done) return;
       if (!j.wordsSent) {

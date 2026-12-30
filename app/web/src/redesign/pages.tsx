@@ -1,5 +1,5 @@
 /**
- * Page frames for the redesign (slice 1). Each rail destination gets the FINAL
+ * Page frames for the redesign. Each rail destination gets the FINAL
  * page header and, where it groups old views, a tab strip; the existing views
  * render underneath unchanged, so nothing they do is lost while later slices
  * restyle them one by one (FEATURE-PARITY.md).
@@ -7,6 +7,7 @@
 import type { ReactNode } from "react";
 import { actions, useAppState, type View } from "../store";
 import { PAGE_TITLE, TABS, canOpen, type Page } from "./nav";
+import { useSetup } from "../lib/setup";
 import { useLang, useT, type Key } from "../i18n";
 
 /** Catalog keys per page ("" = no line), translated in PageHeader. */
@@ -45,6 +46,7 @@ export function PageTabs({ page }: { page: Page }) {
   const t = useT();
   const lang = useLang();
   const { view, user } = useAppState();
+  useSetup();
   const admin = !!user?.admin;
   const tabs = (TABS[page] ?? []).filter((x) => canOpen(x.view, admin));
   if (tabs.length < 2) return null;

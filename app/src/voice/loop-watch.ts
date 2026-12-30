@@ -1,7 +1,7 @@
 import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
 
 /* ============================================================
-   loop-watch.ts — is the gateway itself stalling? (voice-speed step 0, 10/27)
+   loop-watch.ts — is the gateway itself stalling?
 
    Calls drop when a third party's socket into this gateway breaks
    (voice-root-cause REPORT §1). One open candidate is the gateway itself: a

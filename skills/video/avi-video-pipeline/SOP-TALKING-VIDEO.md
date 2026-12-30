@@ -4,8 +4,7 @@
 
 **The one idea:** the AI that moves the mouth also says the words, in the same pass, and
 we keep that sound. We don't record or generate a voice separately and paste it on top.
-Pasting it on is why David's lips were off and why the voice sounded like it was in a
-different room. It was.
+A voice pasted on leaves the lips off and sounds like it was in a different room. It was.
 
 ### Before anything costs money
 1. **Write the lines and read them out loud with a timer.** Keep each shot to about two

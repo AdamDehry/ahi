@@ -50,7 +50,7 @@ re-implement this skill, do not regress on it.**
 ## Auth & binary
 
 - Binary: bundled inside `Codex.app` at `/Applications/Codex.app/Contents/Resources/codex`
-  (not on PATH by default on this Mac Mini as of 2026-04-26).
+  (not on PATH by default).
 - Auth: `~/.codex/auth.json` — run `codex login` once if missing.
 - Override binary path: `CODEX_BIN=/path/to/codex`.
 
@@ -69,7 +69,7 @@ re-implement this skill, do not regress on it.**
 # Expect: PONG
 ```
 
-Verified 2026-04-26 on Codex CLI 0.125.0-alpha.3 (~7.5s round-trip).
+Verified on Codex CLI 0.125.0-alpha.3 (~7.5s round-trip).
 
 ## Future-proofing
 

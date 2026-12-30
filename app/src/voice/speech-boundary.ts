@@ -3,11 +3,11 @@
 
    Each piece of a call answer is synthesized on its own, so every cut is an
    audible seam: the voice ends the piece as if the thought were finished,
-   then starts the next one fresh. The owner heard it as Michael pausing at the
-   wrong points ("…for Zali's feed. So," <pause> "and then…"). The old rule
+   then starts the next one fresh. It is heard as a pause at the
+   wrong point ("…for Zali's feed. So," <pause> "and then…"). The old rule
    cut at any period-plus-space — "Dr. ", "option 1. ", "Wait... " — and,
    failing that, at whatever space sat nearest 120 characters, which could be
-   right after "So," or "and" (call-pauses diagnosis, 10/14).
+   right after "So," or "and".
 
    The rules here, in order of preference:
      1. SENTENCE. A real sentence end: . ! ? (with any closing quote or
@@ -15,8 +15,8 @@
         dotted abbreviations ("p.m. ", "e.g. "), an ellipsis ("Wait... "),
         an initial before its name ("J. Smith"), or a list number that OPENS
         its clause ("1. Buy milk"). A number or capital that CLOSES its
-        clause ends the sentence: "I'll call at 7." / "Plan B." (10/14,
-        call-boundary-list-number — see `capitalKind`).
+        clause ends the sentence: "I'll call at 7." / "Plan B." (see
+        `capitalKind`).
      2. CLAUSE. A sentence still going past CLAUSE_ESCAPE_CHARS may be cut at
         a comma, semicolon, colon, dash or ellipsis — never one that leaves
         the piece ending on a dangling word ("So,", "and", "to", "the", "Dr.")
@@ -25,7 +25,7 @@
         that does not leave a dangling word, so a stalled stream can never
         hold the voice forever.
    There is deliberately NO timer: a wait in the agent's text never flushes a
-   partial sentence — that would reproduce exactly the defect (diagnosis #2).
+   partial sentence — that would reproduce exactly the defect.
    ============================================================ */
 
 /** A sentence longer than this may be cut at a safe clause. The old arbitrary-space escape sat here. */
@@ -71,8 +71,8 @@ const LIST_NUMBER = /^[(#]?\d{1,2}\.$/;
 
 /**
  * Words that open a sentence and are never a surname. After "Plan B." one of
- * them means a new sentence; any other capitalized word means a name ("a Y.
- * Orzechowitz card"). Plausible surnames (Will, May, Young, Price…) are left out.
+ * them means a new sentence; any other capitalized word means a name ("a J.
+ * Cohen card"). Plausible surnames (Will, May, Young, Price…) are left out.
  */
 const SENTENCE_OPENERS = new Set(
   (
@@ -88,13 +88,13 @@ const SENTENCE_OPENERS = new Set(
  * Nouns that take a letter: "plan B.", "Plan B.", "vitamin D.", "type A.".
  * After one of them, in any case, the capital is the letter itself, never an
  * initial, whatever follows — "Take vitamin D. Get some sun." and "Plan B.
- * Danny agreed." are two sentences (review rounds 2–3). "David S. Cohen" is a
+ * Danny agreed." are two sentences. "David S. Cohen" is a
  * name: David is not on the list. A surname on the list before an initial
- * ("Block J. Smith") is not a sentence anyone writes — accepted (round 3).
+ * ("Block J. Smith") is not a sentence anyone writes — accepted.
  * Never an ordinary prose word that precedes a name: point, part, stage,
  * phase, level, team, key are out ("At that point J. Smith left", "for the
- * most part Y. Orzechowitz") — a cut inside a name is THE defect; a missed
- * cut after "team B." only merges two sentences (round 4).
+ * most part J. Cohen") — a cut inside a name is THE defect; a missed
+ * cut after "team B." only merges two sentences.
  */
 const LETTER_NOUNS = new Set(
   (

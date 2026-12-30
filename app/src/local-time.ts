@@ -1,8 +1,8 @@
 /**
  * local-time.ts — timezone math for the temporal envelope, built only on
  * `Intl.DateTimeFormat` and IANA zone names. No hand-rolled offsets and no
- * dependence on the host's own timezone: this VPS runs Etc/UTC, and that is
- * exactly how Michael came to read `date -u` as the owner's clock (see REPORT.md).
+ * dependence on the host's own timezone: a server mostly runs Etc/UTC, and
+ * its `date` is then not the owner's clock.
  *
  * Every function takes an explicit IANA zone. Storage is always a UTC instant.
  */

@@ -70,8 +70,8 @@ import { AI_ROOT } from "./ai-root.js";
 //
 // ── Visibility ────────────────────────────────────────────────────────────
 //
-// Hops are NOT broadcast to the PWA feed or the message store. The owner asked to
-// see the result, not the chatter; the loop driver pushes one digest at the
+// Hops are NOT broadcast to the PWA feed or the message store. What is
+// wanted is the result, not the chatter; the loop driver pushes one digest at the
 // end. Every hop is appended to logs/interagent-YYYY-MM-DD.jsonl for forensics.
 
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";

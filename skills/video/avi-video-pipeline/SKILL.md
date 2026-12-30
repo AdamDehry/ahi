@@ -115,7 +115,7 @@ python3 $S/talking_shot.py make ... --voice-ref characters/<name>/voice-lock.wav
 **Models and limits:**
 - **Safety filter.** Image-to-video modes check strictly for photoreal AI faces. Reference/omni modes are lenient.
 - **Prompt length and prices change.** Read the model's limit in `models_explore` and price with `generate cost`. Don't trust old tables.
-- **`generate cost` can be badly wrong (2026-11-26).** It quoted the video upscale (`bytedance_video_upscale`) at 1/10 credits; the charge was 13.05/130.53 for a 65 s cut. If the quote doesn't change with duration, it's suspect. Run ONE job of anything new, read the balance back, and only then run the rest. Never launch two untried jobs together.
+- **`generate cost` can be badly wrong.** For the video upscale (`bytedance_video_upscale`) the charge can be more than ten times the quote. If the quote doesn't change with duration, it's suspect. Run ONE job of anything new, read the balance back, and only then run the rest. Never launch two untried jobs together.
 
 **Rights:**
 - **Copyright.** Use original characters only, or ones the owner holds rights to. Use consented voices only.

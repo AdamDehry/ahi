@@ -26,10 +26,11 @@ import { ownerUserId } from "./users.js";
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync } from "fs";
 import { randomUUID } from "crypto";
-import { homedir } from "os";
+import { osPath } from "./ai-root.js";
 import { join, resolve } from "path";
 
 import { gatewayStateRoot, safeSegment } from "./multi-user-paths.js";
+import { personName } from "./person-names.js";
 
 export type TemporalEventType =
   | "user_message_received"
@@ -116,7 +117,7 @@ export function temporalDir(): string {
 }
 
 function eventsPath(userId: string): string {
-  return join(temporalDir(), `events-${safeSegment(userId, "unknown")}.jsonl`);
+  return join(temporalDir(), `events-${userId === SYSTEM_USER ? userId : personName(userId)}.jsonl`);
 }
 
 function maxBytes(): number {
@@ -183,7 +184,7 @@ export interface RecordEventInput {
 export function recordTemporalEvent(input: RecordEventInput): TemporalEvent | null {
   try {
     if (!TEMPORAL_EVENT_TYPES.includes(input.type)) throw new Error(`unknown temporal event type ${input.type}`);
-    const userId = input.userId ? safeSegment(input.userId, "unknown") : null;
+    const userId = input.userId?.trim().toLowerCase() || null;
     if (!userId) return null;
     const occurred =
       input.occurredAt instanceof Date
@@ -254,7 +255,7 @@ export interface ReadEventsOptions {
  */
 export function readTemporalEvents(userId: string, opts: ReadEventsOptions = {}): TemporalEvent[] {
   try {
-    const user = safeSegment(userId, "unknown");
+    const user = userId.trim().toLowerCase();
     const files = [eventsPath(user)];
     if (opts.includeSystem !== false && user !== SYSTEM_USER) files.push(eventsPath(SYSTEM_USER));
     const seen = new Set<string>();
@@ -356,7 +357,7 @@ export interface BuildTiming {
 
 export function foremanBuildsDir(): string {
   const override = process.env.AHI_FOREMAN_BUILDS_DIR;
-  return override ? resolve(override) : resolve(homedir(), "AHI/AHI_OS/foreman/builds");
+  return override ? resolve(override) : osPath("foreman/builds");
 }
 
 /** Users who see Foreman build activity in their envelope (operator only by default). */

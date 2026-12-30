@@ -1,20 +1,14 @@
 /* ============================================================
-   hold-line.ts — "One sec.", the bottom rung of the answer ladder
-   (voice step 3, 10/27; the default and the ruling are step 4's).
+   hold-line.ts — "One sec.", the bottom rung of the answer ladder.
 
    The fast gate (front-gate.ts) buys the main brain a second with a line of
-   its own. Measured on the phone after voice-speed shipped (turn logs,
-   10/27 17:08–17:30Z): the gate's line failed its checker on 11 of 17
-   turns, and a rejected line meant NOTHING was said until the answer — 5–13 s
+   its own. The gate's line often fails its checker, and a rejected line meant NOTHING was said until the answer — 5–13 s
    of silence. So: a short neutral line, rendered once per voice ahead of
    time, played at the hold point when nothing else has started.
 
-   ── the owner's ruling, 10/27 after his test call (replaces the 10/13 rule) ───
-   On 10/13 the owner ruled the quick line is fresh every turn — "no canned
-   rotation", "never a canned stand-in" — and step 3 shipped this line at 4 s
-   (parity with the ElevenLabs call) for that reason. After hearing it on his
-   10/27 test call he chose it: "One sec." at 1.4 s is the default, for the
-   quick lookup mid-conversation, when nothing above it on the ladder has
+   ── When ───
+   "One sec." at 1.4 s is the default, for the quick lookup mid-conversation,
+   when nothing above it on the ladder has
    claimed the turn (answer-ladder.ts owns the decision):
      1. the fast layer's instant answer wins (and cancels this line if it
         claims the turn first, within ~3 s);
@@ -28,13 +22,26 @@
    "Morning." is worse than a beat of quiet.
 
    CALL_HOLD_MS     the hold point, ms after his speech ended (default 1400,
-                    the owner's pick; 4000 = step 3's; 0 = off, the strict 10/13 rule)
+                    4000 = as late as the ElevenLabs call; 0 = off)
    CALL_HOLD_LINES  the lines, "|"-separated (default "One sec.")
+
+   ── Talker first ─────────
+   With CALL_TALKER=on the talker claims nearly every turn, so this line
+   plays only when the talker itself was late or said nothing. When it
+   does, it comes from a pool of short varied lines (TALKER_HOLD_LINES),
+   least recently said first, so none repeats until the rest have been
+   said. CALL_HOLD_LINES still overrides. The talker off: "One sec." alone.
    ============================================================ */
 
 /** Picked after a test call (over step 3's 4 s). */
 export const HOLD_MS_DEFAULT = 1_400;
 export const HOLD_LINES_DEFAULT = ["One sec."];
+/** The pool when the talker is on: short, neutral, none of them an answer or a promise. */
+export const TALKER_HOLD_LINES = [
+  "One sec.", "Hang on.", "Give me a moment.", "Bear with me.", "Just a second.", "Let me think.", "One moment.",
+  "Hold that thought.", "Okay, a moment.", "Right, give me a beat.", "Stay with me.", "Let me see.", "Just a moment.",
+  "Bear with me a second.", "Hmm, one moment.", "Give me a second.",
+];
 
 export function holdMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.CALL_HOLD_MS;
@@ -43,12 +50,12 @@ export function holdMs(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isFinite(n) && n >= 0 ? n : HOLD_MS_DEFAULT;
 }
 
-export function holdLines(env: NodeJS.ProcessEnv = process.env): string[] {
+export function holdLines(env: NodeJS.ProcessEnv = process.env, talker = false): string[] {
   const lines = (env.CALL_HOLD_LINES ?? "")
     .split("|")
     .map((s) => s.trim())
     .filter(Boolean);
-  return lines.length ? lines : [...HOLD_LINES_DEFAULT];
+  return lines.length ? lines : [...(talker ? TALKER_HOLD_LINES : HOLD_LINES_DEFAULT)];
 }
 
 export interface HoldLine {
@@ -64,12 +71,17 @@ export interface HoldLine {
 export class HoldLineBank {
   private readonly ready = new Map<string, Buffer>();
   private readonly pending = new Set<string>();
+  /** When each line was last said (a counter, not a clock): the least recent goes next (`leastRecent`). */
+  private readonly saidAt = new Map<string, number>();
+  private said = 0;
   private last: string | null = null;
 
   constructor(
     private readonly render: (text: string) => Promise<Buffer>,
     private readonly lines: readonly string[] = HOLD_LINES_DEFAULT,
     private readonly log: (line: string) => void = () => {},
+    /** The talker's pool: least recently said first. Off (the default, the talker off): never the line said last, as before. */
+    private readonly leastRecent = false,
   ) {}
 
   warm(): void {
@@ -89,11 +101,19 @@ export class HoldLineBank {
     }
   }
 
-  /** The next line to say: never the one said last, when there is a choice. Null when none is rendered yet. */
+  /**
+   * The next line to say, null when none is rendered yet. With `leastRecent`
+   * (the talker's pool): the rendered line said least recently, so none
+   * repeats until every other one has been said. Without it: never the one
+   * said last, when there is a choice (unchanged behaviour with the talker off).
+   */
   next(): HoldLine | null {
     const all = this.lines.filter((t) => this.ready.has(t));
     if (!all.length) return null;
-    const pick = all.find((t) => t !== this.last) ?? all[0];
+    const pick = this.leastRecent
+      ? all.reduce((a, b) => ((this.saidAt.get(b) ?? -1) < (this.saidAt.get(a) ?? -1) ? b : a))
+      : (all.find((t) => t !== this.last) ?? all[0]);
+    this.saidAt.set(pick, ++this.said);
     this.last = pick;
     return { text: pick, pcm: this.ready.get(pick)! };
   }

@@ -34,7 +34,7 @@ Default path is v2 Vision: capture timestamped transcript plus sampled frames, t
 
 ## Workflow
 
-### VPS / H-037 transport note
+### VPS transport note
 
 On `your remote host`, YouTube may block datacenter fetches. Use the user's Mac as the residential fetch/transcription/frame backend:
 
@@ -42,7 +42,7 @@ On `your remote host`, YouTube may block datacenter fetches. Use the user's Mac 
 $AHI_HOME/skills/youtube-lessons/scripts/capture-vision-vps.sh "<youtube-url>"
 ```
 
-That command SSH-runs the Mac-side capture script over H-037, where yt-dlp fetches the video/audio from the user's residential IP, MLX Whisper transcribes on the M4, ffmpeg samples visual frames, and rsync copies only the lean bundle back to the VPS. If yt-dlp hits a bot-check, the Mac-side script retries with cookies from the dedicated CDP Chrome profile.
+That command SSH-runs the Mac-side capture script over SSH, where yt-dlp fetches the video/audio from the user's residential IP, MLX Whisper transcribes on the M4, ffmpeg samples visual frames, and rsync copies only the lean bundle back to the VPS. If yt-dlp hits a bot-check, the Mac-side script retries with cookies from the dedicated CDP Chrome profile.
 
 ### 1. Confirm the ask
 

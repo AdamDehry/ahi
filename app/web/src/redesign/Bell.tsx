@@ -1,5 +1,5 @@
 /**
- * The bell inbox (slice 9, D08). Rows come from services that already exist:
+ * The bell inbox. Rows come from services that already exist:
  * build attention (state.attention), waiting Review items, the schedule's
  * attention rows, and WhatsApp customers waiting. Categories and Unread
  * filter them. "Seen" never approves, closes or resolves anything: schedule

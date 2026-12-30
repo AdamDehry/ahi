@@ -18,7 +18,7 @@
        does — so a test cannot be fooled by a caller mutating a live
        reference. (Blobs are passed by reference; they are immutable.)
 
-   `failWrites` and `failOpen` are the two injectable faults.
+   `failWrites`, `failReads` and `failOpen` are the injectable faults.
    ============================================================ */
 
 type Handler = (() => void) | null;
@@ -46,6 +46,7 @@ class FakeIDBIndex {
 
   getAll(): FakeIDBRequest<Record<string, unknown>[]> {
     return this.tx.enqueue(() => {
+      if (this.tx.factory.failReads) throw new Error("UnknownError");
       const rows = [...this.data.records.values()].map((r) => ({ ...r }));
       rows.sort((a, b) => {
         const av = a[this.index.keyPath] as number;
@@ -72,6 +73,7 @@ class FakeIDBObjectStore {
 
   get(key: string): FakeIDBRequest<Record<string, unknown> | undefined> {
     return this.tx.enqueue(() => {
+      if (this.tx.factory.failReads) throw new Error("UnknownError");
       const found = this.data.records.get(key);
       return found ? { ...found } : undefined;
     });
@@ -188,6 +190,8 @@ class FakeIDBOpenRequest {
 export class FakeIDBFactory {
   /** Every put/delete raises QuotaExceededError and aborts its transaction. */
   failWrites = false;
+  /** Set to make every single read fail, as a database that broke under the page does. */
+  failReads = false;
   /** open() errors — no database at all (private mode, evicted storage). */
   failOpen = false;
   private readonly databases = new Map<string, FakeIDBDatabase>();

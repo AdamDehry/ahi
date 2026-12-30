@@ -1,10 +1,12 @@
-import { existsSync, readFileSync, statSync } from "fs";
-import { writeFile } from "fs/promises";
+import { isRecords, readState } from "./state-read.js";
+import { existsSync, statSync } from "fs";
+import { rename, unlink, writeFile } from "fs/promises";
 import { randomUUID } from "crypto";
 import { basename, dirname, extname, join, resolve } from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { atomicWriteJson, ensureDir, isInsideDir, multiUserPaths } from "./multi-user-paths.js";
+import { NOBODY, isPerson } from "./person-names.js";
 import type { ScreenFrame } from "./voice/screen-frame.js";
 
 const execFileAsync = promisify(execFile);
@@ -137,26 +139,23 @@ export const MEDIA_INDEX_CAP = 20_000;
 // index is only ever replaced whole (atomicWriteJson), never edited in place.
 const indexCache = new Map<string, { mtimeMs: number; size: number; records: MediaRecord[] }>();
 
+/** For a change, or for a send that needs what is in it: throws when it is there and cannot be read, and never remembers that as an empty one. */
 function loadIndex(userId: string): MediaRecord[] {
-  const p = mediaIndexPath(userId);
-  let st: ReturnType<typeof statSync>;
+  const p = mediaIndexPath(userId), st = statSync(p, { throwIfNoEntry: false });
+  const hit = st && indexCache.get(p);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.records.slice();
+  const records = readState<MediaRecord[]>(p, isRecords) ?? [];
+  if (st) indexCache.set(p, { mtimeMs: st.mtimeMs, size: st.size, records });
+  return records.slice();
+}
+/** For a page: nothing while it cannot be read. */
+function showIndex(userId: string): MediaRecord[] {
   try {
-    st = statSync(p);
-  } catch {
-    indexCache.delete(p);
+    return loadIndex(userId);
+  } catch (err) {
+    console.error(`[media] ${(err as Error).message}`);
     return [];
   }
-  const hit = indexCache.get(p);
-  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.records.slice();
-  let records: MediaRecord[] = [];
-  try {
-    const parsed = JSON.parse(readFileSync(p, "utf-8")) as MediaRecord[];
-    records = Array.isArray(parsed) ? parsed : [];
-  } catch {
-    records = [];
-  }
-  indexCache.set(p, { mtimeMs: st.mtimeMs, size: st.size, records });
-  return records.slice();
 }
 
 function saveIndex(userId: string, records: MediaRecord[]): void {
@@ -297,7 +296,7 @@ export function describeCargo(cargo: MediaRef[], pictures?: Pick<ChatPictures, "
   const rest = cargo.filter((m) => !shown.has(m.id) && !unreadable.has(m.id)).length;
   return (
     `[The user attached ${cargo.length} file${cargo.length === 1 ? "" : "s"}, in order:\n` +
-    cargo.map((m, i) => `  ${i + 1}. ${m.type} "${m.originalName}" (${m.mime}) at ${m.path}${note(m.id)}`).join("\n") +
+    cargo.map((m, i) => `  ${i + 1}. ${m.type} "${m.originalName}" (${m.mime}) at ${m.path}${note(m.id)}${m.transcript ? `\n     What is said in it: ${m.transcript}` : ""}`).join("\n") +
     `\n${rest ? (shown.size ? "Read the ones not shown above, then respond" : "Read them, then respond") : shown.size ? "Look at them, then respond" : "Respond"}.]\n\n`
   );
 }
@@ -395,12 +394,37 @@ export async function registerMedia(input: RegisterMediaInput): Promise<MediaRec
   return record;
 }
 
+/** Record a voice note's words once transcription has them. Returns the updated record, or null if unknown. */
+export function setMediaTranscript(userId: string, id: string, transcript: string): MediaRecord | null {
+  const records = loadIndex(userId);
+  const record = records.find((r) => r.id === id);
+  if (!record) return null;
+  record.transcript = transcript;
+  saveIndex(userId, records);
+  return record;
+}
+
+/** A home from before may hold two people's files under one name (person-names.ts). Each sees their own. */
+const isTheirs = (r: MediaRecord, userId: string): boolean => r.userId === userId || (!isPerson(r.userId) && userId === NOBODY);
+
 export function mediaRef(record: MediaRecord): MediaRef {
   return publicRef(record);
 }
 
+/** Everything this person put in from the app, newest first, whether or not it went on a message. Voice notes are talk, not files. */
+export function listUploads(userId: string): MediaRecord[] {
+  return showIndex(userId).filter((r) => isTheirs(r, userId) && r.source === "ui-upload" && r.type !== "voice").sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+}
+
 export function resolveMedia(userId: string, id: string): MediaRecord | null {
-  const record = loadIndex(userId).find((r) => r.id === id) || null;
+  return pick(showIndex(userId), userId, id);
+}
+/** The same for what goes on a message: throws when the list cannot be read, so that is never taken for a file that is gone. */
+export function mediaToSend(userId: string, id: string): MediaRecord | null {
+  return pick(loadIndex(userId), userId, id);
+}
+function pick(records: MediaRecord[], userId: string, id: string): MediaRecord | null {
+  const record = records.find((r) => r.id === id && isTheirs(r, userId)) || null;
   if (!record) return null;
 
   const resolvedPath = resolveStoredMediaPath(record.userId, record.path);
@@ -442,7 +466,16 @@ export async function saveTelegramMediaFile(
   ensureDir(dir);
   const safeName = filename.replace(/[/\\]/g, "").replace(/^\.+/, "") || `${Date.now()}-${randomUUID()}`;
   const fullPath = join(dir, safeName);
-  await writeFile(fullPath, data);
+  // Whole or not at all, and never into the old file: the same photo sent twice has the same name, and an update's backup
+  // may share the first one's bytes (onboarding/src/home-update.cjs).
+  const temp = join(dir, `.${randomUUID()}.tmp`);
+  try {
+    await writeFile(temp, data, { flag: "wx" });
+    await rename(temp, fullPath);
+  } catch (err) {
+    await unlink(temp).catch(() => {});
+    throw err;
+  }
   return fullPath;
 }
 

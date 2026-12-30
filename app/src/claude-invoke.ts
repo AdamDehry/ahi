@@ -1,5 +1,7 @@
 import { AI_ROOT } from "./ai-root.js";
-import { spawn, type ChildProcessWithoutNullStreams } from "child_process";
+import type { RawStep } from "./app-next/steps.js";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "child_process";
+
 import { newFrameNonce, scrubScreenFrames, streamJsonUserMessage, type ScreenFrame } from "./voice/screen-frame.js";
 import { readFileSync, existsSync, mkdirSync, readdirSync } from "fs";
 import { delimiter, dirname, join, resolve } from "path";
@@ -10,7 +12,7 @@ import { logSession, transcriptPath } from "./session-logger.js";
 import { getRelevantContext } from "./retrieval.js";
 import { acquireGlobalSpawnSlot } from "./concurrency.js";
 import { claudeCommand } from "./claude-bin.js";
-import { writeClaudeSettings } from "./claude-settings.js";
+import { withServerSettings, writeClaudeSettings } from "./claude-settings.js";
 import { assembleStableSystemPrompt } from "./prompt-assembly.js";
 import { lookupByUserId, resolveUserId } from "./users.js";
 import { languageLine } from "./time-context.js";
@@ -19,7 +21,11 @@ import { vaultAgentHint } from "./vault/hint.js";
 import { agentFilesHint } from "./chat-files/sentinel.js";
 import { searchAgentHint } from "./search/sentinel.js";
 import { studio as liveStudio, studioAgentHint } from "./studio/sentinel.js";
+import { jobsOf } from "./studio/jobs.js";
 import { normalizeEffort } from "./claude-effort.js";
+import { noteClaudeLimit } from "./app-next/usage.js";
+import { prefsOf } from "./app-next/prefs.js";
+import { freshFrom } from "./app-next/session.js";
 import { recordConversationEvent } from "./temporal-events.js";
 import { getMessagesForUser } from "./message-store.js";
 import { callRecapFor, removeThreadTailFile, threadTailEnabled, threadTailFor, writeThreadTailFile } from "./thread-tail.js";
@@ -32,6 +38,19 @@ import {
 } from "./degraded-notifier.js";
 import { isVoiceScopedChatId } from "./voice/session-scope.js";
 import { unshieldChild } from "./lifecycle.js";
+import { claudeWorks, installBrains, isSignedOutError, pickBrain } from "./setup/brains.js";
+import { userLanguage } from "./ui-prefs.js";
+import { failurePhrase, type ToolMode } from "./runtimes/adapters.js";
+import { hookHolds } from "./runtimes/hooked.js";
+import { isOwner } from "./app-next/kit.js";
+import { effortFor, forOthers, speedFor } from "./runtimes/effort.js";
+import { runtimesFor } from "./runtimes/prefs.js";
+import { routeTurn, runtimeReady, withModel } from "./runtimes/route.js";
+import { runRuntimeTurn } from "./runtimes/turn.js";
+import { RUNTIME_SHORT, type Brain, type OtherRuntimeId, type RuntimeId } from "./runtimes/types.js";
+import { claudeConfigDir } from "./runtimes/catalog.js";
+import { recordRuntimeUsage, turnTokenCeiling } from "./runtimes/usage.js";
+import { isPerson } from "./person-names.js";
 
 // The runtime root (skills, documents) is AI_ROOT (ai-root.ts); the agents' generated documents go to
 // <AI_ROOT>/documents.
@@ -69,12 +88,18 @@ if (!(process.env.PATH ?? "").split(delimiter).includes(dirname(process.execPath
 // The --settings file each turn is handed when the settings could not go to this checkout's own .claude/
 // (claude-settings.ts); null = claude reads them from its cwd as before.
 let settingsFile: string | null = null;
-if (!process.env.NODE_TEST_CONTEXT && foremanOwnsSettings(GATEWAY_ROOT)) {
-  console.log("[gateway] foreman build checkout — leaving .claude/settings.json as the foreman wrote it");
-} else if (!process.env.NODE_TEST_CONTEXT) try {
-  settingsFile = writeClaudeSettings({ gatewayRoot: GATEWAY_ROOT, aiRoot: AI_ROOT });
-} catch (err) {
-  console.warn("[gateway] Failed to generate the Claude settings (no memory hook or skill permissions this run):", err);
+/** Called at startup, once the home is ours (index.ts): the file can lie in the home's own state folder. */
+export function prepareClaudeSettings(): void {
+  if (process.env.NODE_TEST_CONTEXT) return;
+  if (foremanOwnsSettings(GATEWAY_ROOT)) {
+    console.log("[gateway] foreman build checkout — leaving .claude/settings.json as the foreman wrote it");
+    return;
+  }
+  try {
+    settingsFile = writeClaudeSettings({ gatewayRoot: GATEWAY_ROOT, aiRoot: AI_ROOT });
+  } catch (err) {
+    console.warn("[gateway] Failed to generate the Claude settings (no memory hook or skill permissions this run):", err);
+  }
 }
 
 export interface InvokeOptions {
@@ -87,8 +112,34 @@ export interface InvokeOptions {
   onStreamEvent?: (event: GatewayStreamEvent) => void;
   /** Resolved friendly name for the sender ("owner", "family", "unknown"). */
   telegramUser?: string;
-  /** Optional external cancellation hook for H-040 speculative voice turns. */
+  /** Optional external cancellation hook for speculative voice turns. */
   abortSignal?: AbortSignal;
+  /**
+   * The turn's words, when he is still saying them (echo/live.ts): the process
+   * starts now, loads its session and waits, so none of that is left to do once
+   * he stops. `message` is then unused. Aborting ends the process unasked.
+   */
+  messageLater?: Promise<string>;
+  /** The id those words get in the session's transcript, so the caller can find them there. */
+  messageId?: string;
+  /** He turns to a tool: called as the call begins, before its input is written (`stream-tool-use` comes after). */
+  onToolStart?: (toolName: string) => void;
+  /** Each tool as it is called, with its input, and whether it worked (app-next/steps.ts). Not a stream event: a raw input is never sent to a screen. */
+  onStep?: (step: RawStep) => void;
+  /**
+   * Resume the session at this message of Michael's (InvokeResult.lastMessageId),
+   * as if nothing came after it: a turn that was dropped half-said stays out of
+   * his memory. Ignored when the chat has moved to another session.
+   */
+  resumeAt?: { sessionId: string; messageId: string } | null;
+  /**
+   * Only read the chat's session, so Claude keeps it in its cache for another
+   * hour. Leaves nothing anywhere: no transcript, no session change, no
+   * timeline, no hooks, no tools, and never a fresh session in its place.
+   */
+  warmUp?: boolean;
+  /** Extra Claude Code settings for this turn only (`--settings`), on top of the project's. */
+  settings?: Record<string, unknown>;
   /**
    * Optional surface-specific instruction appended to the assembled system
    * prompt (e.g. the glasses HUD's "reply in 1–2 sentences" cap). Kept out
@@ -107,6 +158,10 @@ export interface InvokeOptions {
    * other turn leaves it unset and is unchanged.
    */
   extraAllowedTools?: string[];
+  /** Apps the person connected, reached through this gateway (app-next/turn.ts). Claude only. */
+  apps?: { config: string; tools: string[] };
+  /** Why this turn may only run on Claude, whatever brain the chat is on: a job that needs the check before each step. */
+  claudeOnly?: string;
   /** Extra `--add-dir` folders for this turn (the studio worker's job folder). */
   extraAddDirs?: string[];
   /** Present when the turn is inside immersive voice mode. */
@@ -114,9 +169,12 @@ export interface InvokeOptions {
   /**
    * `--effort` for this spawn. Absent = the CLI's configured default (what
    * chat uses). Voice mode passes its own, lower level — see
-   * VOICE_MODE_EFFORT_DEFAULT in config.ts.
+   * VOICE_MODE_EFFORT_DEFAULT in config.ts. A brain that lacks the level runs
+   * at the nearest one it has (runtimes/effort.ts; Claude Code does so itself).
    */
   effort?: string;
+  /** Codex's lane for this turn. Absent = what its settings file says; the other brains have none. */
+  speed?: "standard" | "fast";
   /**
    * The authenticated principal, for turns whose chatId is not a person's
    * Telegram chat. A voice call runs under a synthetic per-call chatId
@@ -142,6 +200,15 @@ export interface InvokeOptions {
    * transcript under ~/.claude/projects/ for the distiller to ingest.
    */
   ephemeral?: boolean;
+  /**
+   * Asked once it is known which brain really runs the turn (he can switch in the message itself, and one that cannot
+   * answer is replaced): what that brain is told, and whether it may only read (src/app-next/turn.ts).
+   */
+  runsOn?: (runtime: RuntimeId) => { hint?: string; readOnly: boolean };
+  /** Codex and Gemini run this turn read-only, by their own sandbox (src/app-next/turn.ts). Claude has its gate instead. */
+  readOnly?: boolean;
+  /** The check in front of every tool, for Codex and Gemini (src/runtimes/hooked.ts). Claude's is in `settings`. */
+  toolHook?: string;
   /**
    * No tools at all for this turn (`--tools ""`, MCP servers off): a turn that
    * may only talk — the call's talk lane (voice/eleven/brain.ts). A tool use
@@ -206,6 +273,10 @@ export interface InvokeResult {
   durationMs?: number;
   inputTokens?: number;
   outputTokens?: number;
+  /** The session's message this reply is (InvokeOptions.resumeAt). */
+  lastMessageId?: string;
+  /** `response` is the gateway saying the turn did not finish, not the agent's own words. */
+  failed?: true;
 }
 
 export interface GatewayStreamEvent {
@@ -214,6 +285,12 @@ export interface GatewayStreamEvent {
   streamId: string;
   botName: string;
   chunk?: string;
+  /**
+   * Set when a chunk is a FINISHED text block (the assistant message as it stands at its end), not a piece
+   * of one being written: which message and which block. A consumer that keeps the text can then place the
+   * same block where it already is, without comparing text.
+   */
+  block?: string;
   toolName?: string;
   error?: string;
   finalText?: string;
@@ -289,6 +366,8 @@ interface ClaudeJsonResult {
    * ~1M cached tokens. Only this number says how big the session is.
    */
   last_call_context_tokens?: number;
+  /** Set by streamClaude: his last message in the session. */
+  last_message_id?: string;
 }
 
 const SOUL_DIR = resolve(AI_ROOT, "agents/soul");
@@ -345,7 +424,7 @@ async function markClaudeDiskDegraded(detail: string): Promise<GatewayDegradedEr
   return new GatewayDegradedError(CLAUDE_ENOSPC_REASON, CLAUDE_DISK_FULL_MESSAGE, detail);
 }
 
-// H-046 — When the Claude CLI hits `--max-budget-usd` mid-turn it exits
+// When the Claude CLI hits `--max-budget-usd` mid-turn it exits
 // code=1 with an empty `result` field but still emits a terminal `result`
 // event carrying total_cost_usd. Without this branch the empty result trips
 // EMPTY_RESULT_FALLBACK and Telegram shows "Done." for what was actually a
@@ -354,6 +433,11 @@ async function markClaudeDiskDegraded(detail: string): Promise<GatewayDegradedEr
 // a clear message instead.
 const BUDGET_EXHAUSTION_THRESHOLD = 0.95;
 const DEFAULT_BUDGET_USD = 1.5;
+/** Signed in with a Claude plan. Most of its use is covered by the plan, so there is room for longer work; but a plan can
+ * have paid extra usage switched on, so this still limits real money. The owner's own figure (BOT_MAX_BUDGET_USD, or
+ * one per agent) wins over both defaults. */
+const PLAN_BUDGET_USD = 10;
+const defaultBudgetUsd = (): number => (installBrains().list().find((b) => b.id === "claude")?.plan ? PLAN_BUDGET_USD : DEFAULT_BUDGET_USD);
 function parsePositiveNumber(raw: string | undefined): number | null {
   if (!raw) return null;
   const n = parseFloat(raw);
@@ -364,7 +448,7 @@ function perBotNumber(key: string, botName: string): number | null {
   return parsePositiveNumber(process.env[`${key}_${botName.toUpperCase()}`]) ?? parsePositiveNumber(process.env[key]);
 }
 function configuredBudgetUsd(botName: string): number {
-  return perBotNumber("BOT_MAX_BUDGET_USD", botName) ?? DEFAULT_BUDGET_USD;
+  return perBotNumber("BOT_MAX_BUDGET_USD", botName) ?? defaultBudgetUsd();
 }
 function configuredBudgetHint(botName: string): string {
   return `BOT_MAX_BUDGET_USD_${botName.toUpperCase()}`;
@@ -465,6 +549,11 @@ export function sessionResetAfterTurn(turn: {
   return isVoiceScopedChatId(turn.chatId) ? "keep-voice-call" : "clear";
 }
 
+const SIGNED_OUT = {
+  en: "Claude is signed out here, so I can't answer. Your message is saved. Sign in to Claude again in AHI Setup, then send it once more.",
+  he: "החיבור ל-Claude נותק כאן, ולכן אין באפשרותי לענות. ההודעה שלך נשמרה. יש להתחבר שוב ל-Claude דרך ההתקנה של AHI, ואז לשלוח אותה שוב.",
+};
+
 function claudeResultErrorDetail(result: ClaudeJsonResult, stderr: string): string {
   const parts = [
     result.errors?.join("; "),
@@ -486,7 +575,7 @@ function claudeResultErrorDetail(result: ClaudeJsonResult, stderr: string): stri
 //   2. else BOT_MAX_TURN_SECONDS (global default override)
 //   3. else 300
 //
-// The financial safety floor is the BOT_MAX_BUDGET_USD ceiling (H-046); this
+// The financial safety floor is the BOT_MAX_BUDGET_USD ceiling; this
 // time wall is just an extra "definitely runaway" backstop. Long-research bots
 // can be granted larger per-bot windows without loosening everyone else.
 const DEFAULT_TURN_CEILING_SECONDS = 300;
@@ -528,7 +617,7 @@ function loadSoulContent(botName: string): string {
 
 const RETRIEVAL_ENABLED = process.env.GATEWAY_RETRIEVAL_ENABLED === "true";
 
-// H-029 Ship 1 — per-bot allowed-tools allowlist.
+// per-bot allowed-tools allowlist.
 // Replaces the prior unified list. Each bot now sees only the tools its
 // kavana actually requires. Agent is deliberately unavailable to Michael's
 // interactive gateway turns: Agent children
@@ -554,7 +643,7 @@ function allowedToolsFor(botName: string): string {
   return list.join(",");
 }
 
-// H-029 Ship 2 — per-bot Skill scoping via --disallowed-tools.
+// per-bot Skill scoping via --disallowed-tools.
 // The 3 user-scope skills at ~/.claude/skills/ (avi-video-pipeline,
 // video-prompt-builder, youtube-lessons) auto-load into every spawned
 // claude. We gate them with Skill(name) patterns in --disallowed-tools so
@@ -625,14 +714,14 @@ export function shouldRetryWithoutSessionResume(errorMessage: string): boolean {
 // the system prompt (breaks caching but is preserved as a safety net).
 const RETRIEVAL_VIA_HOOK = process.env.AHI_RETRIEVAL_HOOK === "true";
 
-// H-034 — when true, the stable preamble drops from ~28K tokens (full soul +
+// when true, the stable preamble drops from ~28K tokens (full soul +
 // AHI Foundation + AHI_NESHAMA on every turn) to ~1.5–2K tokens (identity
 // paragraph + universal core + methodology pointer + tool scope + state
 // pointer). Everything else lazy-loads via the `memory-fetch` skill and the
 // UserPromptSubmit hook. Default OFF during the rollout so we can A/B with
 // the legacy hook path until token-reduction telemetry confirms the win.
 // Set `AHI_STABLE_PROMPT=true` to opt in. Requires AHI_RETRIEVAL_HOOK=true
-// (the H-034 stable preamble assumes the hook handles recent context).
+// (the stable preamble assumes the hook handles recent context).
 const STABLE_PROMPT = process.env.AHI_STABLE_PROMPT === "true";
 
 async function assembleSystemPrompt(
@@ -643,7 +732,7 @@ async function assembleSystemPrompt(
   // flip-back path cannot disagree about who is asking.
   userId: string | null = null,
 ): Promise<string> {
-  // H-034 path: ~1.5–2K-token stable preamble. Identity + universal core +
+  // The stable path: ~1.5–2K-token stable preamble. Identity + universal core +
   // methodology pointer + tool scope + state pointer. Everything else
   // lazy-loads via memory-fetch / hook. Byte-stable per bot (precondition
   // for prompt-cache hits) and ~85–90% smaller than the previous hook path.
@@ -675,7 +764,7 @@ async function assembleSystemPrompt(
   }
 
   // Legacy path — retrieval baked into the system prompt. Kept as a
-  // flip-back safety net for Ship 1 rollout. H-026.5 Task 2: soul read
+  // the way back. The soul is read
   // (sync disk) and retrieval (async, may spawn Haiku if summaries are
   // missing) run concurrently.
   const t0 = Date.now();
@@ -716,7 +805,7 @@ async function assembleSystemPrompt(
 function prepareThreadTail(opts: InvokeOptions, streamId: string, fresh: boolean): string | null {
   const thread = opts.thread;
   if (!thread || opts.ephemeral || opts.containment || !threadTailEnabled()) return null;
-  if (!thread.userId || thread.userId === "unknown") return null;
+  if (!isPerson(thread.userId)) return null;
   // A resumed session already has the thread — but not a voice call that ran
   // in its own session since. A resumed CHAT turn gets just those calls (the
   // recap); a resumed voice turn is inside the call and needs nothing.
@@ -732,9 +821,10 @@ function prepareThreadTail(opts: InvokeOptions, streamId: string, fresh: boolean
       excludeMessageId: thread.excludeMessageId ?? null,
       promptInThread: thread.promptInThread,
     };
+    const from = freshFrom(opts.botName, thread.userId), read: typeof getMessagesForUser = (bot, userId, limit) => getMessagesForUser(bot, userId, limit).filter((m) => m.timestamp >= from);
     const text = recapOnly
-      ? callRecapFor(getMessagesForUser, opts.botName, thread.userId, tailOpts)
-      : threadTailFor(getMessagesForUser, opts.botName, thread.userId, tailOpts);
+      ? callRecapFor(read, opts.botName, thread.userId, tailOpts)
+      : threadTailFor(read, opts.botName, thread.userId, tailOpts);
     if (!text) return null;
     const path = writeThreadTailFile(streamId, text);
     console.log(`[thread-tail] bot=${opts.botName} chat=${opts.chatId} kind=${recapOnly ? "call-recap" : "tail"} fresh=${fresh ? 1 : 0} forced=${thread.alwaysTail ? 1 : 0} chars=${text.length}`);
@@ -753,11 +843,64 @@ function prepareThreadTail(opts: InvokeOptions, streamId: string, fresh: boolean
  * in-flight marker cleared — and the turn would never be resumed. The grace
  * lets the process exit first. Normal replies never wait.
  */
-function failureGraceMs(): number {
-  const n = Number(process.env.TURN_FAILURE_GRACE_MS);
-  return Number.isFinite(n) && n >= 0 ? n : 2_500;
+function envMs(name: string, fallback: number): number {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
-const failureGrace = (): Promise<void> => new Promise((r) => setTimeout(r, failureGraceMs()));
+const failureGrace = (): Promise<void> => new Promise((r) => setTimeout(r, envMs("TURN_FAILURE_GRACE_MS", 2_500)));
+
+/**
+ * A turn is settled on its `result` event, not on the process exit
+ * (a background task once kept `claude -p` alive after the reply was
+ * written, the turn hit the ceiling and the reply was dropped). After the
+ * result the process gets this long to exit by itself before it is
+ * terminated. A normal exit follows the result within ~0.3s.
+ * TURN_SETTLE_ON_RESULT=0 turns this off (back to settling on exit).
+ */
+function settleOnResultEnabled(): boolean {
+  return !/^(0|false|off)$/i.test(process.env.TURN_SETTLE_ON_RESULT ?? "");
+}
+/** A process that ignores SIGTERM after its result is SIGKILLed this much later. */
+const RESULT_FORCE_KILL_MS = 5_000;
+
+/**
+ * A reply goes out at its result while its process may still be exiting (up
+ * to the grace plus the SIGKILL delay). A follow-up that resumes the same
+ * session waits for that exit, so two CLIs never hold one session at once.
+ */
+const sessionProcessExits = new Map<string, Promise<void>>();
+function holdSession(sessionId: string): () => void {
+  let done!: () => void;
+  const exited = new Promise<void>((r) => (done = r));
+  sessionProcessExits.set(sessionId, exited);
+  return () => {
+    done();
+    if (sessionProcessExits.get(sessionId) === exited) sessionProcessExits.delete(sessionId);
+  };
+}
+/** Settles when the last finished turn's process on this session is gone. */
+export const sessionProcessExit = async (sessionId: string | undefined): Promise<void> => sessionProcessExits.get(sessionId ?? "");
+
+/** Bounded and fail-open (the old process is SIGKILLed by the limit); returns early on Stop. */
+async function waitForSessionProcess(sessionId: string, streamId: string, signal?: AbortSignal): Promise<void> {
+  const exited = sessionProcessExits.get(sessionId);
+  if (!exited || signal?.aborted) return;
+  const limitMs = envMs("TURN_RESULT_EXIT_GRACE_MS", 3_000) + RESULT_FORCE_KILL_MS + 2_000;
+  const started = Date.now();
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  const outcome = await new Promise<"closed" | "timeout" | "aborted">((r) => {
+    timer = setTimeout(() => r("timeout"), limitMs);
+    onAbort = () => r("aborted");
+    signal?.addEventListener("abort", onAbort, { once: true });
+    void exited.then(() => r("closed"));
+  });
+  clearTimeout(timer);
+  signal?.removeEventListener("abort", onAbort!);
+  const waited = Date.now() - started;
+  if (outcome === "closed") console.log(`[claude] ${streamId} waited ${waited}ms for the previous process on session ${sessionId} to exit`);
+  else if (outcome === "timeout") console.warn(`[claude] ${streamId} previous process on session ${sessionId} still running after ${waited}ms — resuming anyway`);
+}
 
 /**
  * Who this turn is for, as far as retrieval and the time block are concerned.
@@ -768,13 +911,303 @@ export function principalFor(chatId: number, principalUserId?: string | null): s
   return resolveUserId(chatId) ?? (principalUserId?.trim() || null);
 }
 
+interface TurnFiles {
+  path: string | null;
+  prompt: string | null;
+}
+
+/** The system prompt as an argument, or from a private file where it would not fit: Windows allows about 32,000
+ * characters for a whole command line (ENAMETOOLONG: the agent never answered), Linux 128 KB for one argument. */
+export function systemPromptArgs(systemPrompt: string, streamId: string, files: TurnFiles, platform: NodeJS.Platform = process.platform): string[] {
+  if (platform === "win32" || systemPrompt.length > 40_000) files.prompt = writeThreadTailFile(`${streamId}-system`, systemPrompt);
+  return files.prompt ? ["--system-prompt-file", files.prompt] : ["--system-prompt", systemPrompt];
+}
+
+/**
+ * Turns that must stay on Claude whatever brain was picked (runtimes/route.ts):
+ * the rails they carry are Claude Code features no other CLI here enforces.
+ */
+function claudeOnlyReason(opts: InvokeOptions): string | null {
+  if (opts.containment) return "the customer-facing containment";
+  if (opts.claudeOnly) return opts.claudeOnly;
+  if (opts.extraAllowedTools?.length) return "this job's Claude-only tools";
+  if (opts.disallowedTools?.length) return "this line's tool rails";
+  return null;
+}
+
+/** "held on Claude" is said once per chat per gateway run, not on every turn of a call (bounded: calls mint chat ids). */
+const heldNoticeSaid = new Set<string>();
+const HELD_NOTICE_MEMORY = 1_000;
+
+/** Lead lines on top of a finished reply. */
+function withLead(result: InvokeResult, lead: string[]): InvokeResult {
+  return lead.length ? { ...result, response: `${lead.join("\n\n")}\n\n${result.response}` } : result;
+}
+
+/** Did another brain answer this chat last? (Absent = Claude, as in every older entry.) */
+function answeredLastByOther(entry: { lastRuntime?: string } | undefined, runtime: string): boolean {
+  return !!entry && (entry.lastRuntime ?? "claude") !== runtime;
+}
+
+/**
+ * Lead lines (a switch confirmation, a fallback notice) go in front of the
+ * reply everywhere it shows: streamed first, ahead of the answer's first words
+ * (so a call hears it too), and at the top of the final text.
+ */
+function withLeadStream(opts: InvokeOptions, lead: string[]): InvokeOptions {
+  if (!lead.length || !opts.onStreamEvent) return opts;
+  const text = lead.join("\n\n");
+  const inner = opts.onStreamEvent;
+  const said = new Set<string>();
+  return {
+    ...opts,
+    onStreamEvent: (e) => {
+      // Before the answer's first words — or before its end, if it streamed none.
+      if ((e.type === "stream-chunk" || e.type === "stream-end") && !said.has(e.streamId)) {
+        said.add(e.streamId);
+        inner({ type: "stream-chunk", streamId: e.streamId, botName: e.botName, chunk: `${text}\n\n` });
+      }
+      if (e.type === "stream-end" && e.finalText) inner({ ...e, finalText: `${text}\n\n${e.finalText}` });
+      else inner(e);
+    },
+  };
+}
+
 export async function invokeAgent(opts: InvokeOptions): Promise<InvokeResult> {
-  // The tail file lives exactly as long as the turn that reads it.
-  const tail: { path: string | null } = { path: null };
+  const principal = opts.containment ? null : principalFor(opts.chatId, opts.principalUserId);
+  // The thread's person, for the per-chat brain: an app-only user's chat id maps
+  // to nobody, but the thread the server attached to the turn names them.
+  const person = opts.containment ? null : principal ?? (isPerson(opts.thread?.userId) ? opts.thread.userId : null);
+  // The deepest levels and the faster lane spend the owner's plan: held here, where every turn starts.
+  const known = lookupByUserId(person);
+  if (person && !(known && isOwner(known))) opts = forOthers(opts);
+  const route = routeTurn({
+    botName: opts.botName,
+    chatId: opts.chatId,
+    message: opts.message,
+    principal: person,
+    canSwitch: known?.admin === true,
+    claudeModel: opts.model,
+    claudeOnlyReason: claudeOnlyReason(opts),
+    // A call runs at its own level, which is nobody's pick.
+    effort: opts.voiceStreamId ? undefined : opts.effort,
+  });
+  if (route.reply) return { response: route.reply };
+  const lead: string[] = route.notice ? [route.notice] : [];
+  if (route.heldOnClaude) {
+    console.log(`[runtimes] ${route.key} held on Claude: ${route.heldOnClaude}`);
+    // Said to a person (a thread or a call), once; a background job just logs it.
+    const onceKey = `${route.key}:${opts.chatId}:${route.heldOnClaude}`;
+    if ((opts.thread || opts.voiceStreamId) && !heldNoticeSaid.has(onceKey)) {
+      if (heldNoticeSaid.size >= HELD_NOTICE_MEMORY) heldNoticeSaid.clear();
+      heldNoticeSaid.add(onceKey);
+      lead.push(route.heldOnClaude);
+    }
+  }
+  let brain = route.brain;
+  if (brain.runtime === "claude" && !claudeOnlyReason(opts)) {
+    // Claude cannot answer right now and another brain here can: it does, and says so.
+    const brains = installBrains(), pick = pickBrain("claude", brains.list().filter((b) => b.id === "claude" || runtimesFor(opts.botName).includes(b.id)), brains.known);
+    if (pick.changed) {
+      brain = withModel({ runtime: pick.id });
+      lead.push(`Claude isn't signed in, so ${RUNTIME_SHORT[pick.id]} answered this one.`);
+    }
+  }
+  let turnOpts: InvokeOptions = route.message === opts.message ? opts : { ...opts, message: route.message };
+  if (brain.runtime === "claude" && brain.model) turnOpts = { ...turnOpts, model: brain.model };
+
+  // The tail file and the system prompt's live exactly as long as the turn that reads them.
+  const tail: TurnFiles = { path: null, prompt: null };
+  const forBrain = (o: InvokeOptions, id: RuntimeId): InvokeOptions => {
+    const now = o.runsOn?.(id);
+    return now ? { ...o, readOnly: now.readOnly, extraSystemHint: [o.extraSystemHint, now.hint].filter(Boolean).join("\n\n") || undefined } : o;
+  };
+  if (brain.runtime !== "claude") {
+    const r = await invokeRuntimeTurn(withLeadStream(forBrain(turnOpts, brain.runtime), lead), brain as Brain & { runtime: OtherRuntimeId }, tail, principal);
+    removeThreadTailFile(tail.path);
+    tail.path = null;
+    if (!("fallback" in r)) return withLead(r, lead);
+    lead.push(r.fallback);
+  }
+  turnOpts = forBrain(turnOpts, "claude");
+  // Another brain answered this chat since Claude last did: its session missed
+  // those turns, so this one carries the thread's tail even though it resumes.
+  const prior = turnOpts.ephemeral ? undefined : turnOpts.sessionMap.get(turnOpts.chatId, turnOpts.botName);
+  if (prior?.claudeSessionId && answeredLastByOther(prior, "claude") && turnOpts.thread) {
+    turnOpts = { ...turnOpts, thread: { ...turnOpts.thread, alwaysTail: true } };
+  }
+  const result = await invokeClaudeAgent(withLeadStream(turnOpts, lead), tail);
+  return withLead(result, lead);
+}
+
+/* ── Codex / Gemini turns (runtimes/) ─────────────────────── */
+
+/** What the agent's Claude tool set maps to on a runtime with no per-tool allowlist (runtimes/adapters.ts). */
+function toolModeFor(opts: InvokeOptions): ToolMode {
+  if (opts.noTools || opts.readOnly) return "read";
+  const tools = PER_BOT_ALLOWED_TOOLS[opts.botName.toLowerCase()] ?? PER_BOT_ALLOWED_TOOLS.michael;
+  if (tools.includes("Bash")) return "full";
+  return tools.includes("Write") || tools.includes("Edit") ? "write" : "read";
+}
+
+/**
+ * Michael's Claude turns load Claude Code's auto-memory for the gateway cwd
+ * (his ops index). The same index rides a Codex/Gemini Michael's system prompt,
+ * so the brain switch does not cost him his memory. Michael only.
+ */
+function autoMemoryIndex(botName: string): string {
+  if (botName !== "michael") return "";
+  const slug = process.cwd().replace(/[^A-Za-z0-9]/g, "-");
+  const file = join(claudeConfigDir(), "projects", slug, "memory", "MEMORY.md");
+  try {
+    const text = readFileSync(file, "utf-8").split("\n").slice(0, 200).join("\n").trim();
+    return text ? `## Your memory index (auto-memory, ${file})\n\n${text}` : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Where the runtime is and what it can reach, for its system prompt. */
+function runtimeNote(runtime: OtherRuntimeId): string {
+  const name = runtime === "codex" ? "Codex (OpenAI)" : "Gemini";
+  return [
+    `## Runtime`,
+    `This turn runs on ${name} inside the AHI gateway, not Claude Code. Your reply text goes to the chat (or is spoken on a call) exactly as you write it.`,
+    `Skills here: ${resolve(AI_ROOT, "skills")}/<category>/<name>/SKILL.md (index: README.md in that folder). Read the SKILL.md and follow it.`,
+    `Never print, echo or send a key, token or password.`,
+  ].join("\n");
+}
+
+const SESSION_GONE = /no (saved )?(session|conversation|thread)|(session|conversation|thread)[^.]{0,40}not found|invalid (session|thread)/i;
+
+/**
+ * One turn on Codex or Gemini. Returns the reply, or `{ fallback }` — a chat
+ * line saying why Claude answers instead — when the runtime failed before it
+ * did anything (no tool ran), so nothing it started can be done twice. Where no
+ * Claude works, the reply says what is wrong with the one that was asked.
+ */
+async function invokeRuntimeTurn(
+  opts: InvokeOptions,
+  brain: Brain & { runtime: OtherRuntimeId },
+  tail: TurnFiles,
+  principal: string | null,
+): Promise<InvokeResult | { fallback: string }> {
+  const { chatId, botName, sessionMap, ephemeral } = opts;
+  const runtime = brain.runtime;
+  const name = RUNTIME_SHORT[runtime];
+  const emit = opts.onStreamEvent ?? (() => {});
+  const fallback = (why: string, detail: string): InvokeResult | { fallback: string } => {
+    if (!claudeWorks()) {
+      console.warn(`[runtimes] ${runtime} failed, and no Claude here to answer instead bot=${botName} chat=${chatId}: ${detail.slice(0, 300)}`);
+      return { response: `⚠️ ${name} ${why}. Nothing was done. Try again in a moment.`, failed: true };
+    }
+    console.warn(`[runtimes] ${runtime} fallback to Claude bot=${botName} chat=${chatId}: ${detail.slice(0, 300)}`);
+    return { fallback: `${name} ${why}, so Claude answered this one.` };
+  };
+  const ready = runtimeReady(runtime);
+  if (!ready.ok) return fallback(ready.why!, `not ready: ${ready.why}`);
+
+  const { callerName, basePrompt, turnNotes, studioHint } = await buildTurnPrompt(opts);
+  const memory = autoMemoryIndex(botName);
+  const systemPrompt = [basePrompt, memory, runtimeNote(runtime)].filter(Boolean).join("\n\n");
+  const addDirs = [resolve(AI_ROOT, "skills"), resolve(AI_ROOT, "documents"), ...(opts.extraAddDirs ?? [])];
+  const st = studioHint && principal ? liveStudio() : null;
+  if (st) addDirs.push(st.guidesDir, jobsOf(st.root, principal!));
+
+  const run = async (resumeId: string | null) => {
+    const existing = ephemeral ? undefined : sessionMap.get(chatId, botName);
+    // First turn on this brain after another answered: the new session needs the thread.
+    const switched = answeredLastByOther(existing, runtime);
+    const streamId = `${botName}-${chatId}-${Date.now()}`;
+    removeThreadTailFile(tail.path);
+    const tailOpts = switched && opts.thread ? { ...opts, thread: { ...opts.thread, alwaysTail: true } } : opts;
+    tail.path = prepareThreadTail(tailOpts, streamId, !resumeId);
+    console.log(`[runtimes] Invoking ${runtime}:${brain.model ?? "default"} for ${botName}:${chatId} (session: ${resumeId ?? "new"}, streamId: ${streamId})`);
+    return runRuntimeTurn({
+      runtime,
+      model: brain.model,
+      botName,
+      streamId,
+      message: opts.message,
+      systemPrompt,
+      turnNotes,
+      resumeId,
+      // Asked again right here: the program may have been updated since the turn was planned.
+      toolMode: opts.toolHook && !hookHolds(runtime) ? "read" : toolModeFor(opts),
+      hook: opts.toolHook,
+      addDirs,
+      ephemeral: !!ephemeral,
+      frames: [...(opts.pictures ?? []), ...(opts.images ?? [])].map((frame) => ({ frame, nonce: newFrameNonce() })),
+      callerName,
+      turnEnv: { AHI_AGENT: botName, AHI_USER_ID: principal ?? "", AHI_THREAD_TAIL_FILE: tail.path ?? "", ...(opts.childEnv ?? {}) },
+      emit,
+      onStep: opts.onStep,
+      abortSignal: opts.abortSignal,
+      ceilingSec: configuredTurnCeilingSeconds(botName),
+      tokenCeiling: turnTokenCeiling(runtime),
+      effort: effortFor(brain, opts.effort),
+      speed: speedFor(brain, opts.speed),
+    });
+  };
+
+  // Every attempt is counted, finished or not: a failed or stopped turn still spent tokens.
+  const attempt = async (resumeId: string | null) => {
+    const o = await run(resumeId);
+    const result = o.ok ? "ok" : o.aborted ? "aborted" : (o.failure?.kind ?? "error");
+    recordRuntimeUsage({ runtime, model: o.model ?? brain.model, bot: botName, durationMs: o.durationMs, usage: o.usage, result });
+    return o;
+  };
+  const priorSession = ephemeral ? null : sessionMap.get(chatId, botName)?.runtimeSessions?.[runtime] ?? null;
+  recordConversationEvent(principal, botName, "user_message_received", priorSession);
+  let out = await attempt(priorSession);
+  // A saved session the CLI no longer has: start fresh once (nothing ran, so nothing repeats).
+  if (!out.ok && !out.aborted && priorSession && !out.toolUsed && out.failure && SESSION_GONE.test(out.failure.detail)) {
+    console.log(`[runtimes] ${runtime} session ${priorSession} is gone — starting fresh`);
+    sessionMap.setRuntimeSession(chatId, botName, runtime, undefined);
+    out = await attempt(null);
+  }
+
+  if (out.aborted) throw new Error(`AbortError: ${runtime} aborted by signal`);
+  if (!out.ok) {
+    const f = out.failure ?? { kind: "error" as const, detail: "no result" };
+    if (f.kind === "auth") installBrains().turnSignedOut(runtime);
+    if (f.kind === "timeout") {
+      await failureGrace();
+      return { response: "That one cut short — try again.", failed: true };
+    }
+    if (f.kind === "budget") {
+      console.warn(`[runtimes] ${runtime} stopped at the token ceiling bot=${botName} chat=${chatId}: ${f.detail}`);
+      return { response: `⚠️ ${name} hit this turn's token ceiling (${turnTokenCeiling(runtime)?.toLocaleString("en-US")} tokens), so I stopped it. Say the word if it should keep going.`, failed: true };
+    }
+    // Replay on Claude only when nothing reached anyone: a tool that ran would run twice, and
+    // words already streamed (a call has already said them) would be followed by a second answer.
+    if (!out.toolUsed && !out.textEmitted) return fallback(failurePhrase(f.kind), `${f.kind}: ${f.detail}`);
+    console.warn(`[runtimes] ${runtime} failed partway (tools=${out.toolUsed ? 1 : 0} text=${out.textEmitted ? 1 : 0}) bot=${botName} chat=${chatId}: ${f.kind}: ${f.detail.slice(0, 300)}`);
+    const started = out.toolUsed ? "It had already started working" : "It had already started answering";
+    return {
+      response: `⚠️ ${name} ${failurePhrase(f.kind)} and stopped partway. ${started}, so I didn't start it over — say the word and I'll pick it up from here.`,
+    };
+  }
+
+  installBrains().turnWorked(runtime);
+  if (!ephemeral) sessionMap.setRuntimeSession(chatId, botName, runtime, out.sessionId);
+  recordConversationEvent(principal, botName, "assistant_response_emitted", out.sessionId ?? null);
+  const usage = `input=${out.usage.input ?? "?"} cached=${out.usage.cached ?? "?"} output=${out.usage.output ?? "?"}`;
+  console.log(`[runtime-telemetry] runtime=${runtime} model=${out.model ?? brain.model ?? "default"} bot=${botName} dur=${out.durationMs}ms ${usage} tools=${out.toolUsed ? 1 : 0}`);
+  return {
+    response: out.text || EMPTY_RESULT_FALLBACK,
+    sessionId: out.sessionId,
+    durationMs: out.durationMs,
+    inputTokens: out.usage.input,
+    outputTokens: out.usage.output,
+  };
+}
+
+async function invokeClaudeAgent(opts: InvokeOptions, tail: TurnFiles): Promise<InvokeResult> {
   // Screen frames live exactly as long as the turn that sees them.
   const frames = (opts.images ?? []).map((frame) => ({ frame, nonce: newFrameNonce() }));
   // Only a frame turn looks up the session it will scrub. An ephemeral or
-  // contained turn must not even read the shared session key (F-27), and a
+  // contained turn must not even read the shared session key, and a
   // turn without frames has nothing to scrub.
   const readSession = (): string | null =>
     frames.length && !opts.ephemeral ? opts.sessionMap.get(opts.chatId, opts.botName)?.claudeSessionId ?? null : null;
@@ -786,7 +1219,9 @@ export async function invokeAgent(opts: InvokeOptions): Promise<InvokeResult> {
     return result;
   } finally {
     removeThreadTailFile(tail.path);
-    if (frames.length) {
+    removeThreadTailFile(tail.prompt);
+    // A contained turn is ephemeral by flag: the CLI writes no transcript, so there is nothing to scrub.
+    if (frames.length && !(opts.ephemeral && opts.containment)) {
       sessionIds.push(result?.sessionId ?? null, readSession());
       try {
         const scrub = scrubScreenFrames(frames.map((f) => f.nonce), { sessionIds });
@@ -801,12 +1236,15 @@ export async function invokeAgent(opts: InvokeOptions): Promise<InvokeResult> {
   }
 }
 
-async function invokeAgentTurn(
-  opts: InvokeOptions,
-  tail: { path: string | null },
-  frames: Array<{ frame: ScreenFrame; nonce: string }> = [],
-): Promise<InvokeResult> {
-  const { chatId, botName, message, sessionMap, config, model = "claude-sonnet-5", onStreamEvent, telegramUser, abortSignal, extraSystemHint, voiceStreamId, childEnv, ephemeral, containment, effort, disallowedTools: surfaceDenied } = opts;
+/**
+ * The system prompt a turn runs under, whichever brain thinks: the assembled
+ * soul/foundation plus the surface hints. `systemPrompt` is what Claude gets
+ * (the order is cache-keyed, so it stays as it is); `basePrompt` and
+ * `turnNotes` split the same pieces for runtimes that keep the system prompt
+ * in the session and need per-turn notes in each prompt (runtimes/turn.ts).
+ */
+async function buildTurnPrompt(opts: InvokeOptions) {
+  const { chatId, botName, message, extraSystemHint, voiceStreamId, ephemeral, containment } = opts;
   // A contained turn is a customer's, not a gateway principal's.
   const principal = containment ? null : principalFor(chatId, opts.principalUserId);
 
@@ -829,8 +1267,28 @@ async function invokeAgentTurn(
   // Settings → Language in the system prompt, not only in the per-turn hook: the hook's line is lost whenever
   // the hook is (a timeout, a slow first start), and the soul files' "English by default" sits here.
   const languageHint = principalUser ? languageLine(principalUser) ?? "" : "";
-  const hints = [extraSystemHint, voiceStreamId ? voiceCallSystemHint(callerName) : "", languageHint, billsHint, filesHint, vaultHint, searchHint, studioHint].filter(Boolean);
+  const voiceHint = voiceStreamId ? voiceCallSystemHint(callerName) : "";
+  const hints = [extraSystemHint, voiceHint, languageHint, billsHint, filesHint, vaultHint, searchHint, studioHint].filter(Boolean);
+
   const systemPrompt = hints.length ? `${assembled}\n\n${hints.join("\n\n")}` : assembled;
+  const stable = [languageHint, billsHint, filesHint, vaultHint, searchHint, studioHint].filter(Boolean);
+  return {
+    principal,
+    callerName,
+    studioHint,
+    systemPrompt,
+    basePrompt: stable.length ? `${assembled}\n\n${stable.join("\n\n")}` : assembled,
+    turnNotes: [extraSystemHint, voiceHint].filter((h): h is string => !!h),
+  };
+}
+
+async function invokeAgentTurn(
+  opts: InvokeOptions,
+  tail: TurnFiles,
+  frames: Array<{ frame: ScreenFrame; nonce: string }> = [],
+): Promise<InvokeResult> {
+  const { chatId, botName, message, sessionMap, config, model = "claude-sonnet-5", onStreamEvent, telegramUser, abortSignal, childEnv, ephemeral, containment, effort, disallowedTools: surfaceDenied } = opts;
+  const { principal, callerName, studioHint, systemPrompt } = await buildTurnPrompt(opts);
   // An ephemeral turn never resumes and never writes — it must not even LOOK
   // at the shared session key, or a future refactor could resume the owner's
   // Telegram thread into a customer-facing surface.
@@ -840,13 +1298,16 @@ async function invokeAgentTurn(
   const invokedAt = new Date().toISOString();
   tail.path = prepareThreadTail(opts, streamId, !existingSession?.claudeSessionId);
   // Always set (empty = none) so a value can never leak in from a parent env.
-  const tailEnv = (): Record<string, string> => ({ AHI_THREAD_TAIL_FILE: tail.path ?? "", ...(childEnv ?? {}) });
+  const effortLevel = normalizeEffort(effort);
+  // CLAUDE_CODE_EFFORT_LEVEL would win over the flag, so where the gateway has it, it says the same.
+  const effortEnv: Record<string, string> = effortLevel && process.env.CLAUDE_CODE_EFFORT_LEVEL ? { CLAUDE_CODE_EFFORT_LEVEL: effortLevel } : {};
+  const tailEnv = (): Record<string, string> => ({ AHI_THREAD_TAIL_FILE: tail.path ?? "", ...effortEnv, ...(childEnv ?? {}) });
 
   const args: string[] = [
     "-p",
     "--verbose",
     "--output-format", "stream-json",
-    // H-026.5 Task 1 — emit partial content_block_delta events so the gateway
+    // emit partial content_block_delta events so the gateway
     // can forward text as it streams from the model, not as one block at end.
     "--include-partial-messages",
     // Ship 1 — surface hook lifecycle events on the stdout stream so the
@@ -856,20 +1317,30 @@ async function invokeAgentTurn(
     // subprocess's own stderr stream.
     "--include-hook-events",
     "--model", model,
-    "--system-prompt", systemPrompt,
+    ...systemPromptArgs(systemPrompt, streamId, tail),
     // Per-invocation dollar ceiling. `--max-budget-usd` is the only CLI-native
     // ceiling that bounds subagent/child fan-out (no --max-children flag).
     // Resolve per-bot first so Michael can handle larger research/ops turns
     // without loosening the default rails for smaller agents.
     "--max-budget-usd", configuredBudgetUsd(botName).toFixed(2),
   ];
-  if (settingsFile) args.push("--settings", settingsFile);
-  const effortLevel = normalizeEffort(effort);
   if (effortLevel) args.push("--effort", effortLevel);
   // A turn carrying screen frames sends one stream-json user message (image
   // blocks + text) instead of plain text; everything else is unchanged.
-  if (frames.length) args.push("--input-format", "stream-json");
-  const stdinInput = frames.length ? streamJsonUserMessage(message, frames, callerName) : message;
+  if (frames.length || opts.messageLater) args.push("--input-format", "stream-json");
+  // "ask": print mode has nobody to ask, so every tool is refused, and unlike a tool list or a deny rule it
+  // leaves the request as it was: 136k tokens from the cache, 0 written (denying them all: 0 and 116k).
+  const settings = opts.warmUp ? { disableAllHooks: true, permissions: { ask: ["*"] } } : opts.settings;
+  // One --settings only: a turn's own rules are laid over the server's file, never instead of it.
+  if (settings) args.push("--settings", JSON.stringify(settingsFile ? withServerSettings(settingsFile, settings) : settings));
+  else if (settingsFile) args.push("--settings", settingsFile);
+  const heard = (): void => recordConversationEvent(principal, botName, "user_message_received", previousSessionId);
+  const stdinInput = opts.messageLater
+    ? opts.messageLater.then((text) => {
+        heard();
+        return streamJsonUserMessage(text, frames, callerName, opts.messageId);
+      })
+    : frames.length ? streamJsonUserMessage(message, frames, callerName) : message;
 
   if (containment) {
     // See InvokeOptions.containment. No --add-dir: a contained turn has no
@@ -882,7 +1353,8 @@ async function invokeAgentTurn(
     );
   } else {
     args.push(
-      "--allowed-tools", [allowedToolsFor(botName), ...(opts.extraAllowedTools ?? [])].join(","),
+      "--allowed-tools", [allowedToolsFor(botName), ...(opts.extraAllowedTools ?? []), ...(opts.apps?.tools ?? [])].join(","),
+      ...(opts.apps ? ["--mcp-config", opts.apps.config] : []),
       // Grant cross-directory read/write access for shared AHI resources outside
       // the gateway project root. Miriam needs the skills dir for her generation
       // scripts (gen_pdf.py, gen_excel.py, gen_booklet.py, vision/ocr.py) and
@@ -896,7 +1368,7 @@ async function invokeAgentTurn(
     const st = studioHint && principal ? liveStudio() : null;
     if (st) {
       // His own job folders only (never another user's).
-      const mine = join(st.root, principal!);
+      const mine = jobsOf(st.root, principal!);
       try {
         mkdirSync(mine, { recursive: true });
         args.push("--add-dir", st.guidesDir, "--add-dir", mine);
@@ -907,7 +1379,7 @@ async function invokeAgentTurn(
     for (const d of opts.extraAddDirs ?? []) args.push("--add-dir", d);
   }
 
-  // H-029 Ship 2 — gate heavy user-scope skills per-bot (only emit if
+  // gate heavy user-scope skills per-bot (only emit if
   // there's something to disallow; empty string would be a CLI parse error).
   const disallowed = [disallowedToolsFor(botName), ...(containment?.disallowedTools ?? []), ...(surfaceDenied ?? [])]
     .filter(Boolean)
@@ -922,20 +1394,23 @@ async function invokeAgentTurn(
   }
 
   // Ephemeral means ephemeral on Claude's side too: no transcript on disk, so
-  // nothing for the hourly distiller to pick up (F-27 critical #2).
-  if (ephemeral) {
+  // nothing for the hourly distiller to pick up.
+  if (ephemeral || opts.warmUp) {
     args.push("--no-session-persistence");
   }
 
   // Resume existing session if we have one
+  const resumeArgs: string[] = [];
   if (existingSession?.claudeSessionId) {
-    args.push("--resume", existingSession.claudeSessionId);
+    resumeArgs.push("--resume", existingSession.claudeSessionId);
+    if (opts.resumeAt?.sessionId === existingSession.claudeSessionId) resumeArgs.push("--resume-session-at", opts.resumeAt.messageId);
+    args.push(...resumeArgs);
   }
 
   // Temporal timeline (AHI_TEMPORAL_ENVELOPE): the moment this turn reached the
   // agent, written BEFORE the spawn so the UserPromptSubmit hook can tell this
   // message apart from the previous one. Timing only; fail-open.
-  recordConversationEvent(principal, botName, "user_message_received", previousSessionId);
+  if (!opts.messageLater && !opts.warmUp) heard();
 
   // Log the ceiling read at invoke time, not module load — the module-load
   // "budget-ceilings" banner prints env defaults when claude-invoke is
@@ -949,8 +1424,11 @@ async function invokeAgentTurn(
   try {
     // A contained turn is a customer's, not a gateway principal's: it runs no
     // hooks and must not be attributed to any user in config/users.json.
-    const result = await streamClaude(args, stdinInput, streamId, botName, emit, abortSignal, principal, tailEnv());
+    const result = await streamClaude(args, stdinInput, streamId, botName, emit, abortSignal, principal, tailEnv(), opts.onToolStart, opts.onStep);
 
+    if (opts.warmUp) return { response: "" };
+
+    installBrains().turnWorked();
     // Update session map with the session ID for continuity
     if (!ephemeral) sessionMap.set(chatId, botName, result.session_id);
 
@@ -977,7 +1455,7 @@ async function invokeAgentTurn(
     // Ephemeral turns store no session, so there is nothing to evict — and
     // deleting the shared key here would silently clear the owner's live Telegram
     // session because a CRM request happened to run long.
-    const verdict = sessionResetAfterTurn({ botName, chatId, ephemeral, cacheRead });
+    const verdict = prefsOf(principal ?? "").selfclear ? sessionResetAfterTurn({ botName, chatId, ephemeral, cacheRead }) : "keep";
     if (verdict !== "keep") {
       const ceiling = configuredCacheReadResetTokens(botName);
       const figures = `cache_read=${cacheRead} context=${context ?? "n/a"} ceiling=${ceiling}`;
@@ -1027,6 +1505,7 @@ async function invokeAgentTurn(
       durationMs: result.duration_ms,
       inputTokens: result.usage?.input_tokens,
       outputTokens: result.usage?.output_tokens,
+      lastMessageId: result.last_message_id,
     };
   } catch (err) {
     console.error(`[claude] Error for ${botName}:${chatId}:`, err);
@@ -1037,7 +1516,14 @@ async function invokeAgentTurn(
     }
 
     if (err instanceof GatewayDegradedError) {
-      return { response: err.userMessage };
+      return { response: err.userMessage, failed: true };
+    }
+
+    // Signed out: say so, and where to sign in. Nothing was run, the message is kept in the thread, and every menu
+    // that reads GET /app/setup shows it too. The session is kept, so the conversation goes on after the sign-in.
+    if (isSignedOutError(errMsg)) {
+      installBrains().turnSignedOut();
+      return { response: SIGNED_OUT[userLanguage(principal) ?? "en"] };
     }
 
     // SIGTERM / timeout — don't retry, just report
@@ -1051,9 +1537,9 @@ async function invokeAgentTurn(
     // Retry only a confirmed stale/missing session. All other failures are
     // non-replayable: a fresh retry could duplicate expensive or destructive
     // work and can defeat a human emergency stop.
-    if (existingSession?.claudeSessionId && shouldRetryWithoutSessionResume(errMsg)) {
+    if (existingSession?.claudeSessionId && !opts.warmUp && shouldRetryWithoutSessionResume(errMsg)) {
       console.log(`[claude] Retrying without session resume...`);
-      const freshArgs = args.filter((a) => a !== "--resume" && a !== existingSession.claudeSessionId);
+      const freshArgs = args.filter((a) => !resumeArgs.includes(a));
       const retryStreamId = `${botName}-${chatId}-${Date.now()}-retry`;
       // The retry IS a fresh session, so it is owed the full tail — a resumed
       // turn may have written only the call recap, which a fresh session's
@@ -1061,7 +1547,7 @@ async function invokeAgentTurn(
       removeThreadTailFile(tail.path);
       tail.path = prepareThreadTail(opts, retryStreamId, true);
       try {
-        const result = await streamClaude(freshArgs, stdinInput, retryStreamId, botName, emit, abortSignal, principal, tailEnv());
+        const result = await streamClaude(freshArgs, stdinInput, retryStreamId, botName, emit, abortSignal, principal, tailEnv(), opts.onToolStart, opts.onStep);
         sessionMap.set(chatId, botName, result.session_id);
         if (result.session_id && result.session_id !== previousSessionId) {
           const resolvedUser = telegramUser ?? config.userIdentityMap[chatId] ?? null;
@@ -1103,37 +1589,42 @@ async function invokeAgentTurn(
       } catch (retryErr) {
         console.error(`[claude] Retry also failed:`, retryErr);
         if (retryErr instanceof GatewayDegradedError) {
-          return { response: retryErr.userMessage };
+          return { response: retryErr.userMessage, failed: true };
         }
       }
     }
 
-    // H-046 — surface actual failure mode rather than the misleading "Done."
+    // surface actual failure mode rather than the misleading "Done."
     // path. errMsg from streamClaude contains "claude exited with code N: <stderr-tail>"
     // for non-zero exits. We log it fully and give the user a short hint.
     const exitMatch = errMsg.match(/claude exited with code (\d+)/);
     if (exitMatch) {
       await failureGrace();
       return {
-        response: `⚠️ Claude CLI exited with code ${exitMatch[1]} before finishing the turn. The owner — check \`~/ai/logs/gateway.log\` for stderr.`,
+        response: `⚠️ Claude CLI exited with code ${exitMatch[1]} before finishing the turn. The owner — check \`${AI_ROOT}/logs/gateway.log\` for stderr.`,
+        failed: true,
+
       };
     }
 
     return {
       response: "I'm having trouble connecting right now. Try again in a moment.",
+      failed: true,
     };
   }
 }
 
 async function streamClaude(
   args: string[],
-  stdinInput: string,
+  stdinInput: string | Promise<string>,
   streamId: string,
   botName: string,
   emit: (event: GatewayStreamEvent) => void,
   abortSignal?: AbortSignal,
   userId?: string | null,
   childEnv?: Record<string, string>,
+  onToolStart?: (toolName: string) => void,
+  onStep?: (step: RawStep) => void,
 ): Promise<ClaudeJsonResult> {
   const snapshot = readFreshDiskSnapshot(2);
   if (snapshot && snapshot.freeGb < 2) {
@@ -1146,11 +1637,27 @@ async function streamClaude(
   // spawns `claude -p` in the gateway. Acquiring here means no subprocess
   // can bypass the global cap — including future callsites, direct test
   // harnesses, or anything that forgets to wrap with withBotSlot.
+  const resumeAt = args.indexOf("--resume");
+  if (resumeAt >= 0) await waitForSessionProcess(args[resumeAt + 1], streamId, abortSignal);
+
+  // A Stop or barge-in during the waits above starts nothing: it ends the way
+  // a stopped turn does (stream-start, then stream-error steered/stopped).
+  const stoppedBeforeSpawn = (): Error => {
+    console.warn(`[claude] ${streamId} aborted by signal before spawn — nothing started`);
+    emit({ type: "stream-start", streamId, botName });
+    emit({ type: "stream-error", streamId, botName, error: abortSignal?.reason === "steered" ? "steered" : "stopped" });
+    return new Error("AbortError: claude aborted by signal");
+  };
+  if (abortSignal?.aborted) throw stoppedBeforeSpawn();
   const slot = await acquireGlobalSpawnSlot(botName);
   const { spawnId, release } = slot;
+  if (abortSignal?.aborted) {
+    release();
+    throw stoppedBeforeSpawn();
+  }
 
   return await new Promise<ClaudeJsonResult>((resolvePromise, rejectPromise) => {
-    const spawnedAt = Date.now();
+    let spawnedAt = Date.now();
     console.log(`[claude-spawn] SPAWN spawn#${spawnId} bot=${botName} streamId=${streamId}`);
     const claude = claudeCommand();
     let proc: ChildProcessWithoutNullStreams;
@@ -1176,6 +1683,10 @@ async function streamClaude(
           // i.e. Michael's ops log. Only Michael may load it; for every other
           // agent it leaked Michael's notes into their turns (privacy).
           ...(botName === "michael" ? {} : { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }),
+          // No background tasks (Bash run_in_background and the like): an open
+          // one keeps `claude -p` alive after its reply until the turn ceiling
+          //. Waits on long jobs belong in detached scripts.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
           // Caller-supplied overrides go LAST so a surface can deliberately
           // re-scope AHI_AGENT (see InvokeOptions.childEnv).
           ...(childEnv ?? {}),
@@ -1194,27 +1705,41 @@ async function streamClaude(
       return;
     }
 
-    // Guarantee the global slot is released in every termination path
-    // (resolve, reject, error, timeout). Wrap resolve/reject so we cannot
-    // forget to call it.
-    const resolve = (v: ClaudeJsonResult) => { release(); resolvePromise(v); };
-    const reject = (e: Error) => { release(); rejectPromise(e); };
+    // The global slot follows the PROCESS, not the reply: it is released in
+    // `close` (every exit path) and on a spawn `error`, never on settle — a
+    // reply can go out at its result while the process is still exiting.
+    const resolve = resolvePromise;
+    const reject = rejectPromise;
 
     // Per-bot wall-clock ceiling. Resolved at call time from
     // BOT_MAX_TURN_SECONDS_<UPPER_BOT_NAME> > BOT_MAX_TURN_SECONDS > 300s default.
-    // Financial protection is BOT_MAX_BUDGET_USD (H-046); this is the runaway
+    // Financial protection is BOT_MAX_BUDGET_USD; this is the runaway
     // backstop. Avi's render flow needs 600; others stay at 300.
     const ceilingSec = configuredTurnCeilingSeconds(botName);
-    const terminateTurn = () => {
+    const terminateTurn = (sig: NodeJS.Signals = "SIGTERM") => {
       if (process.platform !== "win32" && proc.pid) {
         try {
-          process.kill(-proc.pid, "SIGTERM");
+          process.kill(-proc.pid, sig);
           return;
         } catch {
           // The group may already be gone; fall through to the direct child.
         }
       }
-      proc.kill("SIGTERM");
+      proc.kill(sig);
+    };
+    /** Anything left in the turn's process group (ESRCH = empty). */
+    const groupAlive = (): boolean => {
+      if (process.platform === "win32" || !proc.pid) return false;
+      try {
+        process.kill(-proc.pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    /** How many processes are in the turn's group (a count only, never a listing; async, off the hot path). */
+    const withGroupCount = (fn: (count: string) => void): void => {
+      execFile("pgrep", ["-c", "-g", String(proc.pid)], { timeout: 2_000 }, (_err, out) => fn(String(out ?? "").trim() || "some"));
     };
     const killTimer = setTimeout(() => {
       console.warn(`[claude] ${streamId} bot=${botName} hit ${ceilingSec}s ceiling — sending SIGTERM`);
@@ -1237,6 +1762,11 @@ async function streamClaude(
     let firstChunkAt: number | null = null;
     let hookMarkerSeen: string | null = null;
     let lastCallContextTokens: number | null = null;
+    let lastMessageId: string | undefined;
+    let resultAt: number | null = null;
+    let lingerTerminated = false;
+    let lingerTimer: NodeJS.Timeout | undefined;
+    let releaseSession: (() => void) | null = null;
 
     function settle(fn: () => void): void {
       if (settled) return;
@@ -1246,8 +1776,73 @@ async function streamClaude(
       fn();
     }
 
-    proc.stdin.write(stdinInput);
-    proc.stdin.end();
+    // Deliver a finished, non-error (or budget) result.
+    function deliverResult(r: ClaudeJsonResult): void {
+      for (const reason of [CLAUDE_ENOSPC_REASON, LOW_DISK_REASON]) {
+        notifyRecovered(reason).catch((err) =>
+          console.error(`[claude] ${streamId} recovery notice for ${reason} failed: ${err instanceof Error ? err.message : String(err)}`),
+        );
+      }
+      // Ship 1 telemetry: TTFT + cache metrics + hook marker. If prompt
+      // caching is working, cache_read_input_tokens should be large on
+      // turn 2+ within the 5m TTL window.
+      const ttft = firstChunkAt !== null ? firstChunkAt - spawnedAt : null;
+      const cacheRead = r.usage?.cache_read_input_tokens ?? 0;
+      const cacheCreate = r.usage?.cache_creation_input_tokens ?? 0;
+      const inputTok = r.usage?.input_tokens ?? 0;
+      const outputTok = r.usage?.output_tokens ?? 0;
+      if (lastCallContextTokens !== null) r.last_call_context_tokens = lastCallContextTokens;
+      r.last_message_id = lastMessageId;
+      // cache_read/cache_create/input are SUMMED over the turn's model
+      // calls; `context` is the last call's actual context size.
+      console.log(
+        `[claude-telemetry] ${streamId} ttft=${ttft === null ? "n/a" : `${ttft}ms`} ` +
+        `cache_read=${cacheRead} cache_create=${cacheCreate} ` +
+        `input=${inputTok} output=${outputTok} ` +
+        `context=${lastCallContextTokens ?? "n/a"} ` +
+        `hook=${hookMarkerSeen ?? "none"}`,
+      );
+      settle(() => {
+        emit({
+          type: "stream-end",
+          streamId,
+          botName,
+          finalText: r.result?.trim() || undefined,
+          cost: r.total_cost_usd,
+          durationMs: r.duration_ms,
+        });
+        resolve(r);
+      });
+    }
+
+    // The result is in: a finished reply is delivered now, and the process
+    // gets a short grace to exit before its group is terminated (SIGKILL if
+    // it ignores that). An error result, or one racing a Stop/barge-in, is
+    // still judged at `close`.
+    function onResult(r: ClaudeJsonResult): void {
+      if (!r.is_error && !abortSignal?.aborted) deliverResult(r);
+      lingerTimer = setTimeout(() => {
+        lingerTerminated = true;
+        terminateTurn();
+        lingerTimer = setTimeout(() => terminateTurn("SIGKILL"), RESULT_FORCE_KILL_MS);
+      }, envMs("TURN_RESULT_EXIT_GRACE_MS", 3_000));
+    }
+
+    if (typeof stdinInput === "string") {
+      proc.stdin.write(stdinInput);
+      proc.stdin.end();
+    } else {
+      // Started ahead of its words: the clock and the ceiling start when they come.
+      proc.stdin.on("error", () => {}); // ended while waiting: `close` says how
+      stdinInput.then(
+        (words) => {
+          spawnedAt = Date.now();
+          killTimer.refresh();
+          proc.stdin.end(words);
+        },
+        () => terminateTurn(),
+      );
+    }
 
     emit({ type: "stream-start", streamId, botName });
 
@@ -1256,8 +1851,17 @@ async function streamClaude(
     // same text. Some deltas have no numeric index, so dedupe by message text
     // boundary and keep index as a bonus signal.
     const streamChunkGate = createStreamChunkReemissionGate();
+    /**
+     * Finished blocks already handled, by message id and place in it. The same block arriving again is not
+     * new text and not a new tool call; a message that arrives again with one MORE block still delivers it.
+     */
+    const blocksSeen = new Set<string>();
+    let messageCount = 0;
 
     function processLine(line: string): void {
+      // After the result, anything more is a turn nobody asked for (the CLI
+      // starts one when a background task finishes): never stream it.
+      if (resultAt !== null) return;
       const trimmed = line.trim();
       if (!trimmed) return;
 
@@ -1273,9 +1877,10 @@ async function streamClaude(
       if (evType === "stream_event") {
         // Partial streaming path — emit chunks the moment they arrive.
         const inner = event.event as
-          | { type: string; index?: number; delta?: { type: string; text?: string } }
+          | { type: string; index?: number; delta?: { type: string; text?: string }; content_block?: { type: string; name?: string } }
           | undefined;
         if (!inner) return;
+        if (inner.type === "content_block_start" && inner.content_block?.type === "tool_use") onToolStart?.(inner.content_block.name ?? "");
         if (inner.type === "content_block_delta" && inner.delta?.type === "text_delta" && inner.delta.text) {
           if (firstChunkAt === null) firstChunkAt = Date.now();
           emit({ type: "stream-chunk", streamId, botName, chunk: inner.delta.text });
@@ -1286,9 +1891,11 @@ async function streamClaude(
         // deduped text) + the `result` event (for session/cost metadata).
       } else if (evType === "assistant") {
         const msg = event.message as {
-          content: Array<{ type: string; text?: string; name?: string }>;
+          content: Array<{ type: string; text?: string; name?: string; id?: string; input?: unknown }>;
           usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
         } | undefined;
+        if (!event.parent_tool_use_id && typeof event.uuid === "string") lastMessageId = event.uuid; // a subagent's are not in this session
+        const blockOf = typeof event.uuid === "string" ? event.uuid : `n${messageCount++}`; // no id (a stand-in): each message is its own
         // Each assistant message carries ITS call's usage; the last one is
         // the session's real context size (see last_call_context_tokens).
         if (msg?.usage) {
@@ -1299,22 +1906,37 @@ async function streamClaude(
         if (msg?.content) {
           for (let i = 0; i < msg.content.length; i++) {
             const block = msg.content[i];
+            const blockId = `${blockOf}:${i}`;
+            if (blocksSeen.has(blockId)) continue;
+            blocksSeen.add(blockId);
             if (block.type === "text" && block.text) {
               // If partial deltas already streamed this assistant message,
               // don't re-emit the terminal copy. This works even when the
               // deltas lacked `index`, which is the root bug.
               if (streamChunkGate.shouldEmitAssistantText(block.text, i)) {
                 if (firstChunkAt === null) firstChunkAt = Date.now();
-                emit({ type: "stream-chunk", streamId, botName, chunk: block.text });
+                emit({ type: "stream-chunk", streamId, botName, chunk: block.text, block: blockId });
               }
             } else if (block.type === "tool_use" && block.name) {
               emit({ type: "stream-tool-use", streamId, botName, toolName: block.name });
+              if (!event.parent_tool_use_id) onStep?.({ kind: "tool", id: block.id, name: block.name, input: block.input }); // a helper's own steps are not this turn's
             }
           }
           streamChunkGate.finishAssistantMessage();
         }
+      } else if (evType === "user" && onStep && !event.parent_tool_use_id) {
+        const content = (event.message as { content?: unknown } | undefined)?.content;
+        for (const b of Array.isArray(content) ? (content as Array<{ type?: string; tool_use_id?: string; is_error?: boolean; content?: unknown }>) : [])
+          if (b?.type === "tool_result" && b.is_error && b.tool_use_id) onStep({ kind: "result", id: b.tool_use_id, failed: true, text: typeof b.content === "string" ? b.content : Array.isArray(b.content) ? b.content.map((x: { text?: string }) => x?.text ?? "").join("\n") : "" });
       } else if (evType === "result") {
+        // The first result is the turn's; everything after it is ignored (see
+        // the top of processLine), with or without settle-on-result.
         finalResult = event as unknown as ClaudeJsonResult;
+        resultAt = Date.now();
+        if (finalResult.session_id) releaseSession = holdSession(finalResult.session_id);
+        if (settleOnResultEnabled()) onResult(finalResult);
+      } else if (evType === "rate_limit_event") {
+        noteClaudeLimit(event); // what the plan has left, as Claude itself says it
       } else if (evType === "system") {
         // Ship 1 — hook telemetry. The `hook_response` system event carries
         // the UserPromptSubmit hook's stdout/stderr and exit code. We pull
@@ -1339,10 +1961,11 @@ async function streamClaude(
           }
         }
       }
-      // user/other events are silently dropped — we don't need them
+      // other events are silently dropped — we don't need them
     }
 
     proc.stdout.on("data", (data: Buffer) => {
+      if (resultAt !== null) return; // see processLine
       stdoutBuf += data.toString();
       // Split on newlines; keep any incomplete trailing line in the buffer
       const lines = stdoutBuf.split("\n");
@@ -1366,10 +1989,42 @@ async function streamClaude(
     proc.on("close", async (code, signal) => {
       const durMs = Date.now() - spawnedAt;
       console.log(`[claude-spawn] EXIT spawn#${spawnId} bot=${botName} code=${code ?? "n/a"} signal=${signal ?? "n/a"} dur=${durMs}ms`);
+      release();
       // Drain any remaining buffered output
       if (stdoutBuf.trim()) processLine(stdoutBuf);
+      releaseSession?.();
+      // After a linger SIGTERM the pending SIGKILL still fires: a descendant
+      // that ignored SIGTERM must not outlive the turn.
+      if (lingerTerminated) {
+        console.warn(
+          `[claude] ${streamId} bot=${botName} settled on result; process lingered ${Date.now() - resultAt!}ms — terminated`,
+        );
+      } else {
+        clearTimeout(lingerTimer);
+        // The CLI exited by itself after its result: what is left in its group
+        // is deliberate work (nohup, `&` jobs) and keeps running. Logged only
+        // (swappable).
+        if (resultAt !== null && groupAlive()) {
+          withGroupCount((n) =>
+            console.warn(`[claude] ${streamId} bot=${botName} ${n} process(es) still in the turn's group after a clean exit — left running`),
+          );
+        }
+      }
+      if (settled) return;
 
-      if (signal === "SIGTERM" || code === 143) {
+      // A Stop or barge-in never delivers, whatever the exit looked like.
+      if (abortSignal?.aborted) {
+        settle(() => {
+          const intentionalState = abortSignal.reason === "steered" ? "steered" : "stopped";
+          emit({ type: "stream-error", streamId, botName, error: intentionalState });
+          reject(new Error("AbortError: claude aborted by signal"));
+        });
+        return;
+      }
+
+      // Killed by a signal we did not send after its result (the ceiling, a restart).
+      const killedEarly = (signal === "SIGTERM" || code === 143) && !lingerTerminated;
+      if (finalResult) {
         // Budget-vs-time ordering guard. If by the time SIGTERM landed we'd
         // already received a `result` event AND cost crossed the budget
         // threshold, the financial cap is the truer reason — resolve with
@@ -1377,7 +2032,7 @@ async function streamClaude(
         // the budget message instead of "That one cut short — try again."
         // In practice the CLI exits before this on budget hits (preemptive
         // check at tool boundaries), but this is the belt-and-braces.
-        if (finalResult && isBudgetExhaustion(finalResult.total_cost_usd, botName)) {
+        if (killedEarly && isBudgetExhaustion(finalResult.total_cost_usd, botName)) {
           console.warn(
             `[claude] ${streamId} bot=${botName} SIGTERM raced budget — preferring budget message ` +
             `(cost=$${finalResult.total_cost_usd.toFixed(4)}, ceiling=${ceilingSec}s)`,
@@ -1395,20 +2050,7 @@ async function streamClaude(
           });
           return;
         }
-        settle(() => {
-          if (abortSignal?.aborted) {
-            const intentionalState = abortSignal.reason === "steered" ? "steered" : "stopped";
-            emit({ type: "stream-error", streamId, botName, error: intentionalState });
-            reject(new Error("AbortError: claude aborted by signal"));
-            return;
-          }
-          emit({ type: "stream-error", streamId, botName, error: "timeout_sigterm" });
-          reject(new Error(`claude timed out after ${ceilingSec}s (SIGTERM)`));
-        });
-        return;
-      }
-
-      if (finalResult) {
+        // An error result keeps its own reason, even when the ceiling fired after it.
         if (finalResult.is_error && !isBudgetExhaustion(finalResult.total_cost_usd, botName)) {
           const detail = claudeResultErrorDetail(finalResult, stderr);
           settle(() => {
@@ -1417,37 +2059,14 @@ async function streamClaude(
           });
           return;
         }
-
-        await notifyRecovered(CLAUDE_ENOSPC_REASON);
-        await notifyRecovered(LOW_DISK_REASON);
-        // Ship 1 telemetry: TTFT + cache metrics + hook marker. If prompt
-        // caching is working, cache_read_input_tokens should be large on
-        // turn 2+ within the 5m TTL window.
-        const ttft = firstChunkAt !== null ? firstChunkAt - spawnedAt : null;
-        const cacheRead = finalResult.usage?.cache_read_input_tokens ?? 0;
-        const cacheCreate = finalResult.usage?.cache_creation_input_tokens ?? 0;
-        const inputTok = finalResult.usage?.input_tokens ?? 0;
-        const outputTok = finalResult.usage?.output_tokens ?? 0;
-        if (lastCallContextTokens !== null) finalResult.last_call_context_tokens = lastCallContextTokens;
-        // cache_read/cache_create/input are SUMMED over the turn's model
-        // calls; `context` is the last call's actual context size.
-        console.log(
-          `[claude-telemetry] ${streamId} ttft=${ttft === null ? "n/a" : `${ttft}ms`} ` +
-          `cache_read=${cacheRead} cache_create=${cacheCreate} ` +
-          `input=${inputTok} output=${outputTok} ` +
-          `context=${lastCallContextTokens ?? "n/a"} ` +
-          `hook=${hookMarkerSeen ?? "none"}`,
-        );
+        // A written reply is never dropped at the ceiling. Only reachable with
+        // TURN_SETTLE_ON_RESULT off; otherwise it went out at the result.
+        if (killedEarly) console.warn(`[claude] ${streamId} bot=${botName} timed out but a finished reply existed — delivered`);
+        deliverResult(finalResult);
+      } else if (signal === "SIGTERM" || code === 143) {
         settle(() => {
-          emit({
-            type: "stream-end",
-            streamId,
-            botName,
-            finalText: finalResult!.result?.trim() || undefined,
-            cost: finalResult!.total_cost_usd,
-            durationMs: finalResult!.duration_ms,
-          });
-          resolve(finalResult!);
+          emit({ type: "stream-error", streamId, botName, error: "timeout_sigterm" });
+          reject(new Error(`claude timed out after ${ceilingSec}s (SIGTERM)`));
         });
       } else if (code === 0) {
         settle(() => {
@@ -1475,6 +2094,15 @@ async function streamClaude(
     });
 
     proc.on("error", (err) => {
+      // Only a spawn that never started (no pid) ends the turn here. Any other
+      // error (a failed kill, EPERM) leaves a live process: its result or
+      // `close` decides the outcome and releases the slot and session.
+      if (proc.pid !== undefined) {
+        console.warn(`[claude] ${streamId} bot=${botName} process error after spawn (${err.message}) — waiting for its result or exit`);
+        return;
+      }
+      release();
+      releaseSession?.();
       settle(() => {
         emit({ type: "stream-error", streamId, botName, error: err.message });
         if (isDiskFullError(err)) {

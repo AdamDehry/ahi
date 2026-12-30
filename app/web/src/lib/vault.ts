@@ -48,6 +48,10 @@ export interface VaultAccount {
   has_secret_number: boolean;
   age_days: number | null;
   stale: boolean;
+  /** Its own currency when that is not dollars; then it is in no total. */
+  currency: string | null;
+  /** It looks the same as another one here, and is not counted until that is said. */
+  waits: boolean;
 }
 
 export interface VaultItem {
@@ -109,6 +113,8 @@ export interface VaultPicture {
   passkeys: number;
   documents: Array<{ id: string; kind: string; filename: string; uploaded_at: string; owner: Owner; parsed: { parser: string; summary: string } | null }>;
   initialized: boolean;
+  /** A starting sheet is set up for this person. */
+  starting_sheet?: boolean;
 }
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string; code?: string; status?: number };
@@ -213,7 +219,7 @@ export async function startConnect(owner: Owner): Promise<Result<ConnectStart>> 
   return req<ConnectStart>("/app/vault/connect/start", "POST", { owner, webauthn: a.value });
 }
 
-export const completeConnect = (session: string, payload: string) => req<{ connection_id: string; institution: string; accounts: number }>("/app/vault/connect/complete", "POST", { session, payload });
+export const completeConnect = (session: string, payload: string) => req<{ connection_id: string; institution: string; accounts: number; waiting?: boolean }>("/app/vault/connect/complete", "POST", { session, payload });
 
 export async function storeSecret(id: string, value: string): Promise<Result<{ ok: true }>> {
   const a = await assertion("secret", id);
@@ -249,8 +255,9 @@ export function openPlaidLink(linkToken: string): Promise<string | null> {
   });
 }
 
-export function money(n: number | null | undefined, digits = 0): string {
+export function money(n: number | null | undefined, digits = 0, currency?: string | null): string {
   if (n === null || n === undefined) return "—";
+  if (currency) return `${n.toLocaleString(locale(), { maximumFractionDigits: digits })} ${currency}`;
   try {
     return new Intl.NumberFormat(locale(), { style: "currency", currency: "USD", maximumFractionDigits: digits }).format(n);
   } catch {

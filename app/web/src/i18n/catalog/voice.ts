@@ -100,6 +100,8 @@ export const en = {
   "voice.err.imageUpload": "The image didn't upload ({error}).",
   "voice.err.unsupported": "Not on this kind of call yet.",
   "voice.err.couldNotConnect": "The call could not connect.",
+  "voice.err.fileUpload": "“{name}” didn't upload ({error}).",
+  "voice.quickReply": "QUICK REPLY",
 } satisfies Record<string, string>;
 
 export const he: Record<keyof typeof en, string> = {
@@ -196,4 +198,6 @@ export const he: Record<keyof typeof en, string> = {
   "voice.err.imageUpload": "התמונה לא הועלתה ({error}).",
   "voice.err.unsupported": "עדיין לא זמין בסוג השיחה הזה.",
   "voice.err.couldNotConnect": "לא הצלחנו לחבר את השיחה.",
+  "voice.err.fileUpload": "הקובץ “{name}” לא עלה ({error}).",
+  "voice.quickReply": "תשובה מהירה",
 };

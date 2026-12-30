@@ -2,6 +2,7 @@ import { ownerUserId } from "./users.js";
 import { readFileSync, writeFileSync, existsSync, statSync, watch, mkdirSync } from "fs";
 import { resolve, join } from "path";
 import { broadcastEvent } from "./websocket.js";
+import { plainFolder } from "./person-names.js";
 
 /**
  * Mission Control — file-based knowledge surface shown in the dashboard.
@@ -81,7 +82,7 @@ function ctxForUser(userId: string, admin: boolean): MCContext {
       allowed: new Set(MC_FILES_ADMIN.map((f) => f.name)),
     };
   }
-  const dir = join(MC_ROOT, userId);
+  const dir = join(MC_ROOT, plainFolder(userId));
   const templates = templatesFor(userId);
   // Seed on first access.
   if (!existsSync(dir)) {

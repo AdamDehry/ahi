@@ -1,5 +1,5 @@
 /**
- * The builder agent was renamed from Tzali to Zali (owner's ruling, 2026-11): the old name was hard to say and to
+ * The builder agent was renamed from Tzali to Zali: the old name was hard to say and to
  * hear. This file is the ONLY place the old id lives, so an install made before the rename keeps working:
  *   - canonicalAgentId() maps the old id wherever one can still arrive (users.json, foreman records, old links);
  *   - aliasLegacyAgentEnv() lets an old .env (TZALI_BOT_TOKEN, TZALI_ENABLED, ...) keep configuring the agent;
@@ -12,8 +12,18 @@ import { join } from "path";
 
 const OLD = "tzali";
 const NEW = "zali";
+/** Left in the state folder by every server since 0.2.3: when it was done, then what was kept. */
 const MARKER = ".agent-renamed-zali";
 const TEMP = ".agent-rename-tmp";
+
+/** Did a server leave its marker here? */
+export function renamedBefore(stateRoot: string): boolean {
+  try {
+    return /^\d{4}-\d\d-\d\dT/.test(readFileSync(join(stateRoot, MARKER), "utf8"));
+  } catch {
+    return false;
+  }
+}
 
 export function canonicalAgentId(id: string): string {
   return id === OLD ? NEW : id;

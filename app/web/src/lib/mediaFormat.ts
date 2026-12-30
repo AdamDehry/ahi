@@ -1,8 +1,26 @@
 /** Shared formatting for media cards and the media panel. */
 import type { SyntheticEvent } from "react";
 
+/** Recordings still on this device (a voice note the gateway has not confirmed), by their outbox id. */
+const localMedia = new Map<string, string>();
+
+/** Point a media id at a local object URL, or (null) stop doing so and release it. */
+export function setLocalMedia(id: string, blob: Blob | null): void {
+  const had = localMedia.get(id);
+  if (blob && had) return;
+  if (had) URL.revokeObjectURL(had);
+  if (blob) localMedia.set(id, URL.createObjectURL(blob));
+  else localMedia.delete(id);
+}
+
+/** Release every local recording link (sign-out, or a different user): nothing of it stays playable. */
+export function clearLocalMedia(): void {
+  for (const url of localMedia.values()) URL.revokeObjectURL(url);
+  localMedia.clear();
+}
+
 export function mediaUrl(id: string): string {
-  return `/ui/media/${encodeURIComponent(id)}`;
+  return localMedia.get(id) ?? `/ui/media/${encodeURIComponent(id)}`;
 }
 
 /** Attachment-disposition URL: the server answers with the ORIGINAL name. */

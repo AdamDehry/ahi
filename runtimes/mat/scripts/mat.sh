@@ -20,7 +20,6 @@
 #                           [--project-root P] [--checkpoints L] [--handoff PATH]
 #   mat.sh --list | help | -h
 #
-# MAT Phase 2. Created 2026-06-28 by Zali (Claude Code).
 
 set -uo pipefail
 

@@ -35,6 +35,7 @@ import { ownerUserId } from "./users.js";
 //   may send `Origin: null` for packaged pages; if so, add the literal
 //   string `null` to GLASSES_ALLOWED_ORIGINS after verifying on-device.
 
+import { heldTurn } from "./app-next/turn.js";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -243,7 +244,8 @@ export function registerGlassesRoutes(
     let result: Awaited<ReturnType<typeof invokeAgent>>;
     try {
       result = await withBotSlot(GLASSES_BOT, () =>
-        invokeAgent({
+        heldTurn(user, GLASSES_BOT, HUD_HINT, (held) => invokeAgent({
+          ...held,
           chatId,
           botName: GLASSES_BOT,
           message: transcript,
@@ -251,8 +253,7 @@ export function registerGlassesRoutes(
           config,
           model: instance.config.model,
           telegramUser: GLASSES_USER_ID,
-          extraSystemHint: HUD_HINT,
-        }),
+        })),
       );
     } catch (err) {
       const busy = err instanceof ConcurrencyCapError;

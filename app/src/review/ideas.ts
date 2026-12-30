@@ -4,7 +4,7 @@
  * The vault's own rule: truth is the `- [ ]` / `- [x]` lines; Michael flips
  * them. A card:
  *
- *   ## 2026-06-20 — Mac/VPS → phone bridge
+ *   ## 2026-01-05 — A page for bookings
  *   **Tag:** product
  *   **Status:** parked
  *   …
@@ -26,6 +26,8 @@ export interface IdeaCard {
   tag: string | null;
   status: string | null;
   steps: Array<{ done: boolean; text: string }>;
+  /** What the card says in words, without its fields and steps. */
+  body: string;
   /** The first unticked step — what has to happen next. */
   next: string | null;
   /** All steps ticked, or status done/dropped. */
@@ -54,6 +56,7 @@ export function parseIdeas(text: string): IdeaCard[] {
   let cur: IdeaCard | null = null;
   const flush = () => {
     if (!cur) return;
+    cur.body = cur.body.trim();
     cur.next = cur.steps.find((s) => !s.done)?.text ?? null;
     cur.closed = (cur.status !== null && CLOSED_STATUS.has(cur.status)) || (cur.steps.length > 0 && cur.steps.every((s) => s.done));
     out.push(cur);
@@ -64,7 +67,7 @@ export function parseIdeas(text: string): IdeaCard[] {
     const card = CARD_RE.exec(line);
     if (card) {
       flush();
-      cur = { id: `idea-${card[1]}-${ideaSlug(card[2])}`, date: card[1], title: card[2].slice(0, 160), tag: null, status: null, steps: [], next: null, closed: false };
+      cur = { id: `idea-${card[1]}-${ideaSlug(card[2])}`, date: card[1], title: card[2].slice(0, 160), tag: null, status: null, steps: [], body: "", next: null, closed: false };
       continue;
     }
     if (!cur) continue;
@@ -80,6 +83,7 @@ export function parseIdeas(text: string): IdeaCard[] {
     }
     const step = STEP_RE.exec(line);
     if (step) cur.steps.push({ done: step[1] !== " ", text: step[2].slice(0, 200) });
+    else if (!/^#{3,}\s|^\*\*[^*]+:\*\*|^-{3,}$/.test(line) && cur.body.length < 2_000) cur.body += `${line}\n`;
   }
   flush();
   // Two cards with the same date + title: keep ids unique so a row never swallows another.

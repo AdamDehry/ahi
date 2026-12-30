@@ -12,14 +12,11 @@
  *     { v: 1, alg: "aes-256-gcm", kind, nonce, ct, tag }   (base64url fields)
  *
  * Key placement: VAULT_KEY_FILE, default ~/.config/ahi/vault/vault.key —
- *   deliberately NOT in the repo, NOT under ~/ai/state (the gateway's state
- *   dir), and NOT under ~/AHI, ~/.claude or ~/.secrets, which are the three
- *   roots the nightly restic job backs up (mission-control/scheduled/
- *   offsite-backup.sh). The ciphertext lives under the user's business root
- *   (~/business/owner/vault → ~/AHI/AHI_OS/state/owner/vault), which IS backed
- *   up. So: the backup holds the ciphertext and never the key. The owner keeps a
- *   copy of the key off the box (as with the restic password): box death
- *   without the key = vault death, by design.
+ *   deliberately NOT in the repo, NOT in the server's state folder and NOT under
+ *   the AHI folder, so that a backup of those holds the ciphertext (which lives
+ *   under <business root>/<person>/vault) and never the key. The owner keeps a
+ *   copy of the key somewhere else: a lost machine without the key = a lost
+ *   vault, by design.
  *
  * Fail closed: no key, an unreadable key, a key of the wrong length, a wrong
  * key, or a tampered envelope all throw VaultLocked. Nothing in this module
@@ -38,7 +35,7 @@ export class VaultLocked extends Error {
   }
 }
 
-export type EnvelopeKind = "ledger" | "token" | "doc" | "audit" | "secret";
+export type EnvelopeKind = "ledger" | "token" | "doc" | "audit" | "secret" | "app";
 
 export interface Envelope {
   v: 1;
@@ -67,7 +64,8 @@ export function loadKey(path = defaultKeyPath()): Buffer {
   } catch (err) {
     throw new VaultLocked(`key file unreadable: ${(err as Error).message}`);
   }
-  if ((st.mode & 0o077) !== 0) throw new VaultLocked(`key file ${path} is group/world readable — chmod 600 it`);
+  // Windows reports 0o666 for every file (access is ACLs, not mode bits), so the check would lock it forever there.
+  if (process.platform !== "win32" && (st.mode & 0o077) !== 0) throw new VaultLocked(`key file ${path} is group/world readable — chmod 600 it`);
   let raw: string;
   try {
     raw = readFileSync(path, "utf8").trim();

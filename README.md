@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="app/web/public/icon.svg" alt="AHI" width="104" height="104">
+  <img src="app/onboarding/build/icon.png" alt="AHI" width="104" height="104">
 </p>
 
 <h1 align="center">AHI</h1>
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/app-home.png" alt="The AHI home screen: “What can I take off your plate?”, with a message box and your team of agents" width="100%">
+  <img src="docs/images/app-home.png" alt="The AHI home screen: the conversation with Michael on one side and Today, with what needs you, on the other" width="100%">
 </p>
 
 ## What is AHI?
@@ -52,61 +52,52 @@ The `.blockmap` files and `ahi-skills.json` on the release page are for automati
 
 ## Setting up
 
-Open AHI Setup and it walks you through everything in about 10–15 minutes. No terminal, no code.
+Open AHI Setup and answer four screens. No terminal, no code. On your computer it takes about ten minutes, on a server of your own about half an hour, most of it waiting.
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/setup-1-welcome.png" alt="AHI Setup welcome screen asking for your name and a name for your space"><br>
-      <b>1. Welcome.</b> Tell AHI your name and name your space.
+      <img src="docs/images/setup-1-you.png" alt="The first screen: your name and your language"><br>
+      <b>1. You.</b> Tell AHI your name, in English or Hebrew.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/setup-2-workspace.png" alt="Choosing where AHI lives, with Personal, Work and AHI_OS folders"><br>
-      <b>2. Your workspace.</b> Choose a folder. AHI makes one home inside it with <b>Personal</b> and <b>Work</b>, plus a hidden system folder.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/setup-3-connect-claude.png" alt="Connecting Claude: install the official tool, sign in, check the connection"><br>
-      <b>3. Connect Claude.</b> Setup installs Claude's official tool and you sign in with your own account. AHI never sees your password.
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/setup-4-remote-access.png" alt="Optional remote access through a Cloudflare Tunnel"><br>
-      <b>4. Remote access — optional.</b> A private address so AHI opens on your phone, through Cloudflare. Skip it and add it later.
+      <img src="docs/images/setup-2-where.png" alt="The second screen: a server that is always on, or this computer"><br>
+      <b>2. Where AHI lives.</b> On this computer, free, or on a small server of your own at Hostinger that is always on. You buy the server from Hostinger and pay them; AHI sets it up.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/setup-5-your-key.png" alt="Your key, shown once, with Copy key and I’ve saved it buttons, and the Open AHI button"><br>
-      <b>5. Your key.</b> Shown once. Save it in your password manager — it's how you sign in to AHI.
+      <img src="docs/images/setup-3-ais.png" alt="The third screen: connect Claude or Codex"><br>
+      <b>3. Your AI.</b> Claude or Codex, either is enough. You sign in with your own account, in its maker's own program. AHI never sees your password.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/setup-6-home-ready.png" alt="Your home is ready: a summary of your setup"><br>
-      <b>6. Open AHI.</b> Click <b>Open AHI</b> and AHI opens right there, in its own window, already signed in.
+      <img src="docs/images/setup-4-ready.png" alt="The last screen: Open AHI, and a copy of the key to your accounts"><br>
+      <b>4. Ready.</b> Save a copy of the key to your accounts, then click <b>Open AHI</b>. On a server, point your phone's camera at the code and AHI opens there too.
     </td>
   </tr>
 </table>
 
-Along the way you can also add a voice and pick the services you'd like to connect. Both are optional, and you can come back to them anytime.
+Closed it midway? It goes on where you were. If you prefer the longer way, **Set it up step by step instead** opens eight smaller steps. A voice and phone access through your own domain are there too, any time later: tray menu, **Setup…**.
 
 Then just talk. Here is a morning with Michael:
 
 <p align="center">
-  <img src="docs/images/app-chat.png" alt="A conversation with Michael in AHI, planning the day" width="100%">
+  <img src="docs/images/app-chat.png" alt="AHI on a phone: a conversation with Michael, Today, and the list of what is connected" width="100%">
 </p>
 
-<sub>Screenshots use sample data (a person named Alex and a made-up key).</sub>
+<sub>Screenshots use sample data (a person named Alex).</sub>
 
 ## What you need
 
-- **A Claude account.** The agents think with Claude today. You sign in with your own account in Claude's official tool.
+- **One AI account of your own: Claude, or a ChatGPT plan with Codex.** Either is enough. You sign in inside its maker's official tool, you pay its maker, and AHI keeps no copy of the sign-in. With both linked, you choose for each agent, inside the message box.
 - **Optional:** an OpenAI, Cartesia, ElevenLabs or Google key for spoken replies and voice calls with any agent.
-- **Optional:** a Cloudflare account and a domain, for a private address to open AHI from your phone.
-- Gmail, Calendar, Drive, Telegram and more start unconnected. Link the ones you want during setup or later from **Connections**.
+- **To have AHI always on:** a Hostinger account and one of their KVM servers. Take 8 GB of memory if you can; the browser for your agents needs at least 4.
+- **Optional, if AHI lives on your computer:** a Cloudflare account and a domain, for a private address to open AHI from your phone.
+- Nothing else is needed. The menus show only what is connected; **Settings → What is set up** is where you link more.
 
 ## Your data
 
-Everything lives on your computer, in the folder you chose. Your agents' memory, your documents and your settings are files you own. AHI sends a conversation to the model you connected only when you talk to an agent, and it never sends your key or your files anywhere else.
+Everything lives in one place: the folder you chose on your computer, or your own server. Your agents' memory, your documents and your settings are files you own. AHI sends a conversation to the model you connected only when you talk to an agent, and it never sends your key or your files anywhere else.
 
 The agents' souls and library live in the hidden system folder (`AHI_OS`). They're readable files, nothing secret; to change how an agent works, ask Michael rather than editing them by hand.
 
@@ -114,10 +105,12 @@ The agents' souls and library live in the hidden system folder (`AHI_OS`). They'
 
 - After setup, the app *is* AHI: open it from the Start menu, the desktop or the dock and it starts quietly and opens signed in. Setup appears again only from the tray menu (**Setup…**).
 - Closing the window keeps AHI running in the tray (the menu bar on a Mac), so the browser and your phone keep working. AHI also starts when you log in; turn that off in the tray menu. **Quit AHI** in the tray menu really stops it.
+- **The key to your accounts** locks the mail, banks and apps you connect. It is made when you set AHI up and kept at `.config/ahi/vault/vault.key` in your home folder, or in that of the user `ahi` on a server. To use the copy you saved, put it back there under that name.
 - If AHI can't start, the window says why in plain words, with **Retry**.
-- **English or Hebrew:** pick the language in **Settings → Language** (or on setup's first screen). In Hebrew the whole app reads right to left, and the agents answer in Hebrew unless you write to them in another language.
-- **Staying up to date:** open **Settings → Updates**. AHI tells you when a newer release is out. New and improved skills install with **Update skills** (anything they replace is kept in `AHI_OS/skills/_backup/`); a newer AHI itself comes as a new AHI Setup from the same release page. Your folder and memory stay.
-- The agents run on Claude for now. Other providers can be connected in setup, and will be able to run agents in a later version.
+- **English or Hebrew:** pick the language in **Settings → Appearance** (or on setup's first screen). In Hebrew the whole app reads right to left, and the agents answer in Hebrew unless you write to them in another language.
+- **Staying up to date:** open **Settings → Status**. AHI tells you when a newer release is out. New and improved skills install with **Update skills** (anything they replace is kept in `AHI_OS/skills/_backup/`); a newer AHI itself comes as a new AHI Setup from the same release page. Your folder and memory stay. On a server of your own, AHI cannot renew itself in this version yet.
+- The agents run on Claude or Codex. Gemini can be linked, but agents cannot work on it in this version yet. With Codex alone, a few small helpers that are written for Claude stay quiet: the one-line notes on mail, drafted mail replies, a call told in short, and routines sorting themselves into categories. A line that needs Claude's own limits on an agent's tools (phone calls from outside) needs Claude too.
+- **Updating from 0.2.7 or before?** AHI opens in its new design and shows you once where things moved. For two weeks you can go back to the old view: **Settings → Status → Use the old view**.
 
 ---
 

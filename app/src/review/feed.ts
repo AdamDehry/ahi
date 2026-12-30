@@ -35,6 +35,7 @@ import type { ReviewItem } from "./types.js";
 import type { BriefFile, BriefHeader } from "./brief-header.js";
 import type { IdeasRead } from "./ideas.js";
 import type { LaunchEntry } from "./launches.js";
+import type { Built } from "./built.js";
 
 export type FeedKind = "needs_you" | "parked" | "idea";
 export type FeedStatus =
@@ -70,6 +71,8 @@ export interface StartInfo {
   /** Why not (shown under the shaded button), or null. */
   why: string | null;
   brief: StartBrief | null;
+  /** The build this brief became: it is never started a second time from here. */
+  built?: Built | null;
   launch: { id: string; state: LaunchEntry["state"]; build_id: string | null; error: string | null; requested_at: string } | null;
 }
 
@@ -145,6 +148,8 @@ export interface FeedInput {
   holds: HoldFile[];
   briefs: BriefFile[];
   ideas: IdeasRead;
+  /** Brief path → the build it became. */
+  built?: ReadonlyMap<string, Built>;
   launches: LaunchEntry[];
   /** Registry rows for idea-/brief- ids (what the feed showed before). */
   registry: FeedRegistryRow[];
@@ -214,6 +219,11 @@ export function deriveFeed(input: FeedInput): FeedView {
     if (launch?.state === "pending") return { start: { ok: false, why: "starting…", brief: sb, launch: lp }, status: "starting" };
     if (launch?.state === "started" && launch.build_id && runningIds.has(launch.build_id)) {
       return { start: { ok: false, why: `running as ${humanize(launch.build_id)}`, brief: sb, launch: lp }, status: "running" };
+    }
+    const built = input.built?.get(brief.path);
+    if (built) {
+      const why = built.state === "running" ? "it is being built already" : built.state === "done" ? "it was built already" : "it was started once and stopped; open that build to start it again";
+      return { start: { ok: false, why, brief: sb, built, launch: lp }, status: null };
     }
     const byName = runningNames.get(sb.name.toLowerCase());
     if (byName) return { start: { ok: false, why: `already running (started by hand) — ${humanize(byName)}`, brief: sb, launch: lp }, status: null };

@@ -1,5 +1,5 @@
 /**
- * retrieval-passages-lex.ts — BM25 over passages (H-045).
+ * retrieval-passages-lex.ts — BM25 over passages.
  *
  * The vector passage layer took detail recall from 0/26 to 13/26. Seven of the
  * thirteen remaining misses are opaque identifiers: process IDs, event IDs,

@@ -4,7 +4,7 @@ version: 1
 updated: 2026-11-03
 summary: Short films and series, made with the owner step by step — script interview, cast and sets as stills, timed multi-shot takes, edit
 owner: avi
-sources: METHOD v2 (a Torah film project, 28 Oct 2026, 30+ tutorials) · Higgsfield "I Made a Viral AI Short Film From Scratch" (CHHH8tNioSc, 14 Jul 2026)
+sources: our own film method (30+ tutorials) · Higgsfield "I Made a Viral AI Short Film From Scratch" (CHHH8tNioSc, 14 Jul 2026)
 ---
 
 # FILM — the guide
@@ -59,7 +59,7 @@ About 95% of the spend comes after lock 4. Draft first, final only for winners.
 - **Never ask for "a script".** Give the idea in one line and ask to *expand* it; let the interview run:
   runtime, settings, tone, twists. "Nothing good comes out of one lazy request" [CHHH8tNioSc 04:42–05:10].
   On a call this is just the conversation: Avi asks the owner the questions.
-- For a sourced script (the Torah films) the beats are fixed by the manuscript; what we name is the feeling.
+- For a sourced script the beats are fixed by the manuscript; what we name is the feeling.
 - **Beat sheet, per scene:** three sentences of feeling; per beat, the mood and the turn; what each character
   wants from the other and where the feeling lives (eyes, voice, hands); what they must not do.
 - **Exact lines, word for word.** Shorten what's awkward spoken; numbers and names in words; pauses written in.
@@ -94,7 +94,7 @@ stranger" [CHHH8tNioSc 06:47]. Grey background: "the win rate is much higher… 
   paragraph naming the shared features.
 - **One high-contrast signature per character** that survives any light (a beard and a striped cloak; a kohl
   wing and a gold collar). Minor characters too, or their faces drift.
-- **Voice:** one library voice per character for the whole film (The owner, 10/28: no human recordings), seeded into
+- **Voice:** one library voice per character for the whole film (no human recordings), seeded into
   the video element; a phonetic description carried word for word. Seedance's auto-voice only for extras.
 - **Test-animate before locking.** Plastic skin and dead hair show only in motion.
 - *Studio:* sheet passes as `gpt-image` jobs, n 2–4, refs = the identity source; the erase pass as a 1-option
@@ -175,7 +175,7 @@ speaker) · POSITIVE LOCKS (what must stay true, said positively) · OUTPUT (dur
 ```
 Source: the skill output read on screen [CHHH8tNioSc 25:47–25:57] and METHOD §8.1.
 
-- **Engines and money** (Higgsfield credits ≈ $0.053 at top-up, measured 10/28):
+- **Engines and money** (Higgsfield credits ≈ $0.053 at top-up when measured):
   - dialogue and acting: Seedance 2.5 — draft 480p 3/s, 720p 7/s, final 1080p 16/s;
   - hero wides and fast action: Seedance 2.0 native 4K, 22/s (15 s × 4 takes = 1,320);
   - cheap dialogue drafts, B-roll: Kling 3.0, 2/s.
@@ -213,7 +213,7 @@ Source: the skill output read on screen [CHHH8tNioSc 25:47–25:57] and METHOD �
 ## 10. Edit, grade, deliver 🔒5 🔒6
 
 - **Draft cut** can be assembled in Cinema Studio's own Project Timeline (video + audio rows, colour-coded
-  scenes) [CHHH8tNioSc 13:57, 34:57] — fast for lock 5. **Finals** in DaVinci Resolve on the owner's Mac.
+  scenes) [CHHH8tNioSc 13:57, 34:57] — fast for lock 5. **Finals** in an editor such as DaVinci Resolve.
 - Cut each scene from the best passages of several takes; cut on movement; regenerate missing coverage mid-edit.
 - Hard cuts by default; transitions are designed into the generation (the explosion that carries to the next
   world; the sandstorm that swallows the frame; the fall that lands on the couch) [CHHH8tNioSc 18:13–19:43].
@@ -244,14 +244,14 @@ morphing props) · Cost (ledger updated, each job priced before it was sent).
 | Researching a new tutorial | skill `youtube-lessons` (read frames: transcripts loop) |
 | Long batches (a scene's takes, renders) | a Foreman build via Michael → a folder card (`scripts/studio.mjs decision`) |
 
-## Budget per finished minute (measured prices, 10/28)
+## Budget per finished minute (measured prices)
 
 Stills ≈60–100 · drafts at 480p ≈1,100 · finals at 1080p ≈1,450 · native-4K wides ≈500 · extends and repairs
 ≈300 → **≈3,400–3,500 credits ≈ $180–185 a finished minute**, plus ≈200 credits per main character once.
 Benchmarks: Higgsfield's 30 s commercial ≈2,100 credits; the Higgsfield viral short at 4K throughout ≈33–40k
 credits by our count.
 
-## What the Higgsfield "Viral AI Short Film" tutorial changed (diff, 11/03)
+## What the Higgsfield "Viral AI Short Film" tutorial changed
 
 Research note: the film project's `research/videos/CHHH8tNioSc.md`
 (every contact sheet read; 25 minutes of Stage-3 narration are lost to a transcription loop, so Stage 3 comes
@@ -261,7 +261,7 @@ from on-screen text).
 and Elements; timed multi-shot house prompts with OPTICS/CAMERA/AUDIO/locks; both sides of the location;
 native Seedance dialogue; numbered fixes in one chat; costume states with validity windows; the 180° axis as a
 written rule; annotated references; an extras sheet; Soul Cinema for the raw pass, GPT Image 2 for the edit.
-Most of this was folded into that project's METHOD on 10/28 — but never into a project-agnostic guide, and the
+Most of this was folded into that project's METHOD — but never into a project-agnostic guide, and the
 canonical `avi-video-pipeline` skill still teaches the April fal-only method. **This guide is that fold.**
 
 **Adds, folded now:**
@@ -284,5 +284,5 @@ to open them — they would replace our reconstruction of the skill's format wit
 
 ## Changelog
 
-- **v1 · 2026-11-03** — first canonical film guide. Generalised from METHOD v2 (a Torah film project, 10/28) and folded the
+- **v1** — first canonical film guide. Generalised from our own film method and folded the
   Higgsfield viral short-film tutorial (CHHH8tNioSc); restructured around the live studio loop.

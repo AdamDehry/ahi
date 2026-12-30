@@ -84,6 +84,6 @@ One data model, two renderers (HTML and PDF), the same fonts in both, and tests 
 
 ## Changelog
 
-- `2026-11-19` — first version, from the SheetPal phase-1 build.
+- `2026-11-19` — first version.
 - `2026-11-19` — 1.1.0: twinning an existing HTML sheet (lay out in CSS pixels, scale once, spacing in the model),
-  JPEG photos, the print-view fit check, tracked-text wrapping. From the SheetPal merge build.
+  JPEG photos, the print-view fit check, tracked-text wrapping.

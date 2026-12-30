@@ -56,7 +56,7 @@ export class MockProvider implements VaultProvider {
     if (!inst) throw new ProviderError("link-failed", "unknown public token");
     const access_token = `access-mock-${createHash("sha256").update(input.payload).digest("hex").slice(0, 16)}`;
     this.live.set(access_token, { name: inst.name, accounts: inst.accounts.map((a) => ({ ...a })) });
-    return { access_token, provider_item_id: `item-${access_token.slice(-6)}`, institution: inst.name, accounts: inst.accounts.map((a) => ({ ...a })) };
+    return { access_token, provider_item_id: `item-${access_token.slice(-6)}` };
   }
 
   async refresh(access_token: string): Promise<{ accounts: ProviderAccount[]; institution: string | null }> {

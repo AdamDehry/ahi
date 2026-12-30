@@ -1,6 +1,6 @@
 # Onboarding implementation decisions
 
-November 3, 2026. All decisions apply to this branch’s downloadable setup app. Nothing is merged, deployed, pushed, restarted or connected to the owner’s production installation.
+These decisions are about the downloadable setup app.
 
 | Decision | Choice and reason | Swappable boundary / consequence |
 | --- | --- | --- |

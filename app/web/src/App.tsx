@@ -1,17 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { actions, availableBots, handleServerEvent, takeNavResume, useAppState } from "./store";
-import { fetchSession, fetchMessages } from "./lib/api";
-import { WsClient, type ConnectionStatus } from "./lib/ws";
+import { actions, availableBots, takeNavResume, useAppState } from "./store";
+import { getFresh } from "./lib/api";
+import { isSetUp } from "./lib/setup";
+import { checkSession } from "./lib/session";
+import { startGatewayLink } from "./lib/gatewayLink";
+import { deepen, takeDeleted } from "./lib/useGateway";
 import { RESTART_GRACE_MS } from "./lib/connection";
 import { flushOutbox, initOutboxTriggers } from "./lib/outbox";
-import { confirmVoiceReceipt, drainVoiceOutbox, initVoiceOutbox } from "./lib/voice-outbox";
-import {
-  dispatchVoiceEvent,
-  registerVoiceWs,
-  pushVoiceFrame,
-  hasVoiceListeners,
-} from "./lib/voicebus";
-import Login from "./components/Login";
+import { drainVoiceOutbox, initVoiceOutbox } from "./lib/voice-outbox";
 import { AgentList } from "./components/Sidebar";
 import Thread from "./components/Thread";
 import Composer from "./components/Composer";
@@ -23,8 +19,11 @@ import FilesView from "./views/FilesView";
 import Settings from "./views/Settings";
 import { ReviewDetail } from "./views/Review";
 import { BuildDetail } from "./views/Builds";
-import { fetchWaitingCount } from "./lib/review";
-import { buildUrl, fetchBuildsAttention, fetchGatewayBuild, type BuildDetail as BuildDetailShape } from "./lib/builds";
+import { fetchReview, fetchWaitingCount, REVIEW_HELD } from "./lib/review";
+import { readHeld } from "./lib/held";
+import { FEED_URL } from "./lib/feed";
+import { SCHEDULE_URL } from "./lib/schedule";
+import { BUILDS_URL, buildUrl, fetchBuildsAttention, fetchGatewayBuild, type BuildDetail as BuildDetailShape } from "./lib/builds";
 import AttentionBar from "./components/AttentionBar";
 import { IconBack, IconGear, IconReview } from "./components/icons";
 import ToastHost from "./components/Toast";
@@ -321,94 +320,24 @@ function MobileSettings() {
 
 export default function App() {
   const state = useAppState();
-  const wsRef = useRef<WsClient | null>(null);
   const isMobile = useIsMobile();
 
   // Session probe — runs once. The cached snapshot may already be painting
   // real content; this either confirms it (cookie valid) or drops to login.
   useEffect(() => {
-    fetchSession().then((user) => actions.sessionResolved(user));
+    void checkSession();
   }, []);
 
   // WS lifecycle — one connection while authenticated. The server replays
   // session + last-100 history on every (re)connect.
-  const authed = !!state.user && state.sessionChecked;
+  // A user remembered from the last visit counts at once: the socket (which checks the sign-in itself),
+  // the open thread and the page reads do not wait a round trip for the session probe. If the probe then
+  // says signed out, the user goes, and all of this stops with it.
+  // One connection for each person: somebody else signing in, here or in another tab, gets a new one.
+  const authed = state.user?.userId ?? null;
   useEffect(() => {
     if (!authed) return;
-    let seenOpen = false;
-    let lastStatus: ConnectionStatus | null = null;
-    const ws = new WsClient({
-      onEvent: (ev) => {
-        // ACK/replay protocol (AUDIT.md §2.4): confirm queued deliveries so
-        // the server stops replaying them on reconnect.
-        const deliveryId = (ev as { deliveryId?: string }).deliveryId;
-        if (ev.type === "message" && deliveryId) ws.send({ type: "ack", deliveryId });
-        // A stored message echoing its clientMessageId back is PROOF the
-        // gateway holds it — the second of the voice outbox's two confirmation
-        // channels, and the one that covers an upload whose HTTP response
-        // never arrived (the gateway broadcasts before it responds).
-        if (ev.type === "message") {
-          const echoed = (ev as { meta?: { clientMessageId?: string } }).meta?.clientMessageId;
-          if (echoed) void confirmVoiceReceipt(echoed);
-        }
-        // Voice family → the recorder/TTS bus (3d2#6). `stream-` rides along
-        // because the voice layer needs the agent's text as it generates: the
-        // karaoke line takes its TIMING from the synthesiser but its
-        // punctuation and capitalisation from what the agent actually wrote.
-        // handleServerEvent still runs, so the chat thread is unaffected.
-        if (
-          typeof ev.type === "string" &&
-          (ev.type.startsWith("voice-") ||
-            ev.type.startsWith("stt-") ||
-            // `stream-` only while a call is actually listening: these fire for
-            // every token of every ordinary chat reply, and with voice mode off
-            // this path must stay exactly as cheap as it was before.
-            (ev.type.startsWith("stream-") && hasVoiceListeners()))
-        ) {
-          dispatchVoiceEvent(ev as Parameters<typeof dispatchVoiceEvent>[0]);
-        }
-        const meta = (ev as { meta?: { turnId?: string; voiceSession?: unknown } }).meta;
-        const isLiveVoiceTurnMessage =
-          ev.type === "message" && !!meta?.turnId && !meta.voiceSession && hasVoiceListeners();
-        if (!isLiveVoiceTurnMessage) handleServerEvent(ev);
-      },
-      // Voice-mode TTS PCM. Straight to the audio scheduler — no state, no
-      // render. A frame that waited on React would already be late.
-      onBinary: (data) => {
-        if (data instanceof ArrayBuffer) pushVoiceFrame(data);
-      },
-      onRestart: () => actions.setRestarting(Date.now()),
-      // A live call reconnects on a short backoff (always-on, slice 1).
-      urgent: () => hasVoiceListeners(),
-      onStatus: (status) => {
-        const isReconnectOpen = status === "open" && seenOpen && lastStatus !== "open";
-        actions.setConnection(status);
-        if (isReconnectOpen) actions.reconcileStreamsAfterReconnect();
-        if (status === "open") seenOpen = true;
-        lastStatus = status;
-        // A live call cannot outlive its socket: the gateway tears the voice
-        // session down on close, so a reconnect lands on a socket with no
-        // call on it and the screen would wait for a reply that can never
-        // arrive. Tell the voice layer, which ends the call honestly (R4-3).
-        // Gated on there being a call at all, so ordinary reconnects on the
-        // chat path stay exactly as cheap as they were.
-        if (status !== "open" && hasVoiceListeners()) {
-          dispatchVoiceEvent({ type: "voice-connection-lost" });
-        }
-        // Back: the voice layer resumes its call by id (always-on, slice 1).
-        if (isReconnectOpen && hasVoiceListeners()) {
-          dispatchVoiceEvent({ type: "voice-connection-open" });
-        }
-      },
-    });
-    wsRef.current = ws;
-    registerVoiceWs(ws);
-    ws.connect();
-    return () => {
-      registerVoiceWs(null);
-      ws.close();
-      wsRef.current = null;
-    };
+    return startGatewayLink();
   }, [authed]);
 
   // A planned restart shows RESTARTING for at most 90 s; past that the normal
@@ -451,8 +380,7 @@ export default function App() {
   // history frame only carries the last 100 across all bots.
   useEffect(() => {
     if (!authed || !activeBot || state.deepened[activeBot]) return;
-    actions.markDeepened(activeBot);
-    fetchMessages(activeBot, 200).then((msgs) => actions.mergeMessages(msgs));
+    void deepen(activeBot);
   }, [authed, activeBot, state.deepened]);
 
   // Esc closes the Settings overlay from anywhere.
@@ -524,6 +452,17 @@ export default function App() {
     const t = setTimeout(() => actions.watchShip(null), 15_000);
     return () => clearTimeout(t);
   }, [state.shipWatch, state.shipLive?.result]);
+
+  // Have the main pages' data in hand before they are opened: read once, a moment after the app is up, so
+  // the first visit shows at once too. Admin pages only (the others need no request or hold their own).
+  useEffect(() => {
+    if (!authed || !isAdmin || state.connection !== "open") return;
+    const t = setTimeout(() => {
+      for (const [part, url] of [["builds", BUILDS_URL], ["builds", FEED_URL], ["calendar", SCHEDULE_URL]] as const) if (isSetUp(part)) readHeld(url, () => getFresh(url), () => {});
+      if (isSetUp("review")) readHeld(REVIEW_HELD, () => fetchReview(false), () => {});
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [authed, isAdmin, state.connection]);
 
   // Hash routes (B7) — #builds, #builds/<id>, #whatsapp, #whatsapp/<key> — so
   // the day-close links and a push tap land on the right screen.
@@ -598,32 +537,33 @@ export default function App() {
     return startHistorySync();
   }, [authed]);
 
-  // Outbox: flush whenever the WS comes (back) up, and on browser 'online'.
-  useEffect(() => initOutboxTriggers(), []);
+  // Outbox: flush whenever the WS comes (back) up, on browser 'online', and when a message becomes sendable.
   useEffect(() => {
-    if (state.connection === "open") flushOutbox();
+    if (!authed) return;
+    return initOutboxTriggers();
+  }, [authed]);
+  useEffect(() => {
+    if (state.connection !== "open") return;
+    flushOutbox();
+    void takeDeleted();
   }, [state.connection]);
 
   // Voice outbox: same triggers, plus its own 'online' / foreground wiring and
   // an immediate drain on app open (initVoiceOutbox). Mounted for an
   // authenticated session only — an unauthenticated drain would spend every
   // queued note's attempt on a guaranteed 401.
+  // Whose notes they are is the confirmed sign-in, not the remembered one: wait for the session check.
+  const confirmedUser = state.sessionChecked ? state.user?.userId ?? null : null;
   useEffect(() => {
-    if (!authed) return;
+    if (!confirmedUser) return;
     return initVoiceOutbox();
-  }, [authed]);
+  }, [confirmedUser]);
   useEffect(() => {
-    if (authed && state.connection === "open") void drainVoiceOutbox();
-  }, [authed, state.connection]);
+    if (confirmedUser && state.connection === "open") void drainVoiceOutbox();
+  }, [confirmedUser, state.connection]);
 
-  if (!state.sessionChecked && !state.user) {
-    // Cold start, no cache: neutral shell (avoids login flash if the cookie is valid).
-    return <div className="app-shell app-shell-loading" />;
-  }
-
-  if (!state.user) {
-    return <Login />;
-  }
+  // Signed out: the front door stands in its place (main.tsx).
+  if (!state.user) return null;
 
   // The live call sits FIRST in both layouts, at the same place in the tree,
   // so crossing the phone/desktop width (an iPhone turned to landscape, a
@@ -634,7 +574,9 @@ export default function App() {
     return (
       <>
         <CallHost />
-        <MobileApp />
+        {/* Keyed by who is signed in: a different user gets every page fresh, with nothing a page of the
+            user before still held in its own state. */}
+        <MobileApp key={state.user.userId} />
         <ScheduleHost />
         <ToastHost />
       </>
@@ -646,7 +588,7 @@ export default function App() {
     {/* The live call, above every view (call-minimize-pill): a view change
         cannot unmount it, and minimized it is the pill in the corner. */}
     <CallHost />
-    <DesktopShell>
+    <DesktopShell key={state.user.userId}>
       <AttentionBar />
       <RedesignBody activeBot={activeBot} chat={(bot) => <ChatPane bot={bot} />} />
     </DesktopShell>

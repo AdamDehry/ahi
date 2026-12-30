@@ -2,7 +2,7 @@
  * ledger.ts — read-only view of the foreman build ledger for digests.
  *
  * Source: <builds dir>/<build_id>/meta.json + events.jsonl, written by the
- * foreman (default ~/AHI/AHI_OS/foreman/builds, REVIEW_FOREMAN_BUILDS_DIR to
+ * foreman (default <AI root>/foreman/builds, REVIEW_FOREMAN_BUILDS_DIR to
  * move it). Event timestamps are epoch SECONDS. A build's state is its last
  * `status:*` event; no status event = still running.
  *
@@ -10,7 +10,7 @@
  * with one build missing beats no digest.
  */
 import { existsSync, readdirSync, readFileSync } from "fs";
-import { homedir } from "os";
+import { osPath } from "../ai-root.js";
 import { join, resolve } from "path";
 
 export interface BuildSummary {
@@ -23,12 +23,18 @@ export interface BuildSummary {
   stateAt: Date | null;
   /** Newest event of any kind — a "running" build quiet for days is stale. */
   lastEventAt: Date | null;
+  /** The last order sent to it, or the last time it was reopened: what makes a round after an end a real one. */
+  resumedAt?: Date | null;
   /** The last status event's detail ("never launched; …", "corrective close by Michael: …"). */
   stateDetail?: string | null;
   /** A `superseded` event: the run was replaced; `by` is the successor build id when the detail names one. */
-  superseded?: { at: Date | null; by: string | null } | null;
+  superseded?: { at: Date | null; by: string | null; /** That run finished. */ done?: boolean } | null;
   /** The `started` event — absent for a run that never launched. */
   startedAt?: Date | null;
+  /** The owner's last answer to a question of it reached the builder at… */
+  answeredAt?: Date | null;
+  /** The brief it was started from (briefs/<this>.md), as its first words name it. */
+  brief?: string | null;
   /** meta.json `runtime`: "claude" | "codex" (absent on old builds = claude). */
   runtime?: string | null;
 }
@@ -46,9 +52,12 @@ export function runGroupKey(name: string): string {
   }
 }
 
+/** A build's title without its code: "B-12 new sign-in page" → "new sign-in page". The code has its own place beside it. */
+export const withoutCode = (title: string): string => title.replace(/^[BCF]-\d+\b[\s:·–-]*/, "");
+
 export function defaultForemanBuildsDir(): string {
   const override = process.env.REVIEW_FOREMAN_BUILDS_DIR;
-  return override ? resolve(override) : resolve(homedir(), "AHI/AHI_OS/foreman/builds");
+  return override ? resolve(override) : osPath("foreman/builds");
 }
 
 const ID_PATTERN = /^(\d{8})-(\d{6})-(.+)$/;
@@ -102,6 +111,12 @@ export function readBuilds(
   return out.sort((a, b) => a.created.getTime() - b.created.getTime());
 }
 
+/** One build by its id, whatever its age or state. */
+export function readBuild(dir: string | null, id: string): BuildSummary | null {
+  const m = /[\\/]/.test(id) ? null : ID_PATTERN.exec(id);
+  return dir && m && existsSync(join(dir, id)) ? readOne(dir, id, m) : null;
+}
+
 const SUCCESSOR = /\b(\d{8}-\d{6}-[a-z0-9][a-z0-9._-]*)/i;
 
 function readOne(dir: string, id: string, m: RegExpExecArray): BuildSummary | null {
@@ -118,26 +133,40 @@ function readOne(dir: string, id: string, m: RegExpExecArray): BuildSummary | nu
     let lastEventAt: Date | null = null;
     let superseded: BuildSummary["superseded"] = null;
     let startedAt: Date | null = null;
+    let resumedAt: Date | null = null;
+    let answeredAt: Date | null = null;
     const evPath = join(dir, id, "events.jsonl");
     if (existsSync(evPath)) {
       const lines = readFileSync(evPath, "utf8").split("\n").filter(Boolean);
       const tail = /"ts":\s*(\d+)/.exec(lines[lines.length - 1] ?? "");
       if (tail) lastEventAt = new Date(Number(tail[1]) * 1000);
       for (const line of lines) {
-        if (!line.includes('"status:') && !line.includes('"superseded"') && !line.includes('"started"')) continue;
+        if (!line.includes('"status:') && !line.includes('"superseded"') && !line.includes('"started"') && !line.includes('"steer"') && !line.includes('"answered"')) continue;
         try {
           const ev = JSON.parse(line) as { ts?: number; type?: string; detail?: unknown };
           const at = typeof ev.ts === "number" ? new Date(ev.ts * 1000) : null;
           const detail = typeof ev.detail === "string" ? ev.detail : "";
           if (typeof ev.type === "string" && ev.type.startsWith("status:")) {
             state = ev.type.slice("status:".length).split(" ")[0].replace(/[^a-z-]/g, "") || "changed";
+            if (state === "active") {
+              state = "running";
+              resumedAt = at;
+              superseded = null; // reopened: it is not replaced any more
+            }
             stateAt = at;
             stateDetail = detail || null;
+            // Closed by hand later on: "never launched (login expired); superseded by <build> (done)".
+            const by = /\bsuperseded by\b/i.test(detail) ? SUCCESSOR.exec(detail)?.[1] : null;
+            if (by && by !== id) superseded = { at, by, done: /\(done\)/i.test(detail) };
           } else if (ev.type === "superseded") {
             const by = SUCCESSOR.exec(detail)?.[1] ?? null;
             superseded = { at, by: by && by !== id ? by : null };
+          } else if (ev.type === "steer") {
+            resumedAt = at;
           } else if (ev.type === "started" && !startedAt) {
             startedAt = at;
+          } else if (ev.type === "answered") {
+            answeredAt = at;
           }
         } catch {
           /* skip a torn line */
@@ -152,9 +181,12 @@ function readOne(dir: string, id: string, m: RegExpExecArray): BuildSummary | nu
       state,
       stateAt,
       lastEventAt,
+      resumedAt,
       stateDetail,
       superseded,
       startedAt,
+      answeredAt,
+      brief: typeof meta.prompt === "string" ? (/\bbriefs\/([\w.-]+?)\.md\b/.exec(meta.prompt)?.[1] ?? null) : null,
       runtime: typeof meta.runtime === "string" && meta.runtime ? meta.runtime : null,
     };
   } catch {

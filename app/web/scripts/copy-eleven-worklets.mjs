@@ -16,7 +16,7 @@ mkdirSync(out, { recursive: true });
 // The package exports "./worklets/*" (not its package.json).
 // Written fresh, not copied: node_modules here can be hard links into a shared
 // read-only cache, and copyFile kept that 0444 mode, so the NEXT build's copy
-// over it failed with EACCES (10/22). Remove, then write the bytes (mode 0644).
+// over it failed with EACCES. Remove, then write the bytes (mode 0644).
 for (const f of ["rawAudioProcessor.js", "audioConcatProcessor.js"]) {
   const dest = join(out, f);
   rmSync(dest, { force: true });

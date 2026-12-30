@@ -1,5 +1,5 @@
 /* ============================================================================
-   the owner's walkthrough 11/03, item 3 — typography one-for-one with FINAL.
+   Typography one-for-one with FINAL.
    Every value here is the prototype's COMPUTED style at 1440×900 (redesign/tools/typeaudit.mjs
    matches the same copy in both apps and diffs size, weight, spacing, colour, opacity, card).
    Loaded after pages.css; selectors are scoped under .rd-app so lazy page CSS can't undo them.
@@ -33,7 +33,7 @@
 .rd-app .rd-canvas .rd-btn.rd-btn-accent { background: var(--accent); }
 .rd-app .rd-tabs { background: var(--rd-well); }
 .rd-app .rd-page[data-page="connections"] .rd-tabs { background: var(--surface); }
-.rd-app .rd-page[data-page="connections"] .rd-find { background: var(--surface); } /* walkthrough round 3: filled like the tabs and buttons beside it */
+.rd-app .rd-page[data-page="connections"] .rd-find { background: var(--surface); } /* filled like the tabs and buttons beside it */
 .rd-app .rd-page:is([data-page="team"], [data-page="connections"]) .rd-btn { font-size: 12px; }
 .rd-app .rd-tab { font-size: 12px; font-weight: 400; padding: 9px 15px; min-height: 36px; }
 
@@ -52,7 +52,7 @@
 .rd-app .rd-card-who { font-size: 9px; }
 .rd-app .rd-link-action { font-size: 11px; font-weight: 550; }
 .rd-app .rd-moving .rd-card-top h3 { font-size: 12px; }
-.rd-app .rd-moving li button > span { font-size: 12px; font-weight: 500; }
+.rd-app .rd-moving-text { font-size: 12px; font-weight: 500; }
 .rd-app .rd-moving li small { font-size: 10px; }
 .rd-app .rd-team-foot > span:not(.rd-team-stack) { font-size: 8px; }
 

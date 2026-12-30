@@ -150,10 +150,9 @@ function noteSeam(s: StreamPlayback, atSec: number, queuedSec: number, insertedS
   });
 }
 
-/* ── Playback telemetry (part three) ──────────────────────────────
-   Twice on 10/13 the first reply of a call lost audio the server had
-   rendered and sent: the gateway log proves every sentence went out, and the
-   app's own record shows the text settled whole, so nothing in the server's
+/* ── Playback telemetry ──────────────────────────────
+   The first reply of a call can lose audio the server had rendered and sent:
+   every sentence went out, and the text settled whole, so nothing in the server's
    view can say where the sound went. These lines are the app's view: each
    time queued audio is silenced and why, how much was still unplayed, the
    audio context's state changes and output-device changes, and what a turn
@@ -246,10 +245,47 @@ export function checkVoiceClock(wallMs: number = Date.now()): void {
   const drift = now.ctx - prev.ctx - wall;
   const queued = unplayedSec(s);
   if (drift > 0.25 && queued > 0) {
+    leftOut();
     report("clock-jump", { aheadSec: Number(drift.toFixed(2)), unplayedSec: Number(queued.toFixed(2)), ctxState: s.ctx.state });
   } else if (drift < -0.5 && queued > 0 && s.ctx.state === "running") {
     report("clock-stall", { behindSec: Number((-drift).toFixed(2)), unplayedSec: Number(queued.toFixed(2)) });
   }
+}
+
+/* ── What was really played ───────────────────────────────────────────────
+   A spoken yes counts only when the question before it was played to its last word, and only this page knows
+   that: the gateway sends speech far ahead of its sound. So for the speech on air it tells, a few times a
+   second and when the queue runs dry, up to which second it played with nothing left out. */
+const TELL_EVERY_MS = 200;
+/** The speech on air by the gateway's number: the second its unbroken stretch begins at, and how much of it has come. */
+let run: { lane: number; from: number; got: number } | null = null;
+let toldAt = 0;
+/** Played, and not told yet. */
+let untold: { lane: number; from: number; sec: number } | null = null;
+
+function played(mine: NonNullable<typeof run>, from: number, sec: number): void {
+  // Something of it was left out since: this frame belongs to an older stretch.
+  if (run !== mine || mine.from !== from) return;
+  untold = { lane: mine.lane, from, sec };
+  if (Date.now() - toldAt >= TELL_EVERY_MS || !stream?.sources.size) tellPlayed();
+}
+
+function tellPlayed(): void {
+  if (!untold) return;
+  const what = untold;
+  untold = null;
+  toldAt = Date.now();
+  try {
+    activeWs?.send({ type: "voice-played", ...what });
+  } catch {
+    /* untold: the question stays on the screen */
+  }
+}
+
+/** All that had come of it by now does not count as played: some of it was thrown away. */
+function leftOut(): void {
+  tellPlayed();
+  if (run) run.from = run.got;
 }
 
 let deviceWatch = false;
@@ -391,7 +427,7 @@ export function pushVoiceFrame(pcm: ArrayBuffer): void {
   if (!s) return;
   // After a cut, the old reply's frames still in flight are dropped — see
   // `cutUntilNextTurn`. The next turn's `voice-tts-start` reopens the gate.
-  if (cutUntilNextTurn) return;
+  if (cutUntilNextTurn) return leftOut();
   resumeIfSuspended(s);
 
   // s16le means two bytes per sample. An odd-length buffer is a truncated
@@ -430,7 +466,11 @@ export function pushVoiceFrame(pcm: ArrayBuffer): void {
   s.cursor += buf.duration;
   s.turnScheduledSec += buf.duration;
   s.sources.add(src);
-  src.onended = () => s.sources.delete(src);
+  const mine = run, from = run?.from ?? 0, upTo = run ? (run.got += buf.duration) : 0;
+  // A source that was stopped ends too, but is not among them any more.
+  src.onended = () => {
+    if (s.sources.delete(src) && mine) played(mine, from, upTo);
+  };
 }
 
 /**
@@ -477,6 +517,8 @@ export function noteVoiceDoorDown(wallMs: number = Date.now()): void {
 export function takeVoiceDoorReport(wallMs: number = Date.now()): { sec: number; lost: boolean } | null {
   const d = door;
   door = null;
+  // What was on its way when the line went down is not known here, so nothing is told of this speech any more.
+  run = untold = null;
   if (!d) return null;
   const s = stream;
   const pos = voiceStreamPosition();
@@ -586,6 +628,7 @@ export function resetVoiceTurnAudio(reason = "reset"): void {
   duckAgentAudio(false);
   if (!stream) return;
   reportCut(reason);
+  leftOut();
   stream.turnScheduledSec = 0;
   stream.seams = freshSeams();
   for (const s of stream.sources) {
@@ -609,6 +652,8 @@ export function dispatchVoiceEvent(ev: VoiceEvent): void {
     const rate = typeof ev.sampleRate === "number" ? ev.sampleRate : undefined;
     beginVoiceStream(rate);
     resetVoiceTurnAudio("next-turn");
+    const from = typeof ev.from === "number" ? ev.from : 0;
+    run = typeof ev.lane === "number" ? { lane: ev.lane, from, got: from } : null;
   }
   if (ev.type === "voice-tts" && typeof ev.audioBase64 === "string") {
     // Degraded blob fallback (and voice notes) — the element path.
@@ -667,6 +712,7 @@ export function stopAgentAudio(reason = "cut"): void {
   // does next — the local cut is the only thing that actually silences a
   // streamed reply on the frame the user started talking.
   if (stream) {
+    leftOut();
     for (const s of stream.sources) {
       try {
         s.stop();
@@ -719,7 +765,7 @@ export function isVoiceUplinkMuted(): boolean {
   return uplinkMuted;
 }
 
-/* ── The floor, mirrored (always-on, slice 1) ─────────────────────────────
+/* ── The floor, mirrored ─────────────────────────────
    The gateway owns the open-floor / standby state (src/voice/floor.ts) and
    tells the app on every change (`voice-floor`, and the resume snapshot). On
    STANDBY the uplink is gated by the ear (ear.ts): only speech, its pre-roll,

@@ -1,7 +1,7 @@
 import { estimateImageTokens, parseScreenFrame, type ScreenFrame } from "./screen-frame.js";
 
 /* ============================================================
-   screen-watch.ts — Michael watches while the owner points (10/30).
+   screen-watch.ts — Michael watches while the owner points.
 
    Before this, a call turn carried ONE frame: the latest the app had sent,
    often seconds stale by the time he finished talking. Whatever he pointed

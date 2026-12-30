@@ -1,5 +1,5 @@
 /**
- * Global search (slice 9; SEARCH is PARTIAL — no federated server index).
+ * Global search (there is no one index over everything on the server).
  * "In AHI" searches what this session is already allowed to see: messages in
  * every agent thread it holds, builds, review items, documents (uploads,
  * clips, mission-control cards) — each fetched with the user's own session,

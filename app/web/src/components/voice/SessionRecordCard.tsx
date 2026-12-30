@@ -4,9 +4,10 @@ export interface VoiceSessionMeta {
   startedAt: number;
   durationSec: number;
   turns: number;
-  transcript: { role: "user" | "agent"; text: string }[];
+  /** `quick`: the talker's own reply, said before the full reply that follows it. */
+  transcript: { role: "user" | "agent"; text: string; quick?: true }[];
   /** A phone call's card (the phone leg); absent on an app call. */
-  channel?: "phone";
+  channel?: "phone" | "echo";
   direction?: "inbound" | "outbound";
   /** How the call ended, in plain words, when it did not end cleanly (an ElevenLabs failure, a drop). */
   ending?: string;

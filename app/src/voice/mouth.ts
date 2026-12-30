@@ -1,5 +1,6 @@
 import type { WordTimestamps } from "../voice-tts-stream.js";
-import type { CallAudioOut } from "./turn-audio.js";
+import { stripAudioTags } from "../voice-tts-eleven.js";
+import type { CallAudioOut, QuickLine } from "./turn-audio.js";
 
 /* ============================================================
    mouth.ts — one call, one mouth (voice step 3, plan design item 3).
@@ -59,6 +60,10 @@ export const AIR_GAP_MS = 150;
 export const WAIT_HOLD_SEC = 30;
 /** A door break with less than this unacknowledged is no loss worth re-saying. */
 export const RESAY_MIN_LOST_SEC = 0.3;
+/** The listener's count of a position on a lane and ours are rounded apart; within this (50 ms) they are taken as the same. */
+const SAME_SEC = 0.05;
+/** The app tells what it played a few times a second, and the telling takes a moment to get here. */
+const TOLD_LATE_MS = 400;
 
 export interface LaneOpts {
   /** The turn this speech belongs to (cancel by id). */
@@ -99,13 +104,22 @@ export interface Resay {
   close: boolean;
 }
 
-type Op = { k: "frame"; pcm: Buffer } | { k: "words"; wt: WordTimestamps } | { k: "done" } | { k: "filler"; text: string };
+type Op =
+  | { k: "frame"; pcm: Buffer }
+  | { k: "words"; wt: WordTimestamps }
+  | { k: "done" }
+  | { k: "filler"; text: string }
+  | { k: "untimedText"; text: string }
+  | { k: "quick"; line: QuickLine; onSent?: () => void };
 
 const realSchedule = (fn: () => void, ms: number): (() => void) => {
   const t = setTimeout(fn, ms);
   t.unref?.();
   return () => clearTimeout(t);
 };
+
+/** Letters and digits only: how a line and its spoken words are compared. */
+const flat = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
 class Lane implements CallAudioOut {
   state: "idle" | "waiting" | "air" | "over" | "dead" = "idle";
@@ -124,7 +138,7 @@ class Lane implements CallAudioOut {
    * Where the lane's clock meets the wall. Each segment maps [sec0, sec1) of
    * the lane to playback starting at wall0; a new one opens wherever playback
    * had a gap (an underrun, a door). A re-said stretch is its own segment, so
-   * its words were heard twice — both times count (Codex r2).
+   * its words were heard twice — both times count.
    */
   readonly segments: Array<{ sec0: number; wall0: number; sec1: number }> = [];
 
@@ -136,15 +150,32 @@ class Lane implements CallAudioOut {
   }
   /** Sentence starts, seconds on the lane's clock (0 always). */
   readonly sentences: number[] = [0];
-  readonly spoken: Array<{ word: string; start: number }> = [];
+  readonly spoken: Array<{ word: string; start: number; end: number }> = [];
+  /** The questions of this lane: each with all that was given to say before it, and how many words were here by then. */
+  readonly asks: Array<{ id: number; want: string; given: string; words: number }> = [];
+  /** All the voice was given to say here, in order, whether its sound or its timings are back yet or not. */
+  private given = "";
   /** Words said with no timings (a fixed line, a filler): played somewhere while the lane was on air. */
   untimed = "";
+  /** Where on this lane's clock the last filler begins. */
+  private fillerAt = -1;
+  /** Sentences playing whose timings have not come yet (untimedText), oldest first; each words op retires one. */
+  readonly awaitingTimings: string[] = [];
   /** The kept tail of the lane's audio, and the byte offset where it begins. */
   kept: Buffer[] = [];
   keptBytes = 0;
   keptFrom = 0;
   /** Seconds of this lane the listener has acknowledged playing. */
   ackedSec = 0;
+  /** What the app itself says it really played while there was a question here: from second `from` to `sec`, unbroken, told at `at`. */
+  private readonly told: Array<{ from: number; sec: number; at: number }> = [];
+  tell(from: number, sec: number): void {
+    if (this.asks.length) this.told.push({ from, sec, at: this.mouth.now() });
+  }
+  /** When the app had told that it played all from `from` to `to` (ms), or null. */
+  toldAt(from: number, to: number): number | null {
+    return this.told.find((t) => t.from <= from + SAME_SEC && t.sec >= to - SAME_SEC)?.at ?? null;
+  }
   resaid = false;
   cancelWait: (() => void) | null = null;
 
@@ -157,6 +188,16 @@ class Lane implements CallAudioOut {
   }
   /** When the listener stopped hearing this lane (ms), 0 if never cut. */
   cutAt = 0;
+  /** Every time the listener threw away what it had of it, with the lane still on air (ms). */
+  readonly cuts: number[] = [];
+  /** Playback ended at `wall`, with `sent` seconds sent: what was to come after that was never heard. */
+  endAt(wall: number, sent: number): void {
+    const kept = this.segments.filter((g) => g.sec0 < sent && g.wall0 < wall);
+    for (const g of kept) g.sec1 = Math.min(g.sec1, sent, g.sec0 + (wall - g.wall0) / 1000);
+    this.segments.splice(0, this.segments.length, ...kept);
+  }
+  /** Where on this lane's clock the listener says it stopped playing, at a cut (the app knows it better than our clock). */
+  playedTo = Number.POSITIVE_INFINITY;
   /** Set by silence(): the air is free at endsAt, with no jitter gap after it. */
   cutShort = false;
 
@@ -199,13 +240,32 @@ class Lane implements CallAudioOut {
   filler(text: string): void {
     this.push({ k: "filler", text });
   }
+  untimedText(text: string): void {
+    this.push({ k: "untimedText", text });
+  }
+  handed(text: string): void {
+    this.given += flat(stripAudioTags(text)); // "[laughs]" is not said
+  }
+  ask(id: number, line: string): void {
+    const want = flat(line);
+    this.asks.push({ id, want, given: this.given, words: this.ops.reduce((n, op) => n + (op.k === "words" ? op.wt.words.length : 0), this.spoken.length) });
+    this.given += want;
+  }
+  quick(line: QuickLine, onSent?: () => void): void {
+    this.push({ k: "quick", line, onSent });
+  }
 
   /** Bytes of audio waiting in `ops`; past WAIT_HOLD_SEC the newest is dropped (and said so once). */
   private waitingBytes = 0;
   private waitDropped = false;
 
   private push(op: Op): void {
-    if (this.state === "dead" || this.state === "over") return;
+    if (this.state === "dead" || this.state === "over") {
+      // A talker line cut by the barge-in that killed this lane, sent again by what he heard (turn-audio.ts
+      // stopFiller): text, no audio, and the app (and the record) wait on it. Nothing else of it counts.
+      if (op.k === "quick" && op.line.cut && this.raw) this.forward(op);
+      return;
+    }
     if (this.state === "air") return this.forward(op);
     // Past the wait cap the rest of the lane is gone, words included: never played, never echo evidence.
     if (this.waitDropped && (op.k === "frame" || op.k === "words")) return;
@@ -226,8 +286,7 @@ class Lane implements CallAudioOut {
     this.state = "air";
     this.onAirAt = this.mouth.now();
     this.endsAt = this.onAirAt;
-    this.openSegment(0, this.onAirAt);
-    raw.start(this.sampleRate);
+    raw.start(this.sampleRate, this.id);
     for (const op of this.ops.splice(0)) {
       if (this.state !== "air") return;
       this.forward(op);
@@ -241,7 +300,16 @@ class Lane implements CallAudioOut {
         if (!op.pcm.length) return;
         const now = this.mouth.now();
         // A gap (synthesis slower than playback): the listener plays this frame late, and so its words.
-        if (now > this.endsAt + 20 && this.sentBytes > 0) this.openSegment(this.sentSec, now);
+        // The first one is where it begins at all: nothing was heard while the voice was still being made.
+        // Behind a shut door nothing plays: what is held is placed when the door is back (reattached()).
+        if (!this.mouth.shut) {
+          if (!this.sentBytes) this.segments.length = 0;
+          if (this.cutAt) this.endAt(this.cutAt, this.sentSec);
+          // Measured from what the segments say, so that gaps too small to matter alone never add up to one that does.
+          const last = this.segments[this.segments.length - 1], plays = Math.max(now, this.endsAt);
+          if (!this.sentBytes || this.cutAt || !last || plays > last.wall0 + (this.sentSec - last.sec0) * 1000 + 1) this.openSegment(this.sentSec, plays);
+          this.cutAt = 0; // its segments end there now
+        }
         this.endsAt = Math.max(this.endsAt, now) + (op.pcm.length / this.bytesPerSec) * 1000;
         this.cutShort = false; // more of it after a cut plays from now, as any audio does
         this.keep(op.pcm);
@@ -251,18 +319,29 @@ class Lane implements CallAudioOut {
       }
       case "words": {
         const { wt } = op;
+        this.awaitingTimings.shift();
         for (let i = 0; i < wt.words.length; i++) {
           const start = wt.start[i] ?? 0;
           const prev = this.spoken[this.spoken.length - 1];
           if (prev && /[.!?…]["'”’)]*$/.test(prev.word) && start > this.sentences[this.sentences.length - 1]) this.sentences.push(start);
-          this.spoken.push({ word: wt.words[i], start });
+          this.spoken.push({ word: wt.words[i], start, end: Math.max(start, wt.end?.[i] ?? start) });
         }
         raw.words(wt);
         return;
       }
       case "filler":
         this.untimed = `${this.untimed} ${op.text}`.trim();
+        this.fillerAt = this.sentSec;
         raw.filler?.(op.text);
+        return;
+      case "untimedText":
+        // Heard, not shown: its timings follow, and each words op retires the oldest (a sentence
+        // that sent its text always sends timings; Gemini fails a sentence only with no audio).
+        this.awaitingTimings.push(op.text);
+        return;
+      case "quick":
+        raw.quick?.(op.line);
+        op.onSent?.();
         return;
       case "done":
         this.doneSent = true;
@@ -294,8 +373,30 @@ class Lane implements CallAudioOut {
 
   /** Every time the listener played second `sec` of this lane (ms) — twice for a re-said stretch. */
   wallsAt(sec: number): number[] {
-    if (sec > this.sentSec) return []; // never sent (or dropped): never played
+    if (sec >= this.sentSec) return []; // never sent (or dropped): never played
     return this.segments.filter((g) => sec >= g.sec0 && sec < g.sec1).map((g) => g.wall0 + (sec - g.sec0) * 1000);
+  }
+
+  /** When its first sound played, null before that. */
+  get soundAt(): number | null {
+    return this.sentBytes ? (this.segments[0]?.wall0 ?? null) : null;
+  }
+
+  /**
+   * More of it may have been heard after second `sec`, by `by`, than its timings tell: a sentence whose timings are still
+   * to come, a filler (which has none), or text that was given to say and is in no timing yet (`placed` letters are).
+   */
+  unplacedAfter(sec: number, placed: number, by: number): boolean {
+    if (this.sentSec <= sec || !(this.awaitingTimings.length || this.fillerAt >= sec - 0.25 || this.given.length > placed)) return false;
+    const next = Math.min(sec + 0.02, this.sentSec - 0.001);
+    return this.segments.some((g) => {
+      const from = Math.max(g.sec0, next), t = g.wall0 + (from - g.sec0) * 1000;
+      return from < Math.min(g.sec1, this.sentSec) && t < by && (!this.cutAt || t < this.cutAt);
+    });
+  }
+  /** It went on sounding, before `by`, after the listener had thrown the rest of it away: whatever that was, it came after second `to` (ms). */
+  soundedAfterCut(to: number, by: number): boolean {
+    return this.cuts.some((c) => to <= c && this.segments.some((g) => g.wall0 >= c && g.wall0 < by && g.sec0 < this.sentSec));
   }
 
   /** When the last audio sent finishes playing, by the segments. */
@@ -303,6 +404,24 @@ class Lane implements CallAudioOut {
     const open = this.segments.find((g) => g.sec1 === Number.POSITIVE_INFINITY);
     if (open) return open.wall0 + Math.max(0, this.sentSec - open.sec0) * 1000;
     return Math.max(this.onAirAt, ...this.segments.map((g) => g.wall0 + (g.sec1 - g.sec0) * 1000));
+  }
+
+  /** When the listener had heard this word to its end (ms, the last time it was played), or null when they did not. */
+  heardWord(w: { start: number; end: number }): { from: number; to: number } | null {
+    // Timings can run a little past the audio; a word whose sound was never sent, or never began, was not heard.
+    if (w.end > this.playedTo || this.sentSec < w.end - 0.25 || w.start >= this.sentSec) return null;
+    const last = Math.min(w.end, this.sentSec), over = (w.end - last) * 1000;
+    let heard: { from: number; to: number } | null = null;
+    this.segments.forEach((g, i) => {
+      if (w.start < g.sec0 || w.start >= g.sec1) return;
+      // Its sound may go on in the next stretch, after a gap; where nothing goes on from there, its end was never played.
+      let end: typeof g | undefined = g;
+      while (end && last > end.sec1 + 0.001) { const at: number = end.sec1; end = this.segments.slice(++i).find((n) => Math.abs(n.sec0 - at) < 0.001); }
+      if (!end) return;
+      const to = end.wall0 + (last - end.sec0) * 1000 + over;
+      if (!this.cutAt || to <= this.cutAt) heard = { from: g.wall0 + (w.start - g.sec0) * 1000, to };
+    });
+    return heard;
   }
 
   /** The words the listener heard by `sec` on this lane's clock. */
@@ -331,14 +450,19 @@ export class CallMouth {
   private readonly log: (line: string) => void;
   private readonly lanes: Lane[] = [];
   private onAir: Lane | null = null;
+  /** The last lane that went on air, whatever became of it. */
+  private lastAir: Lane | null = null;
   /** The lane that was on air (or last on air) when the door broke. */
-  private brokenAt: { lane: Lane; sentSec: number; doneSent: boolean } | null = null;
+  private brokenAt: { lane: Lane; sentSec: number; doneSent: boolean; cutAt: number } | null = null;
   private doorNote: string | null = null;
   private nextId = 0;
   /** The door is shut: the lane on air keeps going (the transport holds it); nothing new goes on air until it is back. */
   private doorShut = false;
   private pumpTimer: (() => void) | null = null;
   private closed = false;
+  get shut(): boolean {
+    return this.doorShut;
+  }
 
   constructor(private readonly deps: MouthDeps) {
     this.now = deps.now ?? Date.now;
@@ -438,7 +562,7 @@ export class CallMouth {
       .sort((x, y) => RANK[x.priority] - RANK[y.priority] || x.id - y.id)[0];
     if (next) {
       next.cancelWait?.();
-      this.onAir = next;
+      this.onAir = this.lastAir = next;
       const waited = this.now() - next.startedAt;
       if (waited >= 50) this.log(`${this.tag} ${next.label} (${next.priority}) on air after ${waited}ms`);
       next.air(this.deps.open({ laneId: next.id, label: next.label }));
@@ -450,6 +574,8 @@ export class CallMouth {
   private prune(): void {
     const keep = new Set<Lane>([...(this.onAir ? [this.onAir] : []), ...(this.brokenAt ? [this.brokenAt.lane] : [])]);
     const finished = this.lanes.filter((l) => (l.state === "over" || l.state === "dead") && !keep.has(l));
+    // Nothing of a finished lane's queue will go out: let its audio and queued callbacks go.
+    for (const l of this.lanes) if (l.state === "over" || l.state === "dead") l.ops.length = 0;
     for (const l of finished.slice(0, Math.max(0, finished.length - 3))) this.lanes.splice(this.lanes.indexOf(l), 1);
   }
 
@@ -487,7 +613,10 @@ export class CallMouth {
    */
   listenerCut(): void {
     const a = this.onAir;
-    if (a && a.state === "air") a.silence(this.now());
+    if (a && a.state === "air") {
+      a.silence(this.now());
+      a.cuts.push(this.now());
+    }
     this.pump();
   }
 
@@ -504,20 +633,23 @@ export class CallMouth {
     }
   }
 
-  /** The listener confirmed playing lane `laneId` up to `sec` (a phone mark, an app report). */
-  ack(laneId: number, sec: number): void {
+  /** The listener confirmed playing lane `laneId` up to `sec`, with nothing left out since second `from` (a phone mark, an app report). */
+  ack(laneId: number, sec: number, from = 0): void {
     const lane = this.lanes.find((l) => l.id === laneId);
-    if (lane && sec > lane.ackedSec) lane.ackedSec = sec;
+    if (!lane) return;
+    if (sec > lane.ackedSec) lane.ackedSec = sec;
+    lane.tell(from, sec);
   }
 
   /** The door broke: what was on air, and how much of it had been sent, is the boundary to settle. */
   doorClosed(): void {
     const lane = this.onAir ?? null;
-    this.brokenAt = lane && lane.sentBytes > 0 ? { lane, sentSec: lane.sentSec, doneSent: lane.doneSent } : null;
+    // Nothing sent yet is a boundary too: all that is held for it is heard after the break.
+    this.brokenAt = lane && { lane, sentSec: lane.sentSec, doneSent: lane.doneSent, cutAt: lane.cutAt };
     // Nothing is playing anywhere now. The lane on air may go on (the transport
     // holds it); no other goes on air until the door is back (pump()).
     if (lane && lane.state === "air") lane.silence(this.now());
-    // Shut whatever was on air — or nothing: no lane goes on air until doorOpen() (Codex r2).
+    // Shut whatever was on air — or nothing: no lane goes on air until doorOpen().
     this.doorShut = true;
     this.pump();
   }
@@ -531,31 +663,31 @@ export class CallMouth {
     const b = this.brokenAt;
     this.brokenAt = null;
     const resay = b ? this.settleBoundary(b, report) : null;
+    // Lost: his audio died at the break, and what was sent before it ends there, and where the listener says it stopped: our
+    // clock ran on while his sound stood still. So it is for the last speech he was sent, also when that is over or cancelled.
+    const last = b?.lane ?? this.lastAir;
+    // How far his clock ran is no word that the sound was there: frames that never arrived leave it running. So nothing is told of it (lineHeard).
+    if (report.lost && last) {
+      const sent = b?.sentSec ?? last.sentSec, heard = this.heardOf(last, sent, report);
+      last.endAt(last.cutAt || Number.POSITIVE_INFINITY, sent - heard <= SAME_SEC ? sent : heard);
+    }
     // The lane that was on air plays again from now: the re-say, then what was
     // held for it — the next lane waits for that, not for a clock that ran on
     // while the door was shut. Nothing new goes on air until doorOpen(), which
     // the transport calls once it has replayed what it held.
     const a = this.onAir;
     if (a && a.state === "air") {
-      const now = this.now();
-      const heldSec = b && b.lane === a ? Math.max(0, a.sentSec - b.sentSec) : 0;
+      const mine = b && b.lane === a ? b : null, brokeAt = mine ? mine.sentSec : a.sentSec;
+      const heldSec = Math.max(0, a.sentSec - brokeAt);
       const resaySec = resay ? resay.toSec - resay.fromSec : 0;
+      // Not lost: it played on, unless he had cut it himself.
+      if (!report.lost) a.endAt(mine?.cutAt || Number.POSITIVE_INFINITY, brokeAt);
+      const now = report.lost ? this.now() : Math.max(this.now(), a.endWall());
       a.endsAt = now + (resaySec + heldSec) * 1000;
       a.cutShort = resaySec + heldSec === 0; // nothing to play out: no gap to wait
-      const brokeAt = b && b.lane === a ? b.sentSec : a.sentSec;
-      const open = a.segments.find((g) => g.sec1 === Number.POSITIVE_INFINITY);
-      if (report.lost && open) {
-        // His audio died at the cut: the stretch before the break ends where he stopped hearing it.
-        const cutSec = a.cutAt ? open.sec0 + (a.cutAt - open.wall0) / 1000 : brokeAt;
-        open.sec1 = Math.max(open.sec0, Math.min(brokeAt, cutSec));
-      }
-      if (resay) {
-        // The re-said stretch is its own (heard again); the rest follows it.
-        if (open && open.sec1 === Number.POSITIVE_INFINITY) open.sec1 = Math.max(open.sec0, brokeAt);
-        a.segments.push({ sec0: resay.fromSec, wall0: now, sec1: resay.toSec });
-        a.segments.push({ sec0: resay.toSec, wall0: now + resaySec * 1000, sec1: Number.POSITIVE_INFINITY });
-      } else if (open && open.sec1 !== Number.POSITIVE_INFINITY) a.segments.push({ sec0: brokeAt, wall0: now, sec1: Number.POSITIVE_INFINITY });
-      else a.openSegment(brokeAt, now);
+      // The re-said stretch is its own (heard again); the rest, all that was held, follows it.
+      if (resay) a.segments.push({ sec0: resay.fromSec, wall0: now, sec1: resay.toSec });
+      a.segments.push({ sec0: brokeAt, wall0: now + resaySec * 1000, sec1: Number.POSITIVE_INFINITY });
       // Heard again from now on: the cut no longer bounds it (the segments do).
       a.cutAt = 0;
     }
@@ -568,19 +700,22 @@ export class CallMouth {
     this.pump();
   }
 
+  /** How far the listener had heard a lane of which `sent` seconds were sent. */
+  private heardOf = (lane: Lane, sent: number, report: DoorReport): number => Math.max(0, Math.min(sent, report.heardSec ?? lane.ackedSec));
+
   private settleBoundary(b: { lane: Lane; sentSec: number; doneSent: boolean }, report: DoorReport): Resay | null {
     if (!report.lost) return null;
     const { lane } = b;
-    const heard = Math.max(0, Math.min(b.sentSec, report.heardSec ?? lane.ackedSec));
+    const heard = this.heardOf(lane, b.sentSec, report);
     if (b.sentSec - heard < RESAY_MIN_LOST_SEC) return null;
     const from = [...lane.sentences].reverse().find((s) => s <= heard) ?? 0;
-    const pcm = lane.state === "dead" || lane.resaid ? null : lane.audioFrom(from);
+    const pcm = lane.state !== "air" || lane.resaid ? null : lane.audioFrom(from);
     if (!pcm || !pcm.length) {
       const words = lane.heardBy(heard);
       this.doorNote = lane.spoken.length
         ? `(The call's audio dropped while you were speaking. He heard you up to: "${words.slice(-200)}" — the rest of that did not reach him.)`
         : "(The call's audio dropped while you were speaking; some of what you said did not reach him.)";
-      this.log(`${this.tag} door: ${(b.sentSec - heard).toFixed(1)}s of ${lane.label} unheard, not re-said (${lane.resaid ? "already re-said once" : "no longer kept"}) — the next turn is told`);
+      this.log(`${this.tag} door: ${(b.sentSec - heard).toFixed(1)}s of ${lane.label} unheard, not re-said (${lane.state !== "air" ? "it was let go" : lane.resaid ? "already re-said once" : "no longer kept"}) — the next turn is told`);
       return null;
     }
     lane.resaid = true;
@@ -611,27 +746,69 @@ export class CallMouth {
       // Nothing after a cut was heard: a word he never heard cannot be echo (and must not eat his words).
       const heardTo = l.cutAt || Number.POSITIVE_INFINITY;
       const audibleTo = Math.min(l.endWall(), heardTo);
-      if (l.untimed && l.onAirAt <= to && audibleTo >= from) out.push(l.untimed);
+      // In the order they play (the verbatim echo rule reads order): a fixed line or filler, the
+      // timed words, then the sentences still waiting for their timings, which always come after them.
+      const audible = l.soundAt !== null && l.soundAt <= to && audibleTo >= from;
+      if (audible && l.untimed) out.push(l.untimed);
       for (const w of l.spoken) {
         if (l.wallsAt(w.start).some((at) => at >= from && at <= to && at <= heardTo)) out.push(w.word);
       }
+      if (audible) out.push(...l.awaitingTimings);
     }
     return out.join(" ");
   }
 
   /**
-   * A turn's speech with no word timings (a voice that sends none) was audible
-   * in the window: its words are not in playedNear, so the caller adds the
-   * reply's recent text for it — the same rule over the only words there are.
+   * What the echo rule compares his words with, on every door: the words
+   * played in the window, plus `replyText()` when speech with no words at all
+   * was audible in it (a voice that sends none) — the same rule over the only
+   * words there are.
    */
+  echoText(atMs: number, backSec: number, aheadSec: number, replyText: () => string): string {
+    const played = this.playedNear(atMs, backSec, aheadSec);
+    return this.untimedSpeechNear(atMs, backSec, aheadSec) ? `${played} ${replyText()}` : played;
+  }
+
+  /** Speech with no word timings and no text was audible in the window (echoText's fallback case). */
   untimedSpeechNear(atMs: number, backSec: number, aheadSec: number): boolean {
     const from = atMs - backSec * 1000;
     const to = atMs + aheadSec * 1000;
     return this.lanes.some((l) => {
-      if (!l.raw || l.spoken.length || l.untimed || !l.sentBytes) return false;
+      if (!l.raw || l.spoken.length || l.untimed || l.awaitingTimings.length || l.soundAt === null) return false;
       const audibleTo = Math.min(l.endWall(), l.cutAt || Number.POSITIVE_INFINITY);
-      return l.onAirAt <= to && audibleTo >= from;
+      return l.soundAt <= to && audibleTo >= from;
     });
+  }
+
+  /** The app's own word on how far it had played when he talked over the voice. Before `cancel`. */
+  cutHeard(sec: number | undefined): void {
+    if (this.onAir && sec !== undefined) this.onAir.playedTo = Math.min(this.onAir.playedTo, sec);
+  }
+
+  /**
+   * When question `id` was heard: every word of it, by its own timings, to its end. Null when any of it was not (not
+   * said yet, cut, its sound never came, or a voice that gives no timings). `after`: something else was, or may have been,
+   * said on the call between its end and `by`. It is the saying it was handed over for, never the same words said for another:
+   * a lane says things in the order it got them, so its place is right behind all that was given before it, and no word
+   * that was here before it was asked is part of it. If any of that never came, its place is not known: not heard.
+   * `some`: as much of it as was heard; `part` when that is not all of it.
+   * All of this is by our clock. `untold`: the app has not said that it really played it, all of it.
+   */
+  lineHeard(id: number, by: number, some = false): { from: number; to: number; after: boolean; part?: boolean; untold?: boolean } | null {
+    const l = this.lanes.find((x) => x.asks.some((a) => a.id === id)), ask = l?.asks.find((a) => a.id === id);
+    if (!l?.raw || !ask?.want) return null;
+    const ends: number[] = [];
+    let all = "";
+    for (const w of l.spoken) ends.push((all += flat(w.word)).length);
+    const at = ask.given.length, end = at + ask.want.length;
+    if (!all.startsWith(ask.given + ask.want) || at < (ends[ask.words - 1] ?? 0)) return null;
+    const mine = l.spoken.filter((_, i) => ends[i] > at && (ends[i - 1] ?? 0) < end), heard = mine.map((w) => l.heardWord(w)).filter((h) => !!h), part = heard.length < mine.length;
+    if (!heard.length || (part && !some)) return null;
+    const told = l.toldAt(Math.min(...mine.map((w) => w.start)), Math.min(l.sentSec, Math.max(...mine.map((w) => w.end))));
+    // Where the app was behind our clock, the question was over when it says so.
+    const from = Math.min(...heard.map((h) => h.from)), to = Math.max(...heard.map((h) => h.to), some || told === null ? 0 : told - TOLD_LATE_MS);
+    const after = l.soundedAfterCut(to, by) || l.unplacedAfter(Math.max(...mine.map((w) => w.end)), all.length, by) || this.lanes.some((x) => !!x.raw && ((x !== l && x.sentBytes > 0 && x.onAirAt >= to && x.onAirAt < by) || x.spoken.some((w) => !mine.includes(w) && x.wallsAt(w.start).some((t) => t >= to && t < by && (!x.cutAt || t < x.cutAt)))));
+    return { from, to, after, ...(part ? { part } : {}), ...(told === null ? { untold: true } : {}) };
   }
 
   /** The call is over: nothing more leaves. */

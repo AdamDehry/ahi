@@ -10,7 +10,7 @@ verified_by: skills-audit
 
 # memory-fetch
 
-Lazy-loader for the AHI memory architecture. The H-034 stable system prompt deliberately ships ~1.5–2K tokens — everything else lives at a (Sha'ar, Shoresh) address. This skill is how an agent reaches into the rest of memory on demand.
+Lazy-loader for the AHI memory architecture. The stable system prompt deliberately ships ~1.5–2K tokens — everything else lives at a (Sha'ar, Shoresh) address. This skill is how an agent reaches into the rest of memory on demand.
 
 ## When to invoke
 
@@ -94,11 +94,11 @@ Default plain-text format:
 == Memory @ בנ/זכר (build / construct / infrastructure | root: memory) ==
 Total entries at this address: 93. Showing 10 most recent.
 
-### 2026-04-26 — The One About H-034 Memory Architecture (zali)
+### 2026-01-06 — The One About Memory Architecture (zali)
 - Zali shipped the stable preamble + memory-fetch skill...
 - ...
 
-### 2026-04-25 — The One About Session Cataloging (michael)
+### 2026-01-05 — The One About Session Cataloging (michael)
 - ...
 ```
 

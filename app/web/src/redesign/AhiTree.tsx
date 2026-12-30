@@ -1,13 +1,14 @@
 /**
  * Documents → the real AHI folder system (lines 26–28).
  *
- * The left column lists the host's actual AHI root (AHI_OS, AI, archive, business, personal … and the
- * loose operating map) from /app/docs/tree, one level at a time. A folder click opens it (its children
+ * The left column lists the host's actual AHI root (Work, Personal, … and the loose operating map; the AHI_OS
+ * system folder only for the operator, decided on the server) from /app/docs/tree, one level at a time. A folder click opens it (its children
  * nest under it and fill the right pane); a click on the folder that is already open collapses it.
  * "Add folder" makes one on disk inside the open folder. A file opens in a preview fitted to the screen.
  * Owner only on the server; nothing here moves, renames or deletes anything.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getHeld, setHeld } from "../lib/held";
 import { renderMarkdown } from "../lib/markdown";
 import { Icon } from "./icons";
 import { dateLocale, t as tr, useT } from "../i18n";
@@ -22,17 +23,25 @@ export interface DocEntry {
 }
 type Preview =
   | { kind: "text"; name: string; path: string; size: number; modified: string; text: string; truncated: boolean }
-  | { kind: "image" | "pdf"; name: string; path: string; size: number; modified: string; type: string }
+  | { kind: "image" | "pdf" | "audio" | "video"; name: string; path: string; size: number; modified: string; type: string }
   | { kind: "none"; name: string; path: string; size: number; modified: string; reason: string };
 
 const TREE_URL = "/app/docs/tree";
 const q = (p: string) => encodeURIComponent(p);
 
 /** Folder listings, cached per path; `available` is false when the server has no AHI tree (or this user can't see it). */
+interface TreeHeld { lists: Record<string, DocEntry[]>; available: boolean | null; root: string }
+const TREE_HELD = "docs:tree";
+
 export function useAhiTree(enabled: boolean) {
-  const [lists, setLists] = useState<Record<string, DocEntry[]>>({});
-  const [available, setAvailable] = useState<boolean | null>(null);
-  const [root, setRoot] = useState("");
+  const had = getHeld<TreeHeld>(TREE_HELD);
+  const [lists, setLists] = useState<Record<string, DocEntry[]>>(had?.lists ?? {});
+  const [available, setAvailable] = useState<boolean | null>(had?.available ?? null);
+  const [root, setRoot] = useState(had?.root ?? "");
+  // Shown again at once on the next visit; each folder still refreshes when it is opened.
+  useEffect(() => {
+    if (available !== null) setHeld(TREE_HELD, { lists, available, root } satisfies TreeHeld);
+  }, [lists, available, root]);
   const load = useCallback(async (path: string): Promise<DocEntry[] | null> => {
     try {
       const r = await fetch(`${TREE_URL}?path=${q(path)}`, { cache: "no-store" });
@@ -42,7 +51,8 @@ export function useAhiTree(enabled: boolean) {
       }
       const v = (await r.json()) as { root: string; entries: DocEntry[] };
       if (path === "") (setAvailable(true), setRoot(v.root));
-      setLists((m) => ({ ...m, [path]: v.entries }));
+      // The same listing again changes nothing on screen.
+      setLists((m) => (JSON.stringify(m[path]) === JSON.stringify(v.entries) ? m : { ...m, [path]: v.entries }));
       return v.entries;
     } catch {
       if (path === "") setAvailable(false);
@@ -260,6 +270,8 @@ export function DocPreviewModal({ path, onClose }: { path: string; onClose: () =
           {p?.kind === "text" && p.truncated && <p className="rd-quiet">{t("home.tree.truncated")}</p>}
           {p?.kind === "image" && <img className="rd-docmodal-img" src={raw} alt={name} />}
           {p?.kind === "pdf" && <iframe className="rd-docmodal-pdf" src={raw} title={name} />}
+          {p?.kind === "audio" && <audio src={raw} controls preload="metadata" aria-label={name} />}
+          {p?.kind === "video" && <video className="rd-docmodal-img" src={raw} controls playsInline preload="metadata" aria-label={name} />}
           {p?.kind === "none" && <p className="rd-quiet rd-empty-line" dir="auto">{p.reason}</p>}
         </div>
       </div>

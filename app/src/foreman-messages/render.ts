@@ -1,8 +1,9 @@
 /**
- * render.ts — the owner's two-and-a-half message kinds, rendered in code.
+ * render.ts — what the owner's chat says about a build, rendered in code.
  *
  *   needs_operator → **I need you — <build>**      + the one question
- *   closed     → **Build closed — <build>**    + Finished / Result
+ *   closed     → **Build closed — <build>**    + Finished / Result, from the foreman only;
+ *                from the builder it is the end of his round: one plain line, first round only
  *   failed     → **Build failed — <build>**    + one plain sentence
  *                (went dark / stopped unexpectedly / stopped share the kind)
  *   progress   → nothing. It goes to the build's timeline, never the chat.
@@ -16,7 +17,7 @@
  * keeps an executor from smuggling one in. A needs_operator record has exactly one
  * rendering and it opens "I need you".
  */
-import type { ParseResult, StatusRecord } from "./record.js";
+import { isRoundEnd, type ParseResult, type StatusRecord } from "./record.js";
 
 export const FALLBACK = {
   question: "A question came in that only you can answer. Michael has the details and will bring it to you.",
@@ -31,7 +32,7 @@ const FAILED_HEADER: Record<NonNullable<StatusRecord["cause"]>, string> = {
   died: "Build stopped unexpectedly",
 };
 
-/** "20261007-074552-foreman-messages" (or title "foreman-messages") → "foreman messages". */
+/** "20260101-000000-foreman-messages" (or title "foreman-messages") → "foreman messages". */
 export function displayName(rec: Pick<StatusRecord, "build" | "title">): string {
   const base = rec.title ?? rec.build.replace(/^\d{8}-\d{6}-/, "");
   const name = base.replace(/[-_.]+/g, " ").replace(/\s+/g, " ").trim();
@@ -52,9 +53,9 @@ export function resultLine(checks: StatusRecord["checks"]): string {
 /**
  * The chat message for a parsed record, or null when the kind does not go to
  * chat. Takes the whole ParseResult so a field that failed its rails is never
- * rendered — the fallback line is used instead.
+ * rendered — the fallback line is used instead. `agent` is who built it.
  */
-export function renderForOperator(parsed: ParseResult): string | null {
+export function renderForOperator(parsed: ParseResult, agent?: string | null): string | null {
   const rec = parsed.record;
   if (!parsed.ok || !rec) return null;
   const bad = parsed.textErrors;
@@ -66,6 +67,10 @@ export function renderForOperator(parsed: ParseResult): string | null {
       return `**I need you — ${name}**\n${q}`;
     }
     case "closed": {
+      if (isRoundEnd(rec)) {
+        const who = agent ? agent.charAt(0).toUpperCase() + agent.slice(1) : "The builder";
+        return `${who} finished a round on ${name}. ${bad.finished ? "" : `${sentence(rec.finished)} `}I'm checking it before it goes live.`;
+      }
       const finished = bad.finished ? FALLBACK.finished : sentence(rec.finished);
       return `**Build closed — ${name}**\nFinished: ${finished}\nResult: ${resultLine(rec.checks)}`;
     }
@@ -79,17 +84,21 @@ export function renderForOperator(parsed: ParseResult): string | null {
   }
 }
 
+export const roundKey = (build: string) => `closed:${build}`;
+
 /**
  * Dedupe key for the chat message, or null when the kind does not go to chat.
- * "One close, once": a build's close renders once whichever path — the
- * executor's own closed record or the foreman's build_done — arrives first.
+ * "One close, once": a build's close and its first end of round each have
+ * their own key, so a round never uses up the close. The round keeps the key
+ * both once shared, so a build already announced then is not announced
+ * again, and its real close still is.
  * Failures split in two families so "went dark" and a later real failure are
  * each said once, and a repeated dark alarm is said once in total.
  */
 export function chatKey(rec: StatusRecord): string | null {
   switch (rec.kind) {
     case "closed":
-      return `closed:${rec.build}`;
+      return isRoundEnd(rec) ? roundKey(rec.build) : `closed:done:${rec.build}`;
     case "failed":
       return `failed:${rec.build}:${rec.cause === "dark" ? "dark" : "end"}`;
     case "needs_operator":

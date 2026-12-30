@@ -16,7 +16,6 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATE="$(date +%F)"
 PROJECT="$(basename "$REPO")"
-if [[ "$PROJECT" == "crm" ]]; then PROJECT="business-crm"; fi
 MIRROR="${AUDIT_MIRROR_DIR:-$HOME/ai/builds/$PROJECT/audits}"
 REPO_AUDITS="$REPO/docs/audits"
 mkdir -p "$MIRROR" "$REPO_AUDITS"
@@ -105,7 +104,7 @@ if [[ "$PHASE" == "all" || "$PHASE" =~ ^[Bb]4$ ]]; then outputs+=("$(run_phase "
   echo
   echo "## Executive Summary"
   echo
-  echo "Phase reports are concatenated below. A perf-specific H-079 section should be appended by the agent after reviewing route/component scan and Codex consult output."
+  echo "Phase reports are concatenated below. A performance section should be appended by the agent after reviewing route/component scan and Codex consult output."
   echo
   for out in "${outputs[@]}"; do
     echo

@@ -16,35 +16,30 @@
  * refreshes the time. The gateway is the only writer (one process,
  * whole-file atomic rename).
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
+import { readState, shaped, showState } from "../state-read.js";
+import { mkdirSync, renameSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { gatewayStateRoot } from "../multi-user-paths.js";
+import { personName } from "../person-names.js";
 
 const KEEP_MS = 45 * 86_400_000;
-const USER = /^[a-z0-9][a-z0-9_-]{0,40}$/i;
 
 export function defaultReadStateDir(): string {
   const o = process.env.SCHEDULE_STATE_DIR;
   return o ? resolve(o) : resolve(gatewayStateRoot(), "schedule");
 }
 
+const asMarks = (raw: { read?: Record<string, string> } | null) => (shaped(raw, { read: {} }) ? new Map(Object.entries(raw?.read ?? {}).filter(([, v]) => typeof v === "string")) : undefined);
+
 export class ReadState {
   constructor(readonly dir: string = defaultReadStateDir()) {}
 
   private file(user: string): string {
-    if (!USER.test(user)) throw new Error(`bad user id: ${user}`);
-    return join(this.dir, `read-${user.toLowerCase()}.json`);
+    return join(this.dir, `read-${personName(user.toLowerCase())}.json`);
   }
 
   read(user: string): Map<string, string> {
-    const f = this.file(user);
-    if (!existsSync(f)) return new Map();
-    try {
-      const raw = JSON.parse(readFileSync(f, "utf8")) as { read?: Record<string, string> };
-      return new Map(Object.entries(raw.read ?? {}).filter(([, v]) => typeof v === "string"));
-    } catch {
-      return new Map();
-    }
+    return showState(this.file(user), asMarks) ?? new Map();
   }
 
   /**
@@ -53,7 +48,7 @@ export class ReadState {
    * pruned. Without `live` nothing is pruned at all.
    */
   mark(user: string, ids: string[], now = new Date(), live?: ReadonlySet<string>): number {
-    const marks = this.read(user);
+    const marks = readState(this.file(user), asMarks) ?? new Map<string, string>();
     let fresh = 0;
     for (const id of ids) {
       if (typeof id !== "string" || !id || id.length > 200) continue;

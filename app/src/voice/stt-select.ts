@@ -38,6 +38,8 @@ export interface VoiceSttCallbacks {
   onSpeechEnd?: () => void;
   /** One closed utterance's final transcript. */
   onTurnEnd?: (text: string, meta: TurnMeta) => void;
+  /** Instead of `onTurnEnd`: the closed utterance brings no words, for there were none or (`failed`) they could not be written down. */
+  onNothing?: (failed: boolean) => void;
   onError?: (err: Error) => void;
   /**
    * The provider degraded (streaming auth failed, upstream refused). The
@@ -229,6 +231,7 @@ function wireNativeCallbacks(stt: NativeStt, cb: VoiceSttCallbacks): void {
       nativeTurnEnd: true,
     });
   };
+  stt.onNothing = (failed) => cb.onNothing?.(failed);
   stt.onError = (err: Error) => cb.onError?.(err);
 }
 
@@ -469,12 +472,14 @@ function startGoogleStream(cb: VoiceSttCallbacks, language: Language): VoiceSttS
       const tail = lastInterim.trim();
       if (tail) transcript = transcript ? `${transcript} ${tail}` : tail;
 
+      let failed = false;
       // REST fallback: no streaming final, so run one-shot recognize over
       // the buffered PCM.
       if (!transcript && pcmFallback && pcmFallback.length > 0) {
         try {
           transcript = (await transcribeShort(Buffer.concat(pcmFallback), undefined, language)).trim();
         } catch (err) {
+          failed = true;
           console.error("[voice-stt] REST transcribe failed:", (err as Error).message);
         }
       }
@@ -489,7 +494,7 @@ function startGoogleStream(cb: VoiceSttCallbacks, language: Language): VoiceSttS
       cb.onSpeechEnd?.();
       if (transcript) {
         cb.onTurnEnd?.(transcript, { sttMs: 0, audioSec: Number((durMs / 1000).toFixed(2)) });
-      }
+      } else cb.onNothing?.(failed);
     },
     async close() {
       if (handle) {

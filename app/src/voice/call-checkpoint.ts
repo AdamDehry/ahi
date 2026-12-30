@@ -14,13 +14,22 @@
  * never ended (websocket.ts `restoreLiveCalls`): the app may resume it, and if
  * it does not, it becomes the call's card through the owning message store.
  *
- * Holds only what a card holds (the transcript is already bounded by
- * websocket.ts), mode 0600: it is a private conversation at rest.
+ * Holds only what a card holds (the whole call: voice/call-record.ts), mode 0600: it is a private conversation at rest.
  */
 
 import { mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteFile, gatewayStateRoot } from "../multi-user-paths.js";
+import { MAX_UNANSWERED, type Unanswered } from "./turn-taking.js";
+
+/** One line of a call's record. `quick`: the talker's own reply (CALL_TALKER), said before the full reply that follows it. */
+export interface CallRecordLine {
+  role: "user" | "agent";
+  text: string;
+  quick?: true;
+  /** When it was said (epoch ms). Absent on older records. */
+  at?: number;
+}
 
 export interface CallCheckpoint {
   v: 1;
@@ -36,7 +45,11 @@ export interface CallCheckpoint {
   muted: boolean;
   resumed: number;
   gapMs: number;
-  transcript: { role: "user" | "agent"; text: string }[];
+  transcript: CallRecordLine[];
+  /** Lines the bound dropped so far. */
+  cut?: number;
+  /** What he said that no complete reply answered yet: the next turn after a restart still carries it. */
+  unanswered?: Unanswered[];
   pid: number;
 }
 
@@ -92,16 +105,17 @@ export class CallCheckpoints {
     e.timer.unref?.();
   }
 
-  /** The call ended through a normal teardown: its file goes. */
-  clear(id: string): void {
+  /** The call ended through a normal teardown: its file goes. `carded` false: its card could not be written, so the file stays for the next boot. */
+  clear(id: string, carded = true): void {
     const e = this.live.get(id);
+    if (e && !carded) this.write(id, e);
     if (e?.timer) clearTimeout(e.timer);
     this.live.delete(id);
     if (this.live.size === 0 && this.aliveTimer) {
       clearInterval(this.aliveTimer);
       this.aliveTimer = null;
     }
-    this.remove(id);
+    if (carded) this.remove(id);
   }
 
   remove(id: string): void {
@@ -184,7 +198,12 @@ function parseCheckpoint(raw: unknown): CallCheckpoint | null {
   if (!Array.isArray(r.transcript)) return null;
   const transcript = r.transcript
     .filter((l) => l && (l.role === "user" || l.role === "agent") && typeof l.text === "string")
-    .map((l) => ({ role: l.role, text: l.text }));
+    .map((l) => ({ role: l.role, text: l.text, ...(l.role === "agent" && l.quick === true ? { quick: true as const } : {}), ...(Number.isFinite(l.at) ? { at: l.at } : {}) }));
+  // Numbered afresh: the turn book renumbers on restore anyway; a number from disk is never trusted.
+  const unanswered = (Array.isArray(r.unanswered) ? r.unanswered : [])
+    .filter((p) => p && typeof p.text === "string" && p.text && Number.isFinite(p.at))
+    .slice(-MAX_UNANSWERED)
+    .map((p, i) => ({ seq: i + 1, text: p.text, at: p.at }));
   return {
     v: 1,
     voiceStreamId: r.voiceStreamId,
@@ -199,6 +218,8 @@ function parseCheckpoint(raw: unknown): CallCheckpoint | null {
     resumed: r.resumed!,
     gapMs: r.gapMs!,
     transcript,
+    ...(Number.isInteger(r.cut) && r.cut! > 0 ? { cut: r.cut } : {}),
+    ...(unanswered.length ? { unanswered } : {}),
     pid: r.pid!,
   };
 }

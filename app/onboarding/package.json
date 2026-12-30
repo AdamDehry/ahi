@@ -1,6 +1,6 @@
 {
   "name": "ahi-setup",
-  "version": "0.2.7",
+  "version": "0.3.0",
   "private": true,
   "description": "AHI: your own AI home, with the guided setup that makes it",
   "author": "AHI",
@@ -13,6 +13,8 @@
     "test:ui": "node scripts/capture.cjs",
     "probe": "node scripts/probe.cjs",
     "stage:runtime": "node scripts/stage-runtime.cjs",
+    "stage:previous": "node scripts/stage-previous.cjs",
+    "rig:update": "node scripts/update-rig.cjs",
     "pack": "node scripts/package.cjs --dir",
     "dist": "node scripts/package.cjs",
     "test:native": "node scripts/native-smoke.cjs",
@@ -48,6 +50,7 @@
     "asarUnpack": [
       "node_modules/**"
     ],
+    "afterPack": "scripts/after-pack.cjs",
     "extraResources": [
       {
         "from": "runtime/${os}/${arch}",
@@ -78,6 +81,10 @@
         "to": "ahi-server/package.json"
       },
       {
+        "from": "../previous",
+        "to": "ahi-server/previous"
+      },
+      {
         "from": "../web/dist",
         "to": "ahi-server/web/dist"
       },
@@ -87,11 +94,25 @@
       },
       {
         "from": "../config",
-        "to": "ahi-server/config"
+        "to": "ahi-server/config",
+        "filter": [
+          "**/*",
+          "!users.json"
+        ]
       },
       {
         "from": "../hooks",
         "to": "ahi-server/hooks"
+      },
+      {
+        "from": "../scripts",
+        "to": "ahi-server/scripts",
+        "filter": [
+          "**/*",
+          "!__pycache__/**",
+          "!skills-bundle.mjs",
+          "!check-sync-conflicts.mjs"
+        ]
       },
       {
         "from": "../../agents",

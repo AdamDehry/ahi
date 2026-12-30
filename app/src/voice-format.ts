@@ -22,7 +22,7 @@ const INLINE_CODE_PATTERN = /`([^`\n]+)`/g;
 const LONG_CODE_MIN = 30;
 
 // Spoken stand-in for anything that can't be read aloud (code, commands, tables).
-// Never name the formatting out loud ("code snippet", "fenced block") — the owner's rule.
+// Never name the formatting out loud ("code snippet", "fenced block").
 const IN_TEXT = "that's in the text";
 // Collapses runs of the stand-in, so a message full of commands doesn't become a chant.
 const IN_TEXT_RUN = new RegExp(`(?:${IN_TEXT}[.,;:\\s]*){2,}`, "gi");

@@ -32,7 +32,7 @@ const WORKLETS = {
 
    This hook returns the SAME VoiceLayerApi the native call returns, so the
    screen, the pill and the transcript render it unchanged — and, since the
-   parity build (10/22), behave the same:
+   parity build, behave the same:
 
      his words     painted as he says them: the side ear (elevenear.ts) feeds
                    the gateway's own recognizer and its `stt-interim` lines
@@ -1041,6 +1041,7 @@ export function useElevenLayer(bot: string, active: boolean, onFallback: (reason
     link: "ok",
     floor: "open",
     working,
+    waits: false,
     toggleMute,
     end,
     retryMic: () => fallbackRef.current("retry"),

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import { useT } from "../../i18n";
 import { voiceCutPosition, voiceStreamPosition } from "../../lib/voicebus";
 import {
@@ -121,9 +121,7 @@ export default function KaraokeLine({
             // Each word is its own span so the browser can lay the line out
             // bidirectionally while the walk stays in spoken order. Index here is
             // utterance position, NOT visual position — see lib/karaoke.ts.
-            <span key={i} data-kw className={`kw${i < spokenNow ? " spoken" : follows ? " unsaid" : ""}`}>
-              {w.text}{" "}
-            </span>
+            <Fragment key={i}><span data-kw className={`kw${i < spokenNow ? " spoken" : follows ? " unsaid" : ""}`}>{w.text}</span>{" "}</Fragment>
           ))}
           {/* Streamed text with no timings yet is simply UNREAD — same dim as any
               other unspoken word, never its own shade. Following the voice it

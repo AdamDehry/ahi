@@ -61,7 +61,7 @@ An overrun kills the command, not the session.
   A second attempt reuses the webpack cache, so the compile takes ~45 s instead of ~2 min.
 - **A "verify" script can hide a full build. Read it before you chain it.** One app's bundle check
   runs its own `next build`. Chained uncapped after a capped build, it was running when the OOM killer took the
-  session (2026-12-07). Give it the same gate, heap and cap as `next build`, or leave it to CI, which runs it on every PR.
+  session. Give it the same gate, heap and cap as `next build`, or leave it to CI, which runs it on every PR.
 - **Main baseline without deleting anything** (for sessions that may not `rm -rf` a tree): `git archive <base> | tar -x -C
   /tmp/<new-dir>`, then make `node_modules/` a real directory of symlinks to the worktree's entries, except the
   packages that changed, which you `npm pack <pkg>@<old>` and untar. Check that `cmp` of the lockfile matches base. Packages

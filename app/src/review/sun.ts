@@ -64,7 +64,7 @@ function sunsetMinutesUtc(dateUtcMidnightMs: number, lat: number, lon: number, a
   const cosHA =
     Math.cos(zenith * RAD) / (Math.cos(lat * RAD) * Math.cos(declination * RAD)) -
     Math.tan(lat * RAD) * Math.tan(declination * RAD);
-  if (cosHA < -1 || cosHA > 1) return null; // polar day/night — not Florida's problem
+  if (cosHA < -1 || cosHA > 1) return null; // polar day/night — there is no sunset to give
   const ha = Math.acos(cosHA) * DEG;
   const solarNoon = 720 - 4 * lon - eqTime;
   return solarNoon + 4 * ha;

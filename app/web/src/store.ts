@@ -1,37 +1,71 @@
 import { codexLiveNudge } from "./lib/codexLive";
+import type { Step } from "../../src/app-next/shapes";
 import { useSyncExternalStore } from "react";
 import { dismissedKey, loadDismissed, saveDismissed, type AttentionItem, type ShipState } from "./lib/ship";
-import type { Bill, BillSettings, Clip, CostEntry, FileEntry, LocalMessage, McFile, McL2Entry, MessageEvent, ServerEvent, UserPublic } from "./lib/types";
-import { BOT_ORDER, isPrivate } from "./lib/types";
+import { forgetSetup, loadSetup } from "./lib/setup";
+import type { Bill, BillSettings, Clip, CostEntry, FileEntry, HistoryEvent, LocalMessage, McFile, McL2Entry, MessageAbout, MessageEvent, ServerEvent, StreamStartEvent, UserPublic } from "./lib/types";
+import { BOT_ORDER, BRAIN_UPDATE_EVENT, isPrivate } from "./lib/types";
 import type { ConnectionStatus } from "./lib/ws";
 import { loadSnapshot, saveSnapshot, type AnswerLink } from "./lib/cache";
+import { openDrafts } from "./lib/draft-store";
+import { leftOver } from "./lib/draft";
 import { answersFor, MAX_ANSWERS, type SentAnswer } from "./lib/answers";
 import { getLang, setLang, t, type Key } from "./i18n";
 import { saveLanguage } from "./lib/prefs";
+import { dropOutboxEntry, keepOutboxEntry, loadOutbox } from "./lib/outbox-store";
+import { cameIn } from "./lib/signed-out";
+import { clearLocalMedia } from "./lib/mediaFormat";
+import { clearHeld } from "./lib/held";
 
 export interface StreamState {
   streamId: string;
   bot: string;
   text: string;
   tools: string[];
+  /** What it did on the way so far, newest last. */
+  steps: Step[];
   done: boolean;
   error: string | null;
   /** Boundary of the current assistant message inside `text`. */
   messageStart: number;
   /** Client/server identity of the user message this stream answers. */
   originMessageId: string | null;
+  /** The gateway said so; otherwise it is this app's guess. */
+  named: boolean;
 }
 
-function localMessageId(message: LocalMessage): string {
+/** One key for a message before and after the gateway echoes it: the id the app gave it, else the gateway's. */
+export function localMessageId(message: LocalMessage): string {
   return message.meta?.clientMessageId
     ?? message.localId
     ?? message.meta?.messageId
     ?? `${message.timestamp}|${message.text}`;
 }
 
-export function appendStreamChunkText(stream: StreamState, chunk: string): StreamState {
+/**
+ * One more chunk of a reply. A gateway that says where the chunk belongs (`at`) has it WRITTEN there, over
+ * exactly its own length: a chunk that arrives twice then changes nothing, whatever follows it stays, and
+ * text restored after a reconnect carries on without a repeat or a gap. Without `at` (an older gateway) it
+ * is added to the end, as it always was.
+ */
+export function appendStreamChunkText(stream: StreamState, chunk: string, at?: number): StreamState {
   if (!chunk) return stream;
-  return { ...stream, text: stream.text + chunk };
+  const placed = typeof at === "number" && at >= 0 && at <= stream.text.length;
+  const text = placed ? stream.text.slice(0, at) + chunk + stream.text.slice(at + chunk.length) : stream.text + chunk;
+  return text === stream.text ? stream : { ...stream, text };
+}
+
+/** A reply being written, as the gateway holds it when an app connects (the `turn-state` frame). */
+export interface LiveReplyFrame {
+  streamId: string;
+  bot: string;
+  text: string;
+  tools?: string[];
+  steps?: Step[];
+  messageStart?: number;
+  done?: boolean;
+  messageId?: string | null;
+  clientMessageId?: string | null;
 }
 
 export interface OutboxEntry {
@@ -47,7 +81,20 @@ export interface OutboxEntry {
   attachmentIds?: string[];
   /** Build questions this message answers (see answerInThread) — the gateway clears their cards. */
   answers?: SentAnswer[];
+  /** What it is about (see AppState.abouts). */
+  about?: MessageAbout;
+  /** When it was sent (the bubble's time, kept across a reopen). */
+  createdAt: string;
+  /** The gateway said no: kept, with everything it carried, until Retry. */
+  failed?: boolean;
+  /** Brought back from an earlier run of the app: not re-sent until the history frame has shown whether
+   *  the gateway already has it. Never written to the device. */
+  held?: boolean;
 }
+
+/** Where a sent message stands after it left the device. Before that it is `pending`; a refusal is `failed`. */
+export type DeliveryStatus = "sent" | "received" | "answering";
+const DELIVERY_RANK: Record<DeliveryStatus, number> = { sent: 1, received: 2, answering: 3 };
 
 /**
  * A recorded voice note waiting to reach the gateway. The audio itself lives
@@ -61,6 +108,7 @@ export interface VoiceOutboxItem {
   /** Also the clientMessageId — stable across retries. */
   id: string;
   bot: string;
+  about?: MessageAbout;
   durationSec: number;
   sizeBytes: number;
   createdAt: number;
@@ -105,20 +153,31 @@ export interface AppState {
   /** Live streams by streamId. */
   streams: Record<string, StreamState>;
   activeBot: string | null;
+  /** The device refused to keep a typed message (private mode, full storage): it is in memory only, and
+   *  the composer says so once. */
+  sendsNotKept: boolean;
   /** Unsent composer text per bot — survives agent switches AND reloads. */
   drafts: Record<string, string>;
   /** Build questions quoted into a bot's draft by Answer in thread (at most MAX_ANSWERS).
    *  Words under a quote answer that question (lib/answers.ts); any send spends them all. */
   answerLinks: Record<string, AnswerLink[]>;
+  /** What the next message to each agent is about: set by the button that opened the message box, or by
+   *  Reply. It stands apart from the words, so deleting them does not lose it; the next send takes it. */
+  abouts: Record<string, MessageAbout>;
   /** Sends awaiting a successful POST. Flushed by lib/outbox.ts; network
-   *  failures stay queued (bubble stays pending), server rejections move
-   *  the bubble to failed (tap-to-retry). Session-only — not persisted,
-   *  so a reload can never double-send. */
+   *  failures stay queued (bubble stays pending), server rejections stay
+   *  here marked failed (tap-to-retry). Kept on the device too
+   *  (lib/outbox-store.ts): the gateway stores a message once per id, so a
+   *  reopened app can send again without doubling. */
   outbox: OutboxEntry[];
-  /** Recorded voice notes not yet confirmed by the gateway, oldest first.
-   *  Unlike `outbox` this one IS durable — the audio is in IndexedDB and
-   *  survives a reload, a crash and a week offline. Mirror only: written by
-   *  lib/voice-outbox.ts from what is actually on disk. */
+  /** Sent messages still on their way to an answer, by message key (localMessageId): the gateway has it,
+   *  the agent has it, the agent is answering. Cleared when the reply lands. */
+  delivery: Record<string, { bot: string; status: DeliveryStatus }>;
+  /** The signed-in user's recorded voice notes not yet confirmed by the
+   *  gateway, oldest first. The audio is in IndexedDB and survives a reload,
+   *  a crash and a week offline. Mirror only: written by lib/voice-outbox.ts
+   *  from what is actually on disk, and emptied on sign-out (the recordings
+   *  stay on disk for their owner). */
   voiceOutbox: VoiceOutboxItem[];
   /** Set when the voice queue could not be written or read. Recording still
    *  works (it falls back to send-from-memory) — this is the warning that
@@ -128,6 +187,8 @@ export interface AppState {
   voiceBots: string[];
   /** Of those, the ones whose calls go over ElevenLabs (VOICE_CALL_ROLLBACK=elevenlabs since voice step 3). */
   elevenBots: string[];
+  /** This gateway takes a voice note's audio while it is recorded (lib/voice-live.ts). Off until it says so. */
+  voiceLive: boolean;
   /** bot → epoch-ms of the last send still awaiting any reply signal.
    *  Drives the typing indicator; cleared by stream-start / out-message. */
   awaiting: Record<string, number>;
@@ -222,11 +283,15 @@ let state: AppState = {
   activeBot: null,
   drafts: {},
   answerLinks: {},
+  abouts: {},
   outbox: [],
+  sendsNotKept: false,
+  delivery: {},
   voiceOutbox: [],
   voiceOutboxWarning: null,
   voiceBots: [],
   elevenBots: [],
+  voiceLive: false,
   awaiting: {},
   hydratedFromCache: false,
   view: "messages",
@@ -268,17 +333,51 @@ let state: AppState = {
 // ── Instant shell: hydrate last-known user + threads synchronously at
 // module load, before any network. This is what replaces the vanilla
 // app's blank-then-pop (public/app.js:752-770).
+/** The bubble for a message that is still in the outbox. */
+function outboxBubble(e: OutboxEntry, user: UserPublic): LocalMessage {
+  return {
+    type: "message",
+    bot: e.bot,
+    direction: "in",
+    contentType: e.attachmentIds?.length ? "photo" : "text",
+    text: e.text,
+    timestamp: e.createdAt,
+    chatId: 0,
+    userId: user.userId,
+    senderName: user.name,
+    source: "app",
+    localId: e.localId,
+    pending: !e.failed,
+    failed: !!e.failed,
+    ...(e.answers?.length ? { answers: e.answers } : {}),
+    ...(e.about ? { meta: { about: e.about } } : {}),
+  };
+}
+
+/** This user's unsent messages from the device, back in the outbox (held) and back in their threads. */
+function restoreOutbox(user: UserPublic, threads: Record<string, LocalMessage[]>): Pick<AppState, "outbox" | "threads"> {
+  const outbox = loadOutbox(user.userId).map((e) => ({ ...e, createdAt: e.createdAt ?? new Date().toISOString(), held: !e.failed }));
+  if (!outbox.length) return { outbox, threads };
+  const next = { ...threads };
+  for (const e of outbox) {
+    if ((next[e.bot] ?? []).some((m) => localMessageId(m) === e.localId)) continue;
+    next[e.bot] = [...(next[e.bot] ?? []), outboxBubble(e, user)];
+  }
+  return { outbox, threads: next };
+}
+
 const snap = loadSnapshot();
 if (snap) {
   state = {
     ...state,
     user: snap.user,
-    threads: snap.threads,
     activeBot: snap.activeBot ?? null,
     drafts: snap.drafts ?? {},
     answerLinks: snap.answerLinks ?? {},
+    abouts: snap.abouts ?? {},
     attentionDismissed: loadDismissed(snap.user.userId),
     hydratedFromCache: true,
+    ...restoreOutbox(snap.user, snap.threads),
   };
 }
 
@@ -331,6 +430,8 @@ function messageKey(m: MessageEvent): string {
   return m.meta?.messageId ? `id:${m.meta.messageId}` : `${m.bot}|${m.direction}|${m.timestamp}|${m.text}`;
 }
 
+/** Not known to be with the gateway: its not having it says nothing. */
+const notStored = (m: LocalMessage): boolean => !!(m.pending || m.failed || !m.meta?.messageId);
 /** Merge incoming messages into a thread. Three cases per message:
  *  1. Known messageId → UPSERT in place (e.g. a voice reply upgrading its
  *     fast text placeholder with playable media — deployed contract).
@@ -361,11 +462,12 @@ function mergeThread(existing: LocalMessage[], incoming: MessageEvent[]): LocalM
     seen.add(key);
     // Reconcile: our own "in" message echoing back — replace the local copy.
     // Precise key first (meta.clientMessageId, echoed by the deployed
-    // /app/send), then a text-match fallback for older gateway builds.
+    // /app/send), then a text-match fallback for messages without one. One that
+    // carries another id is another message, also when its words are the same.
     if (raw.direction === "in") {
       const echoedId = raw.meta?.clientMessageId;
       let localIdx = echoedId ? next.findIndex((m) => m.localId === echoedId) : -1;
-      if (localIdx < 0) {
+      if (localIdx < 0 && !echoedId) {
         localIdx = next.findIndex((m) => m.pending && m.text === raw.text && m.bot === raw.bot);
       }
       if (localIdx >= 0) {
@@ -426,9 +528,16 @@ export function authStamp(): AuthStamp {
   return { userId: state.user?.userId ?? null, gen: authGeneration };
 }
 
-function stampIsCurrent(stamp: AuthStamp): boolean {
+/** Is that person still the one signed in, in that same sign-in? Asked before a late answer is used. */
+export function stampIsCurrent(stamp: AuthStamp): boolean {
   return stamp.gen === authGeneration && stamp.userId !== null && stamp.userId === (state.user?.userId ?? null);
 }
+
+/** What the pages of the app hold of one person. */
+const PAGES = {
+  mcFiles: null, fitnessEntries: null, mcL2: null, mcL3: null, clips: null, filesList: null, costEntries: null, bills: null, billSettings: null, fileCategories: null, costCategories: null,
+  reviewItem: null, reviewWaiting: 0, reviewRev: 0, buildsItem: null, buildsNeedYou: 0, buildsRev: 0, attention: [], shipWatch: null, shipLive: null, waItem: null, waTab: "gaps", waWaiting: 0, waRev: 0,
+} satisfies Partial<AppState>;
 
 /** A different user (or none): new generation, and the old user's private data goes. */
 function userChange(user: UserPublic | null): Partial<AppState> {
@@ -439,29 +548,63 @@ function userChange(user: UserPublic | null): Partial<AppState> {
   else if (user && getLang() !== "en") void saveLanguage(getLang());
   if ((user?.userId ?? null) === (state.user?.userId ?? null)) return {};
   authGeneration++;
-  return { bills: null, billSettings: null, attentionDismissed: loadDismissed(user?.userId) };
+  clearHeld(); // what the pages held belonged to the user before
+  clearLocalMedia();
+  forgetSetup();
+  // Nothing of the user before carries over: not their threads, drafts or streams, not their waiting
+  // voice notes (those stay on disk for them). What THIS user had not finished sending comes back.
+  return {
+    ...PAGES,
+    attentionDismissed: loadDismissed(user?.userId),
+    // A call belongs to who made it: its screen goes, which releases the microphone and ends it.
+    call: null,
+    delivery: {},
+    streams: {},
+    awaiting: {},
+    deepened: {},
+    ...(user ? openDrafts(user.userId) : { drafts: {}, answerLinks: {}, abouts: {} }),
+    voiceOutbox: [],
+    hydratedFromCache: false,
+    ...(user ? restoreOutbox(user, {}) : { outbox: [], threads: {} }),
+  };
+}
+
+/** `delivery` with this message moved forward to `status` (never backward). */
+function withDelivery(delivery: AppState["delivery"], id: string, bot: string, status: DeliveryStatus): AppState["delivery"] {
+  const had = delivery[id];
+  if (had && DELIVERY_RANK[had.status] >= DELIVERY_RANK[status]) return delivery;
+  return { ...delivery, [id]: { bot, status } };
 }
 
 // ── Actions ─────────────────────────────────────────────────────────
 
 export const actions = {
+  /** What the device keeps of the chats changed (Settings): the copy is written again now. */
+  keepAgain(): void {
+    saveSnapshot(state);
+  },
+
   sessionResolved(user: UserPublic | null): void {
     emit({ ...state, ...userChange(user), user, sessionChecked: true, hydratedFromCache: user ? state.hydratedFromCache : false });
   },
 
   loggedIn(user: UserPublic): void {
+    cameIn(true);
     authGeneration++; // even the same account signing in again starts a new generation
     emit({ ...state, ...userChange(user), user, sessionChecked: true });
   },
 
   loggedOut(): void {
     authGeneration++;
+    forgetSetup();
+    clearHeld();
+    clearLocalMedia();
     emit({
-      // Deliberately NOT cleared: voiceOutbox / voiceOutboxWarning. Logging
-      // out must never destroy a recording that never reached the gateway —
-      // it is still on disk, and the next session drains it (the queue is
-      // filtered by the recording user, so it can only be sent by its owner).
+      // The voice note list is emptied here and its audio links released: the next
+      // person at this device must never see or play it. The RECORDINGS are not
+      // touched: they stay on disk and come back when their owner signs in.
       ...state,
+      voiceOutbox: [],
       user: null,
       sessionChecked: true,
       connection: "closed",
@@ -474,43 +617,24 @@ export const actions = {
       activeBot: null,
       drafts: {},
       answerLinks: {},
+      abouts: {},
+      // The outbox on the device is NOT cleared: an unsent message comes back when its owner signs in again.
       outbox: [],
-  voiceBots: [],
-  elevenBots: [],
+      delivery: {},
+      voiceBots: [],
+      elevenBots: [],
+      voiceLive: false,
       awaiting: {},
       hydratedFromCache: false,
       view: "messages",
       mobileThreadOpen: false,
       mobileFilesOpen: false,
-      mcFiles: null,
-      fitnessEntries: null,
-      mcL2: null,
-      mcL3: null,
+      ...PAGES,
       settingsOpen: false,
       // Signing out ends the call: the host unmounts the screen, which
       // releases the mic and tells the gateway (voicelayer.ts cleanup).
       call: null,
-      clips: null,
-      filesList: null,
-      costEntries: null,
-      bills: null,
-      billSettings: null,
-      fileCategories: null,
-      costCategories: null,
-      reviewItem: null,
-      reviewWaiting: 0,
-      reviewRev: 0,
-      buildsItem: null,
-      buildsNeedYou: 0,
-      buildsRev: 0,
-      attention: [],
       attentionDismissed: [],
-      shipWatch: null,
-      shipLive: null,
-      waItem: null,
-      waTab: "gaps",
-      waWaiting: 0,
-      waRev: 0,
     });
   },
 
@@ -535,6 +659,21 @@ export const actions = {
   setDraft(bot: string, text: string): void {
     if ((state.drafts[bot] ?? "") === text) return;
     emit({ ...state, drafts: { ...state.drafts, [bot]: text } });
+  },
+
+  /** A message he deleted (here or on another device) leaves the thread. */
+  dropMessage(bot: string, messageId: string): void {
+    const thread = state.threads[bot];
+    if (!thread?.some((m) => m.meta?.messageId === messageId)) return;
+    emit({ ...state, threads: { ...state.threads, [bot]: thread.filter((m) => m.meta?.messageId !== messageId) } });
+  },
+
+  /** What the next message to this agent is about; null takes it off. */
+  setAbout(bot: string, about: MessageAbout | null): void {
+    const abouts = { ...state.abouts };
+    if (about) abouts[bot] = about;
+    else delete abouts[bot];
+    emit({ ...state, abouts });
   },
 
   setView(view: View): void {
@@ -855,9 +994,10 @@ export const actions = {
   /** The reconnect history frame is authoritative for the recent window.
    *  Replace that window per bot so server-side deletions do not survive
    *  forever in the instant-shell cache. Older cached history and unsent
-   *  optimistic messages remain intact. */
-  reconcileHistory(messages: MessageEvent[]): void {
-    if (!messages.length) return;
+   *  optimistic messages remain intact. `since`: the frame is all there is
+   *  from that moment, in every conversation, also one it says nothing of. */
+  reconcileHistory(messages: MessageEvent[], since?: string): void {
+    if (!messages.length && since === undefined) return;
     const byBot = new Map<string, MessageEvent[]>();
     for (const message of messages) {
       if (isPrivate(message)) continue;
@@ -867,15 +1007,21 @@ export const actions = {
     }
 
     const threads = { ...state.threads };
-    for (const [bot, incoming] of byBot) {
-      incoming.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
-      const windowStart = incoming[0].timestamp;
-      const retained = (threads[bot] ?? []).filter(
-        (message) => message.pending || message.timestamp.localeCompare(windowStart) < 0,
-      );
+    for (const bot of since === undefined ? byBot.keys() : new Set([...Object.keys(threads), ...byBot.keys()])) {
+      const incoming = (byBot.get(bot) ?? []).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+      const windowStart = since ?? incoming[0].timestamp;
+      const retained = (threads[bot] ?? []).filter((m) => notStored(m) || m.timestamp.localeCompare(windowStart) < 0);
       threads[bot] = mergeThread(retained, incoming);
     }
     emit({ ...state, threads, hydratedFromCache: false });
+  },
+
+  /** One conversation as the gateway has it. Of what was here when it was asked (`had`), whatever it no longer has was
+   *  deleted while this device was away. `whole`: these are all of them, not only the last ones. */
+  conversationRead(bot: string, messages: MessageEvent[], had: LocalMessage[], whole: boolean): void {
+    const there = new Set(messages.map((m) => m.meta?.messageId)), from = messages[0]?.timestamp ?? "", old = new Set(had);
+    const left = (state.threads[bot] ?? []).filter((m) => !old.has(m) || notStored(m) || there.has(m.meta?.messageId) || (!whole && m.timestamp <= from));
+    emit({ ...state, threads: { ...state.threads, [bot]: mergeThread(left, messages) }, hydratedFromCache: false });
   },
 
   toggleMediaPanel(open?: boolean): void {
@@ -909,14 +1055,20 @@ export const actions = {
   },
 
   /** Optimistic send: bubble + outbox entry exist before any network I/O.
-   *  Clears the bot's draft in the same emit (single render). */
-  enqueueSend(bot: string, text: string, user: UserPublic, attachmentIds: string[] = []): string {
+   *  Clears the bot's draft in the same emit (single render). `aside`: written somewhere else than the
+   *  message box, with what it is about; what waits in the box, and what that is about, stays. `box`: what
+   *  stood in the message box when he pressed Send. It leaves the box; other words that stand there by now stay. */
+  enqueueSend(bot: string, text: string, user: UserPublic, attachmentIds: string[] = [], answered: SentAnswer[] = [], aside?: { about?: MessageAbout | null; box?: string }): string {
     const localId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     // The questions this send answers: words under a linked quote. The draft empties
     // on send, so every link for this bot is spent.
-    const answers = answersFor(state.answerLinks[bot] ?? [], text);
+    const answers = [...answered, ...(aside ? [] : answersFor(state.answerLinks[bot] ?? [], text))];
     const answerLinks = { ...state.answerLinks };
-    delete answerLinks[bot];
+    const about = aside ? aside.about : state.abouts[bot];
+    const abouts = { ...state.abouts };
+    const left = !aside ? "" : aside.box === undefined ? state.drafts[bot] : leftOver(state.drafts[bot] ?? "", aside.box);
+    if (!aside || (aside.box !== undefined && !left)) delete answerLinks[bot];
+    if (!aside || (aside.box !== undefined && abouts[bot] === aside.about)) delete abouts[bot];
     const msg: LocalMessage = {
       type: "message",
       bot,
@@ -931,24 +1083,31 @@ export const actions = {
       localId,
       pending: true,
       ...(answers.length ? { answers } : {}),
+      ...(about ? { meta: { about } } : {}),
     };
+    const outbox: OutboxEntry[] = [
+      ...state.outbox,
+      { localId, bot, text, createdAt: msg.timestamp, ...(attachmentIds.length ? { attachmentIds } : {}), ...(answers.length ? { answers } : {}), ...(about ? { about } : {}) },
+    ];
+    // On the device BEFORE it becomes sendable: closing the app now cannot lose it.
+    const kept = keepOutboxEntry(user.userId, outbox[outbox.length - 1]);
+    if (kept) performance.mark?.("ahi:outbox-saved");
     emit({
       ...state,
       threads: { ...state.threads, [bot]: [...(state.threads[bot] ?? []), msg] },
-      outbox: [
-        ...state.outbox,
-        { localId, bot, text, ...(attachmentIds.length ? { attachmentIds } : {}), ...(answers.length ? { answers } : {}) },
-      ],
+      outbox,
+      sendsNotKept: state.sendsNotKept || !kept,
       awaiting: { ...state.awaiting, [bot]: Date.now() },
-      drafts: { ...state.drafts, [bot]: "" },
+      drafts: left === state.drafts[bot] ? state.drafts : { ...state.drafts, [bot]: left ?? "" },
       answerLinks,
+      abouts,
     });
     return localId;
   },
 
   /** Which agents the server will accept voice mode for. */
-  setVoiceBots(bots: string[], elevenBots: string[] = []): void {
-    emit({ ...state, voiceBots: bots, elevenBots });
+  setVoiceBots(bots: string[], elevenBots: string[] = [], voiceLive = false): void {
+    emit({ ...state, voiceBots: bots, elevenBots, voiceLive });
   },
 
   /** Mirror the durable voice queue. Called on every queue change, which
@@ -963,30 +1122,42 @@ export const actions = {
     emit({ ...state, voiceOutboxWarning });
   },
 
-  /** POST accepted — drop the outbox entry. The bubble stays pending
-   *  until the WS echo (meta.clientMessageId) reconciles it. */
+  /** The gateway has it (its answer to the POST, or its echo over the socket): out of the outbox, and
+   *  the bubble moves from waiting to sent. */
   sendDelivered(localId: string): void {
-    emit({ ...state, outbox: state.outbox.filter((e) => e.localId !== localId) });
+    const entry = state.outbox.find((e) => e.localId === localId);
+    if (!entry) return;
+    const outbox = state.outbox.filter((e) => e.localId !== localId);
+    const thread = state.threads[entry.bot] ?? [];
+    const idx = thread.findIndex((m) => m.localId === localId && m.pending);
+    const threads = idx < 0 ? state.threads : { ...state.threads, [entry.bot]: [...thread.slice(0, idx), { ...thread[idx], pending: false }, ...thread.slice(idx + 1)] };
+    emit({ ...state, outbox, threads, delivery: withDelivery(state.delivery, localId, entry.bot, "sent") });
+    dropOutboxEntry(state.user?.userId, localId);
   },
 
-  /** Server rejected the send — bubble becomes failed (tap-to-retry). */
-  sendRejected(localId: string): void {
+  /** Server rejected the send — bubble becomes failed (tap-to-retry). The entry stays, with what it carried. */
+  sendRejected(localId: string, why?: string): void {
     const entry = state.outbox.find((e) => e.localId === localId);
-    const outbox = state.outbox.filter((e) => e.localId !== localId);
+    if (!entry) return;
+    const outbox = state.outbox.map((e) => (e.localId === localId ? { ...e, failed: true, held: false } : e));
     let threads = state.threads;
-    let awaiting = state.awaiting;
-    if (entry) {
-      const thread = threads[entry.bot] ?? [];
-      const idx = thread.findIndex((m) => m.localId === localId);
-      if (idx >= 0) {
-        const next = [...thread];
-        next[idx] = { ...next[idx], pending: false, failed: true };
-        threads = { ...threads, [entry.bot]: next };
-      }
-      awaiting = { ...awaiting };
-      delete awaiting[entry.bot];
+    const thread = threads[entry.bot] ?? [];
+    const idx = thread.findIndex((m) => m.localId === localId);
+    if (idx >= 0) {
+      const next = [...thread];
+      next[idx] = { ...next[idx], pending: false, failed: true, why };
+      threads = { ...threads, [entry.bot]: next };
     }
+    const awaiting = { ...state.awaiting };
+    delete awaiting[entry.bot];
     emit({ ...state, outbox, threads, awaiting });
+    keepOutboxEntry(state.user?.userId, { ...entry, failed: true });
+  },
+
+  /** He gave up on a message that was never sent. */
+  dropUnsent(bot: string, localId: string): void {
+    dropOutboxEntry(state.user?.userId, localId);
+    emit({ ...state, outbox: state.outbox.filter((e) => e.localId !== localId), threads: { ...state.threads, [bot]: (state.threads[bot] ?? []).filter((m) => m.localId !== localId || !(m.pending || m.failed)) } });
   },
 
   /** Tap-to-retry on a failed bubble: back to pending, re-queued. */
@@ -997,13 +1168,68 @@ export const actions = {
     if (idx < 0) return;
     const msg = thread[idx];
     const next = [...thread];
-    next[idx] = { ...msg, pending: true, failed: false };
+    next[idx] = { ...msg, pending: true, failed: false, why: undefined };
+    const had = state.outbox.find((e) => e.localId === localId);
+    const entry: OutboxEntry = had ? { ...had, failed: false, held: false } : { localId, bot, text: msg.text, createdAt: msg.timestamp, ...(msg.answers?.length ? { answers: msg.answers } : {}), ...(msg.meta?.about ? { about: msg.meta.about } : {}) };
+    const outbox = [...state.outbox.filter((e) => e.localId !== localId), entry];
     emit({
       ...state,
       threads: { ...state.threads, [bot]: next },
-      outbox: [...state.outbox.filter((e) => e.localId !== localId), { localId, bot, text: msg.text, ...(msg.answers?.length ? { answers: msg.answers } : {}) }],
+      outbox,
       awaiting: { ...state.awaiting, [bot]: Date.now() },
     });
+    keepOutboxEntry(state.user?.userId, entry);
+  },
+
+  /**
+   * Messages brought back from an earlier run of the app may now be sent. With `afterHistory`, the ones
+   * the gateway's history already shows are dropped first (it has them; an older gateway that cannot
+   * recognise a repeat would otherwise store a second copy).
+   */
+  releaseHeld(afterHistory: boolean): void {
+    if (!state.outbox.some((e) => e.held)) return;
+    const has = (e: OutboxEntry) => afterHistory && (state.threads[e.bot] ?? []).some((m) => m.meta?.clientMessageId === e.localId);
+    for (const e of state.outbox) if (e.held && has(e)) dropOutboxEntry(state.user?.userId, e.localId);
+    const outbox = state.outbox.filter((e) => !(e.held && has(e))).map((e) => (e.held ? { ...e, held: false } : e));
+    emit({ ...state, outbox });
+  },
+
+  /** A sent message moved on: the gateway has it, the agent has it, the agent is answering. */
+  setDelivery(id: string, bot: string, status: DeliveryStatus): void {
+    const delivery = withDelivery(state.delivery, id, bot, status);
+    if (delivery === state.delivery) return;
+    emit({ ...state, delivery });
+  },
+
+  /** On (re)connect the gateway lists the turns it holds. That list is the truth: anything the app still
+   *  showed as with the agent, and is not on it, finished while the app was away.
+   *
+   *  `replies` (a newer gateway) = the answers being written right now, with their text so far.
+   *  They REPLACE whatever stream cards the app held: the text is the gateway's, not this app's memory of
+   *  it, and the chunks that follow say where they belong. An older gateway sends none and nothing changes. */
+  turnState(turns: Array<{ bot: string; messageId?: string | null; clientMessageId?: string | null; status: string }>, replies?: LiveReplyFrame[]): void {
+    const delivery: AppState["delivery"] = {};
+    for (const [id, d] of Object.entries(state.delivery)) if (d.status === "sent") delivery[id] = d;
+    const awaiting = { ...state.awaiting };
+    for (const t of turns) {
+      const id = t.clientMessageId ?? t.messageId;
+      if (!id) continue;
+      const running = t.status === "received";
+      delivery[id] = { bot: t.bot, status: running ? "received" : "sent" };
+      if (running && !awaiting[t.bot]) awaiting[t.bot] = Date.now();
+    }
+    let streams = state.streams;
+    if (replies) {
+      streams = {};
+      for (const r of replies) {
+        if (typeof r?.streamId !== "string" || typeof r.bot !== "string") continue;
+        const originMessageId = r.clientMessageId ?? r.messageId ?? null;
+        streams[r.streamId] = { streamId: r.streamId, bot: r.bot, text: String(r.text ?? ""), tools: Array.isArray(r.tools) ? r.tools.map(String) : [], steps: Array.isArray(r.steps) ? r.steps : [], done: !!r.done, error: null, messageStart: Number(r.messageStart) || 0, originMessageId, named: !!originMessageId };
+        if (originMessageId) delivery[originMessageId] = { bot: r.bot, status: "answering" };
+        delete awaiting[r.bot]; // the reply itself is on screen
+      }
+    }
+    emit({ ...state, delivery, awaiting, streams });
   },
 
   clearAwaiting(bot: string): void {
@@ -1013,28 +1239,40 @@ export const actions = {
     emit({ ...state, awaiting });
   },
 
+  /** The typing dots stay while the agent holds a message. */
+  restIfIdle(bot: string): void {
+    if (!Object.values(state.delivery).some((d) => d.bot === bot && d.status === "received")) actions.clearAwaiting(bot);
+  },
+
   // ── Stream lifecycle ──
-  streamStart(streamId: string, bot: string): void {
+  streamStart(streamId: string, bot: string, answers: string | null = null): void {
+    // The one the gateway names. Without that: the message the agent holds, else the newest one sent.
+    const held = Object.entries(state.delivery).find(([, d]) => d.bot === bot && d.status === "received")?.[0];
     const origin = [...(state.threads[bot] ?? [])].reverse().find((m) => m.direction === "in");
+    const originMessageId = answers ?? held ?? (origin ? localMessageId(origin) : null);
     emit({
       ...state,
+      delivery: originMessageId && state.delivery[originMessageId] ? withDelivery(state.delivery, originMessageId, bot, "answering") : state.delivery,
       streams: { ...state.streams, [streamId]: {
         streamId,
         bot,
         text: "",
         tools: [],
+        steps: [],
         done: false,
         error: null,
         messageStart: 0,
-        originMessageId: origin ? localMessageId(origin) : null,
+        originMessageId,
+        named: !!answers,
       } },
     });
   },
 
-  streamChunk(streamId: string, chunk: string): void {
+  streamChunk(streamId: string, chunk: string, at?: number): void {
     const s = state.streams[streamId];
     if (!s) return;
-    emit({ ...state, streams: { ...state.streams, [streamId]: appendStreamChunkText(s, chunk) } });
+    const next = appendStreamChunkText(s, chunk, at);
+    if (next !== s) emit({ ...state, streams: { ...state.streams, [streamId]: next } });
   },
 
   streamTool(streamId: string, toolName: string): void {
@@ -1049,6 +1287,12 @@ export const actions = {
     });
   },
 
+  /** A step he can read, or one that turned out not to have worked (the same number again). */
+  streamStep(streamId: string, step: Step): void {
+    const s = state.streams[streamId];
+    if (s) emit({ ...state, streams: { ...state.streams, [streamId]: { ...s, steps: [...s.steps.filter((x) => x.n !== step.n), step].sort((a, b) => a.n - b.n) } } });
+  },
+
   streamEnd(streamId: string, finalText?: string, error?: string): void {
     const s = state.streams[streamId];
     if (!s) return;
@@ -1056,7 +1300,7 @@ export const actions = {
       ...state,
       streams: {
         ...state.streams,
-        [streamId]: { ...s, text: finalText ?? s.text, done: true, error: error ?? null },
+        [streamId]: { ...s, text: finalText ?? s.text, messageStart: finalText ? 0 : s.messageStart, done: true, error: error ?? null },
       },
     });
   },
@@ -1086,20 +1330,27 @@ export const actions = {
 
     const awaiting = { ...state.awaiting };
     delete awaiting[targetBot];
-    emit({ ...state, streams, threads, awaiting });
+    const delivery = { ...state.delivery };
+    if (stream?.originMessageId) delete delivery[stream.originMessageId];
+    emit({ ...state, streams, threads, awaiting, delivery });
   },
 
   /** Contract rule (AUDIT.md §2.3 #3): the canonical `out` message that
    *  follows a finished stream replaces the stream card. Called when an
-   *  out-message for that bot arrives. */
-  consumeStreamsFor(bot: string): void {
-    const ids = Object.values(state.streams)
-      .filter((s) => s.bot === bot)
-      .map((s) => s.streamId);
-    if (!ids.length) return;
+   *  out-message for that bot arrives, and when the gateway says a turn is over.
+   *
+   *  A message that names nothing (a reminder, news of a build, a card) may land in the middle of an answer:
+   *  it ends no answer the gateway named. It only replaces a finished stream nobody named. */
+  consumeStreamsFor(bot: string, answered: string | null = null): void {
+    const over = Object.values(state.streams).filter((s) => s.bot === bot && (answered ? !s.originMessageId || s.originMessageId === answered : s.done && !s.named));
+    const ids = over.map((s) => s.streamId);
+    const done = (answered ? [answered] : over.map((s) => s.originMessageId ?? "")).filter((id) => state.delivery[id]);
+    if (!ids.length && !done.length) return;
     const streams = { ...state.streams };
     for (const id of ids) delete streams[id];
-    emit({ ...state, streams });
+    const delivery = { ...state.delivery };
+    for (const id of done) delete delivery[id];
+    emit({ ...state, streams, delivery });
   },
 
   /** Reconnect replay only includes canonical messages, never stream
@@ -1126,7 +1377,7 @@ export function handleServerEvent(ev: ServerEvent): void {
   // first). The thread must ignore it, because nothing would ever clean up
   // after it — a voice reply is not written to the thread as a message, so the
   // out-message that normally consumes a finished stream card never arrives,
-  // and the bubble would simply sit there once the call ended (R4-2).
+  // and the bubble would simply sit there once the call ended.
   //
   // The call's container card is a plain message and is NOT tagged, so it still
   // lands. That card is a call's only representation in the thread.
@@ -1136,6 +1387,12 @@ export function handleServerEvent(ev: ServerEvent): void {
     case "review-update":
       actions.reviewChanged((ev as { waiting?: number }).waiting);
       break;
+    case "app-update": {
+      const u = ev as { what?: string; botName?: string; id?: string; message?: MessageEvent };
+      if (u.what === "message-gone" && u.botName && u.id) actions.dropMessage(u.botName, u.id);
+      else if (u.what === "message-back" && u.message) actions.mergeMessages([u.message]);
+      break;
+    }
     case "builds-update":
       actions.buildsChanged();
       break;
@@ -1143,37 +1400,65 @@ export function handleServerEvent(ev: ServerEvent): void {
       actions.setRestarting(Date.now());
       break;
     case "session": {
-      const se = ev as { user: UserPublic; voiceBots?: string[]; elevenBots?: string[] };
+      const se = ev as { user: UserPublic; voiceBots?: string[]; elevenBots?: string[]; voiceLive?: boolean };
       actions.sessionResolved(se.user);
-      actions.setVoiceBots(se.voiceBots ?? [], se.elevenBots ?? []);
+      actions.setVoiceBots(se.voiceBots ?? [], se.elevenBots ?? [], se.voiceLive === true);
+      void loadSetup();
       break;
     }
     case "history":
-      actions.reconcileHistory((ev as { messages: MessageEvent[] }).messages ?? []);
+      actions.reconcileHistory((ev as HistoryEvent).messages ?? [], (ev as HistoryEvent).since);
+      actions.releaseHeld(true);
       break;
+    case "turn-state": {
+      const t = ev as { turns?: Parameters<typeof actions.turnState>[0]; streams?: LiveReplyFrame[] };
+      actions.turnState(t.turns ?? [], Array.isArray(t.streams) ? t.streams : undefined);
+      break;
+    }
+    case "turn-status": {
+      const t = ev as { botName?: string; messageId?: string | null; clientMessageId?: string | null; status?: string };
+      const id = t.clientMessageId ?? t.messageId;
+      if (id && t.botName) actions.setDelivery(id, t.botName, t.status === "received" ? "received" : "sent");
+      break;
+    }
     case "message": {
       const msg = ev as MessageEvent;
+      // Our own message coming back: the gateway has it, whatever became of the answer to the POST.
+      const echoed = msg.direction === "in" ? msg.meta?.clientMessageId : undefined;
+      if (echoed && state.outbox.some((e) => e.localId === echoed)) actions.sendDelivered(echoed);
+      else if (echoed && state.voiceOutbox.some((v) => v.id === echoed)) actions.setDelivery(echoed, msg.bot, "sent");
       // A search card (or a studio card landing) is not the agent's reply: it
       // must not end a live stream or the typing state (the owner can search, or a
       // job can land, while the agent answers).
       if (msg.direction === "out" && !msg.meta?.search && !msg.meta?.studio) {
-        actions.consumeStreamsFor(msg.bot);
-        actions.clearAwaiting(msg.bot);
+        const to = msg.meta?.replyTo;
+        actions.consumeStreamsFor(msg.bot, to ? to.clientMessageId ?? to.messageId : null);
+        actions.restIfIdle(msg.bot);
       }
       actions.mergeMessages([msg]);
       break;
     }
+    case "turn-over": {
+      const t = ev as { botName?: string; messageId?: string | null; clientMessageId?: string | null }, id = t.clientMessageId ?? t.messageId;
+      if (!t.botName || !id) break;
+      actions.consumeStreamsFor(t.botName, id);
+      actions.restIfIdle(t.botName);
+      break;
+    }
     case "stream-start": {
-      const bot = (ev as { botName: string }).botName;
-      actions.streamStart((ev as { streamId: string }).streamId, bot);
+      const s = ev as StreamStartEvent, bot = s.botName;
+      actions.streamStart(s.streamId, bot, s.clientMessageId ?? s.messageId ?? null);
       actions.clearAwaiting(bot); // live stream replaces the typing indicator
       break;
     }
     case "stream-chunk":
-      actions.streamChunk((ev as { streamId: string }).streamId, (ev as { chunk: string }).chunk ?? "");
+      actions.streamChunk((ev as { streamId: string }).streamId, (ev as { chunk: string }).chunk ?? "", (ev as { at?: number }).at);
       break;
     case "stream-tool-use":
       actions.streamTool((ev as { streamId: string }).streamId, (ev as { toolName: string }).toolName ?? "tool");
+      break;
+    case "stream-step":
+      actions.streamStep(...((e) => [e.streamId, e.step] as const)(ev as unknown as { streamId: string; step: Step }));
       break;
     case "stream-end":
       actions.streamEnd((ev as { streamId: string }).streamId, (ev as { finalText?: string }).finalText);
@@ -1193,6 +1478,13 @@ export function handleServerEvent(ev: ServerEvent): void {
       if (e.bills && e.settings && (!e.userId || e.userId === state.user?.userId)) actions.setBills(e.bills, e.settings, authStamp());
       break;
     }
+    case "app-update":
+      if ((ev as { what?: string }).what === "setup") void loadSetup();
+      break;
+    case "brain-update":
+      // Doorbell only: the chat's brain chip fetches its own state (redesign/BrainChip.tsx).
+      window.dispatchEvent(new CustomEvent(BRAIN_UPDATE_EVENT, { detail: { botName: (ev as { botName?: string }).botName } }));
+      break;
     case "codex-live":
       // Doorbell only: the open live panel fetches the delta itself.
       codexLiveNudge((ev as { build?: unknown }).build);

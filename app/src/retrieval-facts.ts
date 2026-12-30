@@ -1,5 +1,5 @@
 /**
- * retrieval-facts.ts — H-046 Lane C. Step 4 of the brief: retrieval walks the
+ * retrieval-facts.ts — retrieval walks the
  * gates FIRST.
  *
  * The design constraint: the four capabilities are layered into the
@@ -44,7 +44,7 @@ import { ahiSessionsRoot } from "./multi-user-paths.js";
 
 /**
  * OFF by default for the whole of this build, so the live hook served the
- * unchanged path while the layer was measured — the same discipline H-044 used
+ * unchanged path while the layer was measured — the same discipline the passage layer had
  * for the passage layer. Flipped at cutover, once the detail harness, the
  * style-card test and the 40-question guard have all been read.
  */

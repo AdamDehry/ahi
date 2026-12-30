@@ -13,8 +13,7 @@ import { parseSurface, ScreenWatch, type WatchPick } from "../screen-watch.js";
    give us, and the native call does:
 
    THE EAR. ElevenLabs hands over his words only once a turn is final, so
-   nothing painted while he talked ("I have no feedback that I'm saying
-   anything", 10/22). The app taps the SDK's own microphone track (echo
+   nothing painted while he talked. The app taps the SDK's own microphone track (echo
    cancelled, the same audio ElevenLabs hears) and streams it here as the
    native call does; the gateway's own recognizer (stt-select: OpenAI today,
    Cartesia when it is back) turns it into `stt-interim` lines for the app to
@@ -25,7 +24,7 @@ import { parseSurface, ScreenWatch, type WatchPick } from "../screen-watch.js";
    stops it, so do 15 s without audio and a 45-minute cap. Every ear logs
    the minutes it listened, and how many partials and lines it painted.
 
-   A LOST RECOGNIZER IS REOPENED (10/23 PM). Through 10/23 one dropped Scribe
+   A LOST RECOGNIZER IS REOPENED. One dropped Scribe
    socket closed the ear for the rest of the call (its first mute did it:
    scribe-ear.ts now feeds silence through a mute). Now a Scribe loss while
    the call is live reopens Scribe after 1, 2, then 4 s, holding his frames
@@ -167,6 +166,9 @@ export function __resetSideForTests(): void {
 export function noteElevenCall(voiceStreamId: string, userId: string, bot: string): void {
   calls.set(voiceStreamId, { userId, bot, screen: null });
 }
+
+/** Whether this user is on such a call: his alerts wait until it is over (push.ts). */
+export const onElevenCall = (userId: string): boolean => [...calls.values()].some((c) => c.userId === userId);
 
 /** install.ts: the call is over — its ear stops and its screen is dropped, now. */
 export function endElevenCall(voiceStreamId: string, why = "call-ended"): void {

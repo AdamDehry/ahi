@@ -3,7 +3,7 @@
  *
  * The truth is a JSON file Michael edits without a build:
  *
- *   $SCHEDULE_DIR/week.json   (default ~/AHI/AHI_OS/mission-control/schedule)
+ *   $SCHEDULE_DIR/week.json   (default <AI root>/mission-control/schedule)
  *   config/schedule/week.json (the seed this repo ships — used until the first exists)
  *
  * Every read goes through `loadJson`, which re-reads when the file's mtime
@@ -15,7 +15,7 @@
  * block ends where the next one starts; the last ends at `dayEnd`.
  */
 import { existsSync, readFileSync, statSync } from "fs";
-import { homedir } from "os";
+import { osPath } from "../ai-root.js";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
 
@@ -140,7 +140,7 @@ export function validateWeek(raw: unknown): string[] {
 /** The editable folder (Michael's): week.json, tags.json, decisions.jsonl. */
 export function scheduleDir(): string {
   const o = process.env.SCHEDULE_DIR;
-  return o ? resolve(o) : resolve(homedir(), "AHI/AHI_OS/mission-control/schedule");
+  return o ? resolve(o) : osPath("mission-control/schedule");
 }
 
 /** The seed folder this repo ships (src/schedule → ../../config/schedule, same from dist/schedule). */

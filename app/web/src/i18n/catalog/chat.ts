@@ -144,6 +144,11 @@ export const en = {
   "chat.pushSubscribeFailed": "Subscription failed: {error}",
   "chat.pushRejected": "The gateway rejected the subscription.",
   "chat.composerCaption": "One conversation. Pick up where you left off.",
+  "chat.status.waiting": "WAITING TO SEND",
+  "chat.status.sent": "SENT",
+  "chat.status.received": "{name} HAS IT",
+  "chat.status.answering": "{name} IS ANSWERING",
+  "chat.status.noWords": "COULDN'T TRANSCRIBE — TAP TO RETRY",
 } satisfies Record<string, string>;
 
 export const he: Record<keyof typeof en, string> = {
@@ -282,4 +287,9 @@ export const he: Record<keyof typeof en, string> = {
   "chat.pushSubscribeFailed": "ההרשמה להתראות נכשלה: {error}",
   "chat.pushRejected": "השרת דחה את ההרשמה להתראות.",
   "chat.composerCaption": "שיחה אחת. ממשיכים מאיפה שעצרתם.",
+  "chat.status.waiting": "ממתין לשליחה",
+  "chat.status.sent": "נשלח",
+  "chat.status.received": "הגיע אל {name}",
+  "chat.status.answering": "{name} עונה",
+  "chat.status.noWords": "התמלול נכשל — הקישו כדי לנסות שוב",
 };

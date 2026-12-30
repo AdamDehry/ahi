@@ -1,5 +1,5 @@
 /**
- * Messages agent rail (slice 2, FINAL): one icon per agent you may message, the open one marked. Search
+ * Messages agent rail: one icon per agent you may message, the open one marked. Search
  * widens this same rail in place, as the concept (recording 2): the search field on top, each
  * avatar stretched to its name, last message and time, no second panel over the page; closing it (or
  * choosing an agent, or Esc) folds it back to icons. One durable conversation per agent — no named threads.

@@ -26,7 +26,7 @@ import type { FastKind, LadderGate } from "./answer-ladder.js";
    Barge-in needs nothing here: the PWA cuts every scheduled source locally,
    filler included, and the server cancels the answer.
 
-   ── The filler only fills a gap (voice-streaming-bargein, 10/18) ────
+   ── The filler only fills a gap (voice-streaming-bargein) ────
    On the 1:32 AM call a filler started 0.4 s before the answer's first
    sentence was ready and the answer waited behind all of it. Two rules now:
      - the filler is skipped once the answer's first sentence has been HANDED
@@ -40,7 +40,7 @@ import type { FastKind, LadderGate } from "./answer-ladder.js";
        by what was actually sent, so the karaoke clock still lines up.
    A filler with no break inside it goes out whole, as before.
 
-   ── The bridge (voice step 6, 10/28) ────────────────────────────────
+   ── The bridge (voice step 6) ────────────────────────────────
    The gate's bridge ("Ah, the phone lag.") is the answer's first words, not
    a gap-filler, so the two rules above are turned around for it: it WAITS
    for the answer's first sentence to be handed to the voice (`whenAnswerReady`)
@@ -51,8 +51,8 @@ import type { FastKind, LadderGate } from "./answer-ladder.js";
    ============================================================ */
 
 export interface CallAudioOut {
-  /** This turn's audio is starting. Sent once per turn. */
-  start(sampleRate: number): void;
+  /** This turn's audio is starting. Sent once per turn. `lane`: what the listener calls it when it says how far it played. */
+  start(sampleRate: number, lane?: number): void;
   /** One PCM s16le mono frame at the turn's sample rate. */
   frame(pcm: Buffer): void;
   /** Word timings, in seconds from the turn's first audio sample. */
@@ -61,7 +61,63 @@ export interface CallAudioOut {
   done(): void;
   /** Informational: a filler line is about to play (for captions/telemetry). */
   filler?(text: string): void;
+  /** Words playing with no timings yet (voice-tts-stream.ts onUntimedText): for the echo rule only, never shown. */
+  untimedText?(text: string): void;
+  /** The voice was given this to say here: every line that will come with word timings, in order, before a question or not. */
+  handed?(text: string): void;
+  /** As `handed`, and this line is question `id` (voice/spoken-ask.ts); the mouth's `lineHeard` goes by both. */
+  ask?(id: number, line: string): void;
+  /**
+   * The talker's own line on air (CALL_TALKER): shown as its own message, word by word. `onSent`: run
+   * once it has gone out to the listener; never, if it is cancelled first (mouth.ts: a lane waits for the air).
+   */
+  quick?(line: QuickLine, onSent?: () => void): void;
 }
+
+/**
+ * The talker's line as the listener hears it: its text and word timings on
+ * the turn's clock (estimated from its length: a pre-rendered line has none of
+ * its own). Sent when it goes on air and again once all its audio is here; the
+ * later one replaces the earlier. `final`: these timings are its last (all its
+ * audio is here, or it was cut); until then they are an estimate, and the
+ * screen must not take "played past the last word" as played. `cut`: the
+ * answer cut it short, and this is what played.
+ */
+export interface QuickLine {
+  text: string;
+  words: WordTimestamps;
+  final?: true;
+  cut?: true;
+  /** A holding line ("One sec.", a bridge): on screen as it is said, never in the call's record. */
+  hold?: true;
+}
+
+/**
+ * Word timings for a line with none of its own: its words spread over
+ * [startSec, startSec + durSec) by length. Only the words that start before
+ * `heardSec` (seconds into the line), if given.
+ */
+export function quickTimings(text: string, startSec: number, durSec: number, heardSec = Number.POSITIVE_INFINITY): WordTimestamps {
+  const words = text.split(/\s+/).filter(Boolean);
+  const total = words.reduce((n, w) => n + w.length + 1, 0);
+  const ms = (x: number) => Math.round(x * 1000) / 1000;
+  const out: WordTimestamps = { words: [], start: [], end: [] };
+  let at = 0;
+  for (const w of words) {
+    const len = total ? ((w.length + 1) / total) * durSec : 0;
+    if (at >= heardSec) break;
+    out.words.push(w);
+    out.start.push(ms(startSec + at));
+    out.end.push(ms(startSec + at + len));
+    at += len;
+  }
+  return out;
+}
+
+/** Speaking rate for a talker line's words until its audio is all here (Michael's calls: 12–18 characters a second). */
+const QUICK_CHARS_PER_SEC = 15;
+/** A word the voice timed as ending this close past the audio here is in it (its timings are rounded). */
+const COVER_SLACK_S = 0.02;
 
 /** How far ahead of the listener a paced filler is sent (seconds of audio). */
 export const FILLER_LEAD_S = 0.25;
@@ -127,6 +183,10 @@ export interface TurnAudioOptions {
   schedule?: (fn: () => void, ms: number) => () => void;
   /** A paced filler was cut short because the answer arrived. Seconds sent of the line's total. */
   onFillerCut?: (sentSec: number, totalSec: number) => void;
+  /** The talker's line went on air, or the answer cut it (`line.cut`): for the call record. */
+  onQuick?: (line: QuickLine) => void;
+  /** The talker's line is queued for the air: its place in the call record, kept in arrival order. */
+  onQuickQueued?: () => void;
 }
 
 const envOn = (raw: string | undefined): boolean => !["off", "false", "0", "no"].includes((raw ?? "").toLowerCase());
@@ -154,16 +214,43 @@ interface PacedFiller {
   complete: boolean;
   /** Sent as it comes, unpaced: the line is the answer, or pacing is off. */
   whole: boolean;
+  quick?: QuickState;
 }
+
+/**
+ * The talker's line (CALL_TALKER): where it starts on the turn's clock; its
+ * words went out (`shown`), timed from all its audio (`final`); its render
+ * failed (`broken`); the voice's own word timings so far, seconds into the
+ * line (`aligned`: ElevenLabs gives them, a little ahead of the audio).
+ */
+interface QuickState {
+  text: string;
+  baseSec: number;
+  shown: boolean;
+  final: boolean;
+  broken?: boolean;
+  aligned?: WordTimestamps;
+  /** Not the talker's reply but a line that covers the wait: shown, not recorded. */
+  hold: boolean;
+}
+
+/** How a line is offered: `whole` = the answer (unpaced), `bridge` = opens the answer, `quick` = the talker's own line. */
+type FillerHow = { whole?: boolean; bridge?: boolean; quick?: boolean };
 
 /** A filler line whose audio is still arriving (turn-audio.ts openFiller). */
 export interface FillerSink {
   /** More of the line's PCM, at the turn's sample rate. */
-  push(pcm: Buffer): void;
+  push(pcm: Buffer, last?: boolean): void;
   /** The line was cut (the answer arrived, or a barge-in): more audio is dropped. */
   readonly halted: boolean;
-  /** The line's audio is complete (or the render stopped): send what is left. */
-  end(): void;
+  /**
+   * The line's audio is complete (or the render stopped): send what is left.
+   * `broken`: the render failed, so the audio here is all there will be, not
+   * the whole line.
+   */
+  end(broken?: boolean): void;
+  /** The line's real word timings so far, seconds into it (the talker's line, where the voice gives them). */
+  words?(wt: WordTimestamps): void;
 }
 
 export class TurnAudioSequencer {
@@ -177,6 +264,8 @@ export class TurnAudioSequencer {
   private fillerText: string | null = null;
   private fillerCut = false;
   private paced: PacedFiller | null = null;
+  /** This turn's last fast line: the talker's (CALL_TALKER) or a holding one. */
+  private quickLine: PacedFiller | null = null;
   private closed = false;
   /** The answer's words as sent to the listener (filler shift applied), for "what did he hear". */
   private sentWords: Array<{ word: string; start: number }> = [];
@@ -262,11 +351,12 @@ export class TurnAudioSequencer {
    * ready (its first sentence handed to the voice), and no filler has played
    * this turn. Returns whether it started; it is then paced out by word.
    */
-  offerFiller(text: string, pcm: Buffer, how: { whole?: boolean; bridge?: boolean } = {}): boolean {
+  offerFiller(text: string, pcm: Buffer, how: FillerHow = {}): boolean {
     if (pcm.length < 2) return false;
     const sink = this.openFiller(text, how);
     if (!sink) return false;
-    sink.push(pcm);
+    // All of it at once: the line is complete before it goes on air.
+    sink.push(pcm, true);
     sink.end();
     return true;
   }
@@ -285,7 +375,7 @@ export class TurnAudioSequencer {
    * reply is not two holding sounds): what is left of the hold goes out first,
    * whole, and the answer lands behind it on the listener's clock.
    */
-  openFiller(text: string, how: { whole?: boolean; bridge?: boolean } = {}): FillerSink | null {
+  openFiller(text: string, how: FillerHow = {}): FillerSink | null {
     if (this.closed) return null;
     // A bridge opens the answer (voice step 6): it may start while the answer is on its way, never once it is audible.
     if (how.bridge ? this.answerFirstAt > 0 || this.fillerText !== null : this.answerPending) return null;
@@ -312,11 +402,14 @@ export class TurnAudioSequencer {
       cancel: null,
       complete: false,
       whole: this.opts.pace === false || how.whole === true || how.bridge === true,
+      // Every line is shown as it is said. The gate's own whole answer is not: its text goes out as the reply.
+      ...(how.quick || !how.whole ? { quick: { text, baseSec: this.fillerBaseSec, shown: false, final: false, hold: !how.quick } } : {}),
     };
     this.paced = f;
+    if (f.quick) this.quickLine = f;
     let odd: Buffer | null = null;
     return {
-      push: (pcm) => {
+      push: (pcm, last = false) => {
         if (f.done || f.complete || !pcm.length) return;
         let more = odd ? Buffer.concat([odd, pcm]) : pcm;
         odd = null;
@@ -327,12 +420,17 @@ export class TurnAudioSequencer {
         if (!more.length) return;
         f.pcm = f.pcm.length ? Buffer.concat([f.pcm, more]) : more;
         if (!f.whole) f.breaks = wordBreaks(f.pcm, this.sampleRate);
+        if (last) f.complete = true;
         this.pumpFiller();
       },
-      end: () => {
+      end: (broken = false) => {
         if (f.complete) return;
         f.complete = true;
+        if (broken && f.quick) f.quick.broken = true;
         this.pumpFiller();
+      },
+      words: (wt) => {
+        if (f.quick) f.quick.aligned = wt;
       },
       get halted() {
         return f.done && !f.complete;
@@ -367,6 +465,18 @@ export class TurnAudioSequencer {
       f.sentBytes = next;
       this.fillerSec = this.fillerBaseSec + this.secOf(f.sentBytes);
     }
+    // The talker's line: its words go out the moment it is on air (timed by an estimate while its
+    // audio is still arriving), and again, exactly, once all of it is here.
+    const q = f.quick;
+    if (q && f.startedAt && !q.final && (f.complete || !q.shown)) {
+      q.shown = true;
+      q.final = f.complete;
+      if (q.broken) {
+        // Its render failed: only the words its audio is known to hold, never a guessed rest.
+        this.sayQuickCut(q, this.quickCovered(f, Number.POSITIVE_INFINITY));
+      } else if (q.final) this.sayQuick(q, { text: q.text, words: this.quickWhole(f), final: true });
+      else this.sayQuick(q, { text: q.text, words: quickTimings(q.text, q.baseSec, this.quickSec(f)) });
+    }
     if (f.sentBytes >= f.pcm.length) {
       if (f.complete) f.done = true;
       return; // all sent so far; the rest (if any) comes with push()/end()
@@ -380,7 +490,79 @@ export class TurnAudioSequencer {
   /** The answer is here: what of the filler is not sent yet never will be. */
   private cutFiller(): void {
     if (!this.haltFiller()) return;
-    this.opts.onFillerCut?.(this.fillerSec, this.secOf(this.paced!.pcm.length));
+    const f = this.paced!;
+    this.opts.onFillerCut?.(this.fillerSec, this.secOf(f.pcm.length));
+    if (f.quick) {
+      // Only the words that went out: what follows on the clock is the answer's.
+      const words = f.quick.aligned
+        ? this.quickCovered(f, f.quick.baseSec + this.secOf(f.sentBytes))
+        : quickTimings(f.quick.text, f.quick.baseSec, this.quickSec(f), this.secOf(f.sentBytes));
+      f.quick.final = true;
+      this.sayQuickCut(f.quick, words);
+    }
+  }
+
+  /** A talker line's length: its audio once all of it is here, until then (or if it never came) an estimate from its text. */
+  private quickSec(f: PacedFiller): number {
+    const sec = this.secOf(f.pcm.length);
+    return f.complete && !f.quick!.broken ? sec : Math.max(sec, f.quick!.text.length / QUICK_CHARS_PER_SEC);
+  }
+
+  /** The whole line's timings on the turn's clock: the voice's own when it gave one per word, else spread over its audio. */
+  private quickWhole(f: PacedFiller): WordTimestamps {
+    const q = f.quick!;
+    const a = q.aligned;
+    const words = q.text.split(/\s+/).filter(Boolean);
+    if (a && a.words.length === words.length) return { words, start: a.start.map((t) => q.baseSec + t), end: a.end.map((t) => q.baseSec + t) };
+    return quickTimings(q.text, q.baseSec, this.quickSec(f));
+  }
+
+  /**
+   * The line's words its audio holds (the voice's timings, each word ending
+   * within the audio here), started before `sec` on the turn's clock. With no
+   * timings from the voice, none of an incomplete line is known to be said.
+   */
+  private quickCovered(f: PacedFiller, sec: number): WordTimestamps {
+    const q = f.quick!;
+    const out: WordTimestamps = { words: [], start: [], end: [] };
+    const a = q.aligned;
+    if (!a) return out;
+    const audio = this.secOf(f.pcm.length) + COVER_SLACK_S;
+    for (let i = 0; i < a.words.length; i++) {
+      if (a.end[i] > audio || q.baseSec + a.start[i] >= sec) break;
+      out.words.push(a.words[i]);
+      out.start.push(q.baseSec + a.start[i]);
+      out.end.push(q.baseSec + a.end[i]);
+    }
+    return out;
+  }
+
+  /**
+   * The talker's line as heard by `sec` on the turn's clock, while its audio
+   * is still incomplete (its estimate can end before the audio
+   * does): only words its audio holds. At Infinity, what it has surely said
+   * so far (a timeout release checks the full reply against that). Null when
+   * there is no such line, or once its timings are final (the record and its
+   * last QuickLine already have them).
+   */
+  quickHeardBy(sec: number): string[] | null {
+    const f = this.quickLine;
+    if (!f?.quick || f.quick.final || f.quick.hold) return null;
+    return this.quickCovered(f, sec).words;
+  }
+
+  /** The talker's line, as said up to a cut (or a failed render): these words only, final. */
+  private sayQuickCut(q: QuickState, words: WordTimestamps): void {
+    this.sayQuick(q, { text: words.words.join(" "), words, final: true, cut: true });
+  }
+
+  private sayQuick(q: QuickState, line: QuickLine): void {
+    if (q.hold) return this.out.quick?.({ ...line, hold: true });
+    // The record takes it once it has gone out: a lane cancelled while waiting for the air never played.
+    const record = () => this.opts.onQuick?.(line);
+    if (!this.out.quick) return record();
+    this.opts.onQuickQueued?.();
+    this.out.quick(line, record);
   }
 
   /** Stop pacing the filler; true if any of it was still unsent. */
@@ -402,10 +584,18 @@ export class TurnAudioSequencer {
   /**
    * The turn was cut or superseded: no more of the filler goes out. A paced
    * filler would otherwise keep sending words after the listener cut it —
-   * on the phone, and onto the next turn's clock in the app.
+   * on the phone, and onto the next turn's clock in the app. `heardSec`: a
+   * barge-in's position on the turn's clock.
    */
-  stopFiller(): void {
+  stopFiller(heardSec?: number): void {
     this.haltFiller();
+    // He cut into the talker's line while its timings were still a guess: the app holds it until it
+    // has the words he heard by their real timings, sent here, final, cut at his position.
+    const f = this.quickLine;
+    const q = f?.quick;
+    if (heardSec === undefined || !f || !q || q.final || !f.startedAt) return;
+    q.final = true;
+    this.sayQuickCut(q, this.quickCovered(f, heardSec));
   }
 
   answerAudio(pcm: Buffer): void {
@@ -432,6 +622,22 @@ export class TurnAudioSequencer {
         })();
     for (let i = 0; i < shifted.words.length; i++) this.sentWords.push({ word: shifted.words[i], start: shifted.start[i] ?? 0 });
     this.out.words(shifted);
+  }
+
+  /** This turn's voice is about to be handed this text. */
+  handed(text: string): void {
+    this.out.handed?.(text);
+  }
+
+  /** This turn's voice is about to be handed question `id`. */
+  ask(id: number, line: string): void {
+    this.out.ask?.(id, line);
+  }
+
+  /** A sentence of the answer playing before its word timings exist (Gemini): what the echo rule hears. */
+  answerUntimed(text: string): void {
+    if (this.closed) return;
+    this.out.untimedText?.(text);
   }
 
   answerDone(): void {
@@ -519,6 +725,7 @@ async function runStreamedFrontVoiceTurn(opts: Parameters<typeof runFrontVoiceTu
 
   const render = new AbortController();
   const held: Buffer[] = [];
+  let heldWords: WordTimestamps | null = null;
   let sink: FillerSink | null = null;
   let firstAudio!: () => void;
   const audioArrived = new Promise<"audio">((r) => (firstAudio = () => r("audio")));
@@ -536,6 +743,13 @@ async function runStreamedFrontVoiceTurn(opts: Parameters<typeof runFrontVoiceTu
         firstAudio();
       },
       render.signal,
+      // The talker's line: its real word timings, so what it said is known word by word.
+      opts.quick
+        ? (wt) => {
+            heldWords = wt;
+            sink?.words?.(wt);
+          }
+        : undefined,
     )
     .then(
       () => undefined,
@@ -546,7 +760,7 @@ async function runStreamedFrontVoiceTurn(opts: Parameters<typeof runFrontVoiceTu
     .finally(() => {
       renderEnded = true;
       firstAudio();
-      sink?.end();
+      sink?.end(renderError !== null);
     });
   const stopRender = (r: FrontVoiceTurnResult): FrontVoiceTurnResult => {
     render.abort();
@@ -569,11 +783,12 @@ async function runStreamedFrontVoiceTurn(opts: Parameters<typeof runFrontVoiceTu
   }
   if (opts.signal.aborted) return stopRender({ played: null, skipped: "turn-ended", lineMs });
   if (answered()) return stopRender({ played: null, skipped: answered()!, lineMs });
-  sink = opts.seq.openFiller(first.line, { whole: first.answer === true, bridge: kind === "bridge" });
+  sink = opts.seq.openFiller(first.line, { whole: first.answer === true || opts.quick === true, bridge: kind === "bridge", quick: opts.quick });
   if (!sink) return stopRender({ played: null, skipped: answered() ?? "refused", lineMs });
   ladder?.played(kind);
+  if (heldWords) sink.words?.(heldWords);
   for (const pcm of held.splice(0)) sink.push(pcm);
-  if (renderEnded) sink.end();
+  if (renderEnded) sink.end(renderError !== null);
   const opened = sink;
   if (first.answer) {
     // The line IS the answer only once all of it rendered: a
@@ -621,13 +836,18 @@ export async function runFrontVoiceTurn(opts: {
    * and its first word plays without waiting for the rest. Its own signal:
    * once the line is playing, ending the turn's wait does not cut it.
    */
-  stream?: (text: string, onPcm: (pcm: Buffer) => void, signal: AbortSignal) => Promise<void>;
+  stream?: (text: string, onPcm: (pcm: Buffer) => void, signal: AbortSignal, onWords?: (wt: WordTimestamps) => void) => Promise<void>;
   /**
    * The turn's arbiter (answer-ladder.ts): asked before the line goes on air,
    * told when it does, and released when the fast layer will not speak.
    * Without it, the sequencer alone decides.
    */
   ladder?: LadderGate;
+  /**
+   * The line is the talker's (CALL_TALKER): shown and recorded as the quick
+   * reply (`QuickLine`), and said whole: the full reply follows it, never cuts it.
+   */
+  quick?: boolean;
 }): Promise<FrontVoiceTurnResult> {
   if (opts.stream) return runStreamedFrontVoiceTurn({ ...opts, stream: opts.stream });
   const now = opts.now ?? Date.now;
@@ -665,7 +885,7 @@ export async function runFrontVoiceTurn(opts: {
     if (t === "aborted") return released({ played: null, skipped: "turn-ended", lineMs }, ladder);
   }
   if (opts.signal.aborted) return released({ played: null, skipped: "turn-ended", lineMs }, ladder);
-  if (answered() || !opts.seq.offerFiller(first.line, pcm, { whole: first.answer === true, bridge: kind === "bridge" })) {
+  if (answered() || !opts.seq.offerFiller(first.line, pcm, { whole: first.answer === true || opts.quick === true, bridge: kind === "bridge", quick: opts.quick })) {
     return released({ played: null, skipped: answered() ?? "refused", lineMs }, ladder);
   }
   ladder?.played(kind);

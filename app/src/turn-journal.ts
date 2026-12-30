@@ -19,11 +19,13 @@
  * Config: TURN_RESUME=false disables tracking (and so resuming);
  * TURN_RESUME_USERS = comma list of user ids to track (default: the owner; "*" = all).
  */
+import { isRecords, readState, StateUnreadable } from "./state-read.js";
 import { ownerUserId } from "./users.js";
 import { createHash } from "crypto";
 import { existsSync, readFileSync, readdirSync, unlinkSync } from "fs";
 import { resolve } from "path";
 import { atomicWriteJson, gatewayStateRoot } from "./multi-user-paths.js";
+import { isPerson } from "./person-names.js";
 
 /** Where the reply goes — the same surface the original turn would have used. */
 export type TurnSurface =
@@ -51,6 +53,12 @@ export interface InflightTurn {
   /** the owner's words as they appear in the thread (for the stale notice). */
   said: string;
   startedAt: string;
+  /** What the message was about; read again when the turn resumes (app-next/sources.ts). */
+  about?: { kind: string; id: string; label: string; action: string };
+  /** The turn ran on his yes to the whole job. */
+  approved?: boolean;
+  /** The question whose late yes started it. */
+  yes?: string;
   resume: {
     /** Resume runs started (each persisted BEFORE the run). */
     attempts: number;
@@ -150,9 +158,15 @@ export class TurnJournal {
 
   /** Record the outcome FIRST, then remove the marker. */
   settle(key: string, outcome: JournalOutcome, at: Date, note?: string): void {
-    const entries = this.ledger().filter((e) => e.key !== key);
-    entries.push({ key, outcome, at: at.toISOString(), ...(note ? { note } : {}) });
-    atomicWriteJson(resolve(this.root, LEDGER_FILE), entries.slice(-LEDGER_CAP));
+    const p = resolve(this.root, LEDGER_FILE);
+    try {
+      const entries = (readState<JournalLedgerEntry[]>(p, isRecords) ?? []).filter((e) => e.key !== key);
+      entries.push({ key, outcome, at: at.toISOString(), ...(note ? { note } : {}) });
+      atomicWriteJson(p, entries.slice(-LEDGER_CAP));
+    } catch (err) {
+      if (!(err instanceof StateUnreadable)) throw err;
+      console.error(`[turn-journal] ${err.message}`); // left as it is; the marker still goes, so the turn is not run again
+    }
     this.clear(key);
   }
 }
@@ -188,7 +202,7 @@ export function turnResumeEnabled(env: NodeJS.ProcessEnv = process.env): boolean
 }
 
 export function trackedUser(userId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!userId || userId === "unknown") return false;
+  if (!isPerson(userId)) return false;
   const list = (env.TURN_RESUME_USERS ?? ownerUserId()).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   return list.includes("*") || list.includes(userId.toLowerCase());
 }

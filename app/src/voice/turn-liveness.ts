@@ -4,7 +4,7 @@
    A long turn is mostly silent. The agent speaks a line, then runs tools for
    minutes: no text, no audio, nothing on the wire except the mic going up.
    The call screen could not tell that from a dead reply, and its watchdog
-   ended the call 45 s into honest work (voice-call-drop, 2026-10-15). Liveness
+   ended the call 45 s into honest work. Liveness
    now means "the connection and the turn are alive", not "someone is talking":
 
      - while a turn is in flight the call gets one `voice-working` event every
@@ -32,6 +32,8 @@ export interface WorkingTurnOptions {
    * means no spoken check-in: the heartbeat still flows.
    */
   say?: ((text: string) => void) | null;
+  /** The work waits on the listener's own answer: the beat says so, and nothing claims to be working. */
+  waiting?: () => boolean;
   now?: () => number;
   /** Test seam: when given, no real interval is armed and `tick()` is driven by hand. */
   manual?: boolean;
@@ -111,6 +113,7 @@ export function beginWorkingTurn(opts: WorkingTurnOptions): WorkingTurn {
   let lastCheckinAt = 0;
   let ended = false;
   let timer: NodeJS.Timeout | null = null;
+  let waited = false;
 
   const beat = (at: number): void => {
     lastBeatAt = at;
@@ -121,6 +124,7 @@ export function beginWorkingTurn(opts: WorkingTurnOptions): WorkingTurn {
       sinceMs: at - startedAt,
       quietMs: at - lastPerceivedAt,
       tools,
+      ...(waited ? { waiting: true } : {}),
     });
   };
 
@@ -142,8 +146,12 @@ export function beginWorkingTurn(opts: WorkingTurnOptions): WorkingTurn {
     },
     tick() {
       if (ended) return;
-      const at = now();
-      if (at - lastBeatAt >= heartbeatMs()) beat(at);
+      const at = now(), waits = !!opts.waiting?.();
+      const turned = waits !== waited;
+      waited = waits;
+      if (turned || at - lastBeatAt >= heartbeatMs()) beat(at);
+      // What it waits for was asked out loud (voice/spoken-ask.ts); the quiet since then is his.
+      if (waits || turned) return void (lastPerceivedAt = at);
       const first = checkinSec();
       if (!opts.say || first <= 0 || checkins >= MAX_CHECKINS_PER_TURN) return;
       const quietSec = (at - lastPerceivedAt) / 1000;
