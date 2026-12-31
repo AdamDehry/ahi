@@ -26,7 +26,7 @@ before(async () => {
     most = Math.max(most, ++open);
     res.on("close", () => { open--; if (!res.writableFinished) gone.push(name); });
     res.writeHead(Number(u.searchParams.get("status") ?? 200), { "Content-Type": u.searchParams.get("type") ?? "image/png", ...(u.searchParams.has("quiet") ? {} : { "Content-Length": String(size) }) });
-    setTimeout(() => pour(res, name, size), Number(u.searchParams.get("wait") ?? 0));
+    setTimeout(() => pour(res, name, size), Number(u.searchParams.get("wait") ?? 0)).unref();
   });
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
@@ -67,4 +67,10 @@ test("a few at a time, and one that is not there or breaks gives its turn back",
   const read = pictureReader(), got = await Promise.all([...Array.from({ length: 6 }, (_, i) => read(at(`no-${i}`, 10, "&status=404"))), read("http://127.0.0.1:1/"), ...Array.from({ length: 20 }, (_, i) => read(at(`few-${i}`, 1000, "&wait=20")))]);
   assert.deepEqual(got.map((b) => b?.size ?? 0), [...Array(7).fill(0), ...Array(20).fill(1000)]);
   assert.ok(most > 1 && most <= 4, `${most} at once`);
+});
+test("nothing comes any more: what is out and what waits are gaps after one wait, not one wait each; one that keeps coming is not cut off", { timeout: 5000 }, async () => {
+  const t = Date.now(), got = await Promise.all([pictureReader(300)(at("ok", 1000)), ...((read) => Array.from({ length: 12 }, (_, i) => read(at(`stall-${i}`, 1000, "&wait=60000"))))(pictureReader(300))]);
+  assert.deepEqual(got.map((b) => b?.size ?? 0), [1000, ...Array(12).fill(0)]); assert.ok(Date.now() - t < 1500, `${Date.now() - t} ms`);
+  const read = pictureReader(300), slow = await Promise.all(Array.from({ length: 12 }, (_, i) => read(at(`steady-${i}`, 1000, "&wait=200"))));
+  assert.deepEqual(slow.map((b) => b?.size ?? 0), Array(12).fill(1000), "600 ms in all, never 300 with nothing");
 });

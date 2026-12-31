@@ -4,7 +4,7 @@ description: Drive Chrome through Microsoft's official Playwright MCP server. Us
 version: 1.0.1
 category: ops-infra
 private: false
-last_verified: 2026-12-21
+last_verified: 2026-12-29
 verified_by: skills-audit
 ---
 

@@ -1,17 +1,17 @@
 /**
  * What a command line may do without being asked about, for scripts/ask-gate.mjs.
  *
- * The burden is on the line. It is taken apart into its commands and their words; an address or a tool on the
- * money, message or publish list asks unless that exact command is one known to only read. A flag nobody listed,
- * a method, a variable, or a line that cannot be taken apart counts as "asks", never as "probably fine".
+ * A line is taken apart into its commands and their words, and all of it is read before anything is said about it. An
+ * address or a tool on the money, message or publish list asks unless that very command only reads, waits or downloads.
+ * "change" is what is left: where it goes is only worked out as it runs, and nothing on the list shows in it.
  *
  * It is there against ordinary mistakes, not against an agent that hides what it does.
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { posix, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { decoded, deedAt } from "./deeds.mjs";
 
 /* ── Taking a line apart ── */
@@ -28,31 +28,65 @@ const INDEX = "\u000f";
 const full = (v) => v.replace(/[\u0004\u0006]\u0008(?=[\u0004\u0006]|$)/g, "").replaceAll(GONE, "");
 /** Words that only open what follows: how many a command begins with. */
 const lead = (w) => { let i = 0; while (/^(?:if|elif|then|else|do|while|until|!|\{)$/.test(w[i] ?? "")) i++; return i; };
-/** Whether a command closes an if, a loop or a group. */
-const closes = (w) => /^(?:fi|done|\})$/.test(w[lead(w)] ?? "");
+/** Whether a command closes an if, a loop, a case or a group. */
+const closes = (w) => /^(?:fi|done|esac|\})$/.test(w[lead(w)] ?? "");
 /** Whether it opens a loop over words. */
 const loops = (w) => /^(?:for|select)$/.test(w[lead(w)] ?? "");
-/** How many ifs, loops and groups it opens. */
-const opens = (w) => w.slice(0, lead(w)).filter((x) => /^(?:if|while|until|\{)$/.test(x)).length + (loops(w) ? 1 : 0);
+const picks = (w) => w[lead(w)] === "case";
+/** How many ifs, loops, cases and groups it opens. */
+const opens = (w) => w.slice(0, lead(w)).filter((x) => /^(?:if|while|until|\{)$/.test(x)).length + (loops(w) || picks(w) ? 1 : 0);
 /** What a command that moves the line to another folder begins with, behind the words that only open; null for any other. */
 const moving = (w) => { let i = lead(w); while (/^(?:command|builtin)$/.test(w[i] ?? "") || /^[A-Za-z_]\w*=/.test(w[i] ?? "")) i++; return /^(?:cd|pushd|popd)$/.test(w[i] ?? "") ? w.slice(i) : null; };
 const hidden = (w) => w.includes(LOOSE) || w.includes(QUOTED);
+/** One such value in a word, with its name; of $@, $* and the like the sign stands behind the mark. And an address that begins with one. */
+const HIDDEN = /[\u0001\u0002](?:\w+|[@*#?$!-]|)/, BEGINS = new RegExp(String.raw`^(?:https?:\/\/)?${HIDDEN.source}`);
+/**
+ * How the line is read. Only a conversation set to work without asking gets the reading that lets more through; in
+ * every other setting what that one learned since does not count: a form it could not take apart then, a tool or an
+ * option it did not know, or a value it cannot see, asks as it did (`strict`). Set for as long as one line is judged.
+ */
+let strict = false;
+/** This, always read in that way. */
+const strictly = (fn) => (...args) => { const was = strict; strict = true; try { return fn(...args); } finally { strict = was; } };
+
+/**
+ * Of two reasons to ask, the graver. Working without asking, publishing comes behind a message and money: a go-ahead lets
+ * publishing through (src/app-next/go-ahead.ts), and must take neither of those along. A deed is a change out in the
+ * world, so it asks where a mere change runs.
+ */
+const GRAVE = { change: 1, deed: 2, publish: 3, message: 4, money: 5 }, GRAVE_THEN = { change: 1, message: 2, money: 3, publish: 3 };
+const weight = (k) => (strict ? GRAVE_THEN : GRAVE)[k] ?? 0, graver = (a, b) => (weight(b) > weight(a) ? b : a ?? null), gravest = (k) => weight(k) === (strict ? 3 : 5);
 
 /**
  * Split a shell line into commands and words; null when it holds anything beyond plain commands and pipes.
  * `wide` also reads a redirect, a comment and a trailing &, and marks each variable: for telling what a line
  * does, not whether it only reads. Then each command also says what stands between it and the one before (`after`),
  * and which lines run inside it, before it does: $(…) and `…`. A (…) is a command with no words of its own.
- * `operands` of the whole: the words a ${name…} may put in the name's place.
+ * `operands` of the whole: the words a ${name…} may put in the name's place. What stands in a function is read where it
+ * is written, and marked (`fn`).
  */
 export function shellWords(line, wide = false) {
   const text = line.replace(/(^|\s)(?:[12&]?>\s*\/dev\/null|2>&1)(?=\s|$|[;|&])/g, "$1");
   const out = Object.assign([], { operands: [] });
-  let words = [], word = null, q = null, after = ";", drop = false, inner = [];
+  let words = [], word = null, q = null, after = ";", drop = false, inner = [], pattern = false;
+  /** Of the groups that are open, which are a function's; and how many cases are. */
+  const groups = [], fresh = wide && !strict;
+  let cases = 0, named = false;
   const endWord = () => { if (word !== null) { if (!drop) words.push(word); drop = false; } word = null; };
-  const endCmd = (by = ";") => { endWord(); const any = words.length || inner.length; if (any) out.push(Object.assign(words, wide ? { after, inner } : {})); words = []; inner = []; if (any || by !== ";") after = by; };
+  const endCmd = (by = ";") => { endWord(); const any = words.length || inner.length; if (any) out.push(Object.assign(words, wide ? { after, inner, ...(groups.includes(true) ? { fn: true } : {}) } : {})); if (wide && words[lead(words)] === "esac") cases--; words = []; inner = []; if (any || by !== ";") after = by; };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i], next = text[i + 1];
+    // Of a case: what is chosen by, up to its bracket. Only the commands behind it run.
+    if (pattern) {
+      if (/\s/.test(ch)) continue;
+      pattern = false;
+      if (!/^esac(?![\w-])/.test(text.slice(i, i + 5))) {
+        const m = /^\(?(?:[^\s()"'`$\\]|\\.|"[^"`$]*"|'[^']*'|\$\w+|[ \t])*\)/.exec(text.slice(i, i + 2000));
+        if (!m) return null;
+        i += m[0].length - 1;
+        continue;
+      }
+    }
     if (q === "'") { if (ch === "'") q = null; else word += ch; continue; }
     // A list: its words, each behind a mark, are what the name is set to.
     if (wide && !q && ch === "(" && /^[A-Za-z_]\w*\+?=$/.test(word ?? "")) {
@@ -66,9 +100,11 @@ export function shellWords(line, wide = false) {
     }
     if (wide && !q && (ch === "{" || ch === "}")) {
       // A group, { …; }: each of the two is a word that opens or closes. Otherwise {} stands for itself, and {1..9} and {a,b} for what they make.
-      if (word === null && lead(words) === words.length && (ch === "}" || /\s/.test(next ?? ""))) { word = ch; endWord(); continue; }
-      const m = /^\{(?:(\d+\.\.\d+)|([^\s{}"'$`\\]*,[^\s{}"'$`\\]*)|)\}/.exec(text.slice(i, i + 2000));
-      if (!m) return null;
+      const k = lead(words);
+      if (fresh && ch === "{" && word === null && words[k] === "function" && words.length === k + 2) words.length = k, named = true;
+      if (word === null && k === words.length && (ch === "}" || /\s/.test(next ?? ""))) { if (ch === "{") groups.push(named), named = false; word = ch; endWord(); if (ch === "}") endCmd(), groups.pop(); continue; }
+      const m = /^\{(?:(\d+\.\.\d+)|([^\s{}"'$`\\]*,[^\s{}"'$`\\]*)|[^\s{}"'$`\\,;|&()<>]*)\}/.exec(text.slice(i, i + 2000));
+      if (!m || (strict && !m[1] && !m[2] && m[0] !== "{}")) return null;
       if (m[2] === undefined) word = (word ?? "") + m[0];
       else { for (const x of m[2].split(",")) out.operands.push([`_${i}`, x]); word = (word ?? "") + LOOSE + `_${i}` + CHANGED + END; }
       i += m[0].length - 1;
@@ -78,11 +114,20 @@ export function shellWords(line, wide = false) {
     if (wide && (ch === "`" || (ch === "$" && (next === "(" || next === "{")))) {
       const to = ch === "`" ? text.indexOf("`", i + 1) : closing(text, i + 1), body = text.slice(i + (ch === "`" ? 1 : 2), to), [, name = "", at, op = "", operand = ""] = (next === "{" && /^!?(\w+)(\[[^\]]*\])?(:?[-=+?]|[%#^,/]{1,2}|@|:|)([\s\S]*)$/.exec(body)) || [];
       // A sum, or a variable with something done to it, may hold a command of its own.
-      if (to < 0 || (ch === "`" && body.includes("\\")) || (ch === "$" && (next === "{" || body[0] === "(") && /\$\(|`/.test(body))) return null;
+      const made = ch === "$" && (next === "{" || body[0] === "("), own = made ? insides(body) : [];
+      if (to < 0 || !own || (strict && made && /\$\(|`/.test(body)) || (ch === "`" && body.includes("\\"))) return null;
+      inner.push(...own);
       if (operand) for (const x of new Set([operand, op[0] === "/" ? operand.slice(operand.lastIndexOf("/") + 1) : operand])) out.operands.push([name, x]);
       if (ch === "`" || (next === "(" && body[0] !== "(")) inner.push(body);
       word = (word ?? "") + (q ? QUOTED : LOOSE) + name + (!name || body === name ? "" : body === `${name}[@]` ? ALL : body === `${name}[*]` ? JOINED : /^\[\d+\]$/.test(at ?? "") && body === name + at ? INDEX + at.slice(1, -1) : CHANGED) + END;
       i = to;
+      continue;
+    }
+    if (fresh && !q && ch === "$" && next === "'") {
+      const m = /^\$'((?:[^'\\]|\\[\s\S])*)'/.exec(text.slice(i));
+      if (!m) return null;
+      word = (word ?? "") + m[1].replace(/\\(x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|[0-7]{1,3}|[\s\S])/g, (_, c) => (/^[xu]./.test(c) ? String.fromCharCode(parseInt(c.slice(1), 16)) : /^\d/.test(c) ? String.fromCharCode(parseInt(c, 8)) : ({ n: "\n", t: "\t", r: "" }[c] ?? c)));
+      i += m[0].length - 1;
       continue;
     }
     if (ch === "`" || (ch === "$" && (next === "(" || next === "{" || (!q && (next === "'" || next === '"'))))) return null;
@@ -96,8 +141,32 @@ export function shellWords(line, wide = false) {
     if (wide && ch === "$" && /[A-Za-z0-9_@*#?$!-]/.test(next ?? "")) { const [name] = /^(?:[A-Za-z_]\w*)?/.exec(text.slice(i + 1, i + 200)); word = (word ?? "") + (q ? QUOTED : LOOSE) + (name && name + END); i += name.length; continue; }
     if (q === '"') { if (ch === '"') q = null; else word += ch; continue; }
     if (ch === "'" || ch === '"') { q = ch; word ??= ""; continue; }
-    if (ch === " " || ch === "\t") { endWord(); continue; }
-    if (ch === "\n" || ch === ";") { endCmd(); continue; }
+    // Inside [[ … ]] these compare and group; they start nothing.
+    if (fresh && "()<>|&!".includes(ch) && words[lead(words)] === "[[" && !words.includes("]]") && word !== "]]") { word = (word ?? "") + ch; continue; }
+    if (fresh && ch === "(" && next === "(" && word === null) {
+      const to = closing(text, i), own = to < 0 || text[to - 1] !== ")" ? null : insides(text.slice(i, to));
+      if (!own) return null;
+      inner.push(...own);
+      word = ":"; // a sum
+      i = to;
+      continue;
+    }
+    if (fresh && (ch === "<" || ch === ">") && next === "(" && word === null) {
+      const to = closing(text, i + 1);
+      if (to < 0) return null;
+      inner.push(text.slice(i + 2, to));
+      if (drop) drop = false; else word = LOOSE + END;
+      i = to;
+      continue;
+    }
+    if (fresh && text.startsWith("<<<", i)) { endWord(); drop = true; i += 2; continue; }
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === ";") {
+      endWord();
+      if (fresh && picks(words) && words.length === lead(words) + 3 && words.at(-1) === "in") { endCmd(); cases++; pattern = true; continue; }
+      if (ch === "\n" || ch === ";") endCmd();
+      if (ch === ";" && (next === ";" || next === "&") && cases > 0) { i += text.startsWith(";&", i + 1) ? 2 : 1; pattern = true; }
+      continue;
+    }
     if (ch === "|") { if (next === "|") { i++; endCmd("||"); } else if (next === "&") return null; else endCmd("|"); continue; }
     if (ch === "&") { if (next === "&") { i++; endCmd("&&"); } else if (!wide || next === ">") return null; else endCmd(); continue; }
     if (wide && ch === "#" && word === null) { while (i + 1 < text.length && text[i + 1] !== "\n") i++; continue; }
@@ -111,6 +180,15 @@ export function shellWords(line, wide = false) {
       drop = true;
       continue;
     }
+    if (fresh && ch === "(" && next === ")" && /^[\w.-]+$/.test(word ?? "") && (words.length === lead(words) || (words[lead(words)] === "function" && words.length === lead(words) + 1))) {
+      const [open] = /^\(\)\s*(?=\{\s)/.exec(text.slice(i, i + 200)) ?? [];
+      if (!open) return null;
+      words.length = lead(words);
+      word = null;
+      named = true;
+      i += open.length - 1;
+      continue;
+    }
     if (wide && ch === "(" && next !== "(" && word === null && !words.length) {
       const to = closing(text, i);
       if (to < 0) return null;
@@ -122,8 +200,22 @@ export function shellWords(line, wide = false) {
     if ("<>(){}".includes(ch) || (ch === "#" && word === null) || (ch === "!" && word === null && !(wide && words.length > lead(words)))) return null;
     word = (word ?? "") + ch;
   }
-  if (q) return null;
+  if (q || pattern || groups.length) return null;
   endCmd();
+  return cases ? null : out;
+}
+
+/** The commands in a sum or in what is done to a variable; null when that cannot be told. */
+function insides(text) {
+  const out = [];
+  if (text.includes("`")) return null;
+  for (let i = text.indexOf("$("); i >= 0; i = text.indexOf("$(", i)) {
+    const to = closing(text, i + 1);
+    if (to < 0) return null;
+    if (text[i + 2] === "(") { i += 3; continue; }
+    out.push(text.slice(i + 2, to));
+    i = to;
+  }
   return out;
 }
 
@@ -146,15 +238,17 @@ function closing(text, i) {
   return -1;
 }
 
-/** Text handed over in a here-document: a message for a commit becomes the word it is, a file written by cat or tee is left out. */
+/** Text handed over in a here-document: "$(cat <<…)" becomes the word it is, … */
+const asWord = (line) => line.replace(/"\$\(cat <<-?\s*(['"])(\w+)\1\n([\s\S]*?)\n\s*\2\n?\s*\)"/g, (_m, _q, _d, body) => `'${body.replace(/'/g, `'\\''`)}'`);
+/** … and a file written by cat or tee is left out. */
 function unfold(line) {
-  return line
-    .replace(/"\$\(cat <<-?\s*(['"])(\w+)\1\n([\s\S]*?)\n\s*\2\n?\s*\)"/g, (_m, _q, _d, body) => `'${body.replace(/'/g, `'\\''`)}'`)
-    .replace(/(^|[\n;|&]\s*)((?:cat|tee)\b[^\n;|&]*?)<<-?\s*(['"]?)(\w+)\3([^\n]*)\n(?:([\s\S]*?)\n)?\s*\4(?=\n|$)/g, (m, sep, cmd, quote, _d, rest, body) => (quote || !/\$\(|`/.test(body ?? "") ? `${sep}${cmd}${rest}` : m));
+  return asWord(line)
+    .replace(/(^|[\n;|&][^\S\n]*)(?!\s)((?:cat|tee)\b[^\n;|&]*?)<<-?\s*(['"]?)(\w+)\3([^\n]*)\n(?:([\s\S]*?)\n)?[^\S\n]*\4(?=\n|$)/g, (m, sep, cmd, quote, _d, rest, body) => (quote || !/\$\(|`/.test(body ?? "") ? `${sep}${cmd}${rest}` : m));
 }
 
-/** Text handed to a program in a here-document that is taken as it stands: put aside, with the words of the command it goes to. */
-const handed = (line, docs) => line.replace(/(^|[\n;|&]\s*)([^\n;|&]*?)<<-?\s*(['"])(\w+)\3([^\n]*)\n(?:([\s\S]*?)\n)?\s*\4(?=\n|$)/g, (_m, sep, cmd, _q, _d, rest, body) => (docs.push([`${cmd} ${rest}`, body ?? ""]), `${sep}${cmd}${rest}`));
+/** Text handed to a program in a here-document in which nothing runs before it gets there: put aside, with the words of the command it goes to. */
+const HANDED = /((?:^|[\n;|&(])[^\S\n]*)(?!\s)([^\n;|&(]*?)<<-?\s*(['"]?)(\w+)\3([^\n]*)\n(?:([\s\S]*?)\n)?[^\S\n]*\4(?=\n|$)/g, HANDED_THEN = /((?:^|[\n;|&])[^\S\n]*)(?!\s)([^\n;|&]*?)<<-?\s*(['"])(\w+)\3([^\n]*)\n(?:([\s\S]*?)\n)?[^\S\n]*\4(?=\n|$)/g;
+const handed = (line, docs) => line.replace(strict ? HANDED_THEN : HANDED, (m, sep, cmd, quote, _d, rest, body) => (quote || !/\$\(|`/.test(body ?? "") ? (docs.push([`${cmd} ${rest}`, body ?? ""]), `${sep}${cmd}${rest}`) : m));
 
 /** Whether a word is this long option, or a shortened form of it (--out for --output), which most programs take. */
 const isLong = (word, option) => { const w = word.split("=")[0]; return w === option || (w.length > 2 && option.startsWith(w) && !["--text", "--filter"].includes(w)); }; // two of git's own that only look shortened
@@ -198,10 +292,8 @@ const READ_CMDS = {
 };
 const reads = ([cmd, ...args]) => Object.hasOwn(READ_CMDS, cmd) && READ_CMDS[cmd](args);
 
-export function readOnlyCommand(line) {
-  const cmds = shellWords(String(line ?? ""));
-  return !!cmds && cmds.length > 0 && cmds.every(reads);
-}
+const onlyLooks = (line) => { const cmds = shellWords(line); return !!cmds && cmds.length > 0 && cmds.every(reads); };
+export const readOnlyCommand = strictly((line) => onlyLooks(String(line ?? "")));
 
 /**
  * Settings that make git start another program while it only looks: to show a file as text, to compare two, to clean one
@@ -227,7 +319,7 @@ function repoStarts(dir) {
   return !!hook && existsSync(resolve(dir, hook));
 }
 /** Whether a git command in this line of reads would start a program that the repository's own settings name. When where it runs cannot be told, it counts as yes. */
-export function startsPrograms(line, cwd = process.cwd()) {
+export const startsPrograms = strictly((line, cwd = process.cwd()) => {
   const cmds = shellWords(String(line ?? "")) ?? [];
   if (!cmds.some(([c]) => c === "git")) return false;
   // A name on the disk that is not text reads like another name once it is written out: which folder it is cannot be told.
@@ -263,74 +355,182 @@ export function startsPrograms(line, cwd = process.cwd()) {
     }
   }
   return false;
-}
+});
 
 /* ── An address on the list ── */
 
-/** curl, flag by flag: those that change nothing about what is asked, alone and with a value. */
-const CURL_ALONE = new Set(["--silent", "--show-error", "--fail", "--fail-with-body", "--insecure", "--verbose", "--include", "--head", "--location", "--globoff", "--no-buffer", "--compressed", "--ipv4", "--ipv6", "--http1.1", "--http2", "--no-progress-meter", "--progress-bar"]);
-const CURL_VALUE = new Set(["--header", "--user", "--max-time", "--connect-timeout", "--user-agent", "--cookie", "--write-out", "--retry", "--retry-delay", "--retry-max-time", "--output", "--request", "--url", "--range", "--oauth2-bearer"]);
-const CURL_SHORT = { s: "--silent", S: "--show-error", f: "--fail", k: "--insecure", v: "--verbose", i: "--include", I: "--head", L: "--location", g: "--globoff", N: "--no-buffer", 4: "--ipv4", 6: "--ipv6", "#": "--progress-bar", H: "--header", u: "--user", m: "--max-time", A: "--user-agent", b: "--cookie", w: "--write-out", o: "--output", X: "--request", r: "--range" };
+const list = (text) => new Set(text.trim().split(/\s+/));
+/**
+ * curl, option by option: every one that only says how the answer is got, shown or kept, alone and with a value. Not
+ * here, so they count as more than a get: what sends (-F, -T, -Q, --json, --url-query, --mail-…, --proxy-header; -d without -G), what
+ * takes the question elsewhere (-K, --next, --request-target, --path-as-is, --variable), and what is for FTP and letters only.
+ */
+const CURL_ALONE = list("--silent --show-error --fail --fail-with-body --insecure --verbose --include --head --location --globoff --no-buffer --compressed --ipv4 --ipv6 --http1.1 --http2 --no-progress-meter --progress-bar");
+const CURL_VALUE = list("--header --user --max-time --connect-timeout --user-agent --cookie --write-out --retry --retry-delay --retry-max-time --output --request --url --range --oauth2-bearer");
+const CURL_ALONE_TOO = list(`--remote-name --remote-name-all --remote-header-name --remote-time --create-dirs --no-clobber --remove-on-error --skip-existing --xattr --raw --styled-output --show-headers --suppress-connect-headers
+  --retry-all-errors --retry-connrefused --fail-early --parallel --parallel-immediate --location-trusted --junk-session-cookies --list-only --disable --http0.9 --http1.0 --http2-prior-knowledge --http3 --http3-only --ignore-content-length --tr-encoding --compressed-ssh
+  --anyauth --basic --digest --ntlm --negotiate --netrc --netrc-optional --ca-native --cert-status --ssl --ssl-reqd --ssl-no-revoke --ssl-revoke-best-effort --tlsv1 --tlsv1.0 --tlsv1.1 --tlsv1.2 --tlsv1.3 --no-alpn --no-sessionid --no-keepalive --tcp-nodelay --tcp-fastopen --trace-ids --trace-time --help --manual --version
+  --use-ascii --disallow-username-in-url --sslv2 --sslv3 --no-npn --false-start --ssl-allow-beast --ssl-auto-client-cert --doh-insecure --doh-cert-status --post301 --post302 --post303 --proxytunnel --proxy-anyauth --proxy-basic --proxy-digest --proxy-ntlm --proxy-negotiate --proxy-ca-native --proxy-http2 --proxy-insecure --proxy-tlsv1 --proxy-ssl-allow-beast --proxy-ssl-auto-client-cert --socks5-basic --socks5-gssapi --socks5-gssapi-nec`);
+const CURL_VALUE_TOO = list(`--output-dir --dump-header --cookie-jar --continue-at --create-file-mode --etag-save --etag-compare --stderr --trace --trace-ascii --trace-config --libcurl --limit-rate --max-filesize --max-redirs --rate --speed-limit --speed-time --parallel-max --time-cond --referer
+  --cacert --capath --cert --cert-type --key --key-type --pass --pinnedpubkey --crlfile --ciphers --tls13-ciphers --tls-max --curves --netrc-file --hsts --alt-svc --aws-sigv4 --proto --proto-default --proto-redir --proxy --proxy-user --noproxy --resolve --connect-to --interface --local-port --dns-servers --doh-url --keepalive-time --expect100-timeout --happy-eyeballs-timeout-ms
+  --unix-socket --abstract-unix-socket --dns-interface --dns-ipv4-addr --dns-ipv6-addr --delegation --engine --random-file --egd-file --preproxy --proxy1.0 --socks4 --socks4a --socks5 --socks5-hostname --proxy-cacert --proxy-capath --proxy-cert --proxy-cert-type --proxy-ciphers --proxy-crlfile --proxy-key --proxy-key-type --proxy-pass --proxy-pinnedpubkey --proxy-tls13-ciphers`);
+const CURL_SHORT = { s: "--silent", S: "--show-error", f: "--fail", k: "--insecure", v: "--verbose", i: "--include", I: "--head", L: "--location", g: "--globoff", N: "--no-buffer", 4: "--ipv4", 6: "--ipv6", "#": "--progress-bar", H: "--header", u: "--user", m: "--max-time", A: "--user-agent", b: "--cookie", w: "--write-out", o: "--output", X: "--request", r: "--range",
+  O: "--remote-name", J: "--remote-header-name", R: "--remote-time", Z: "--parallel", j: "--junk-session-cookies", l: "--list-only", q: "--disable", 0: "--http1.0", 1: "--tlsv1", 2: "--sslv2", 3: "--sslv3", B: "--use-ascii", p: "--proxytunnel", n: "--netrc", h: "--help", M: "--manual", V: "--version", D: "--dump-header", c: "--cookie-jar", C: "--continue-at", Y: "--speed-limit", y: "--speed-time", z: "--time-cond", e: "--referer", E: "--cert", x: "--proxy", U: "--proxy-user" };
+const curlAlone = (flag) => CURL_ALONE.has(flag) || (!strict && CURL_ALONE_TOO.has(flag)), curlValue = (flag) => CURL_VALUE.has(flag) || (!strict && CURL_VALUE_TOO.has(flag));
+/** A header that asks for another method than the command says. */
+const TURNS = /^x-[\w-]*method/i;
+/** Options of curl and wget that only say how long, how often, how fast or how much: what stands there tells nobody who asks. */
+const LOCAL = list("--max-time --connect-timeout --retry --retry-delay --retry-max-time --limit-rate --max-filesize --max-redirs --rate --speed-limit --speed-time --parallel-max --keepalive-time --expect100-timeout --happy-eyeballs-timeout-ms --tries --timeout --dns-timeout --read-timeout --wait --waitretry --quota --max-redirect --level --cut-dirs --progress --report-speed");
+/** Options of either tool whose value stays on this machine, and those that say who asks. */
+const KEPT = list("--output --output-dir --dump-header --cookie-jar --write-out --stderr --trace --trace-ascii --libcurl --etag-save --etag-compare --output-document --output-file --append-output --directory-prefix --save-cookies --rejected-log --default-page --warc-file --accept --reject --accept-regex --reject-regex");
+const LOGIN = list("--user --oauth2-bearer --cookie --proxy-user --netrc --netrc-optional --netrc-file --cert --key --pass --aws-sigv4 --anyauth --basic --digest --ntlm --negotiate --password --http-user --http-password --ftp-user --ftp-password --proxy-password --load-cookies --certificate --private-key --ask-password --auth-no-challenge --proxy-cert --proxy-key --proxy-pass --ssl-auto-client-cert --proxy-ssl-auto-client-cert");
+/** A header that says nothing about who asks, or about what for. */
+const PLAIN_HEADER = /^(?:accept(?:-\w+)?|user-agent|referer|range|if-[\w-]+|cache-control|pragma|connection|dnt|upgrade-insecure-requests|sec-[\w-]+)\s*[:;]/i;
+/** What goes along with a get besides its address (`sent`), and whether that may be a login, a key or a cookie (`login`). */
+const along = () => {
+  const has = { sent: [], login: false };
+  return [has, (flag, value = "") => {
+    if (KEPT.has(flag) || LOCAL.has(flag)) return;
+    has.sent.push(value);
+    has.login ||= LOGIN.has(flag) || hidden(value) || (flag === "--header" && !PLAIN_HEADER.test(value));
+  }];
+};
+/** The address with this put behind it, before any "#". */
+const asking = (url, more) => (more.length ? url.replace(/^[^#]*/, (x) => `${x}${x.includes("?") ? "&" : "?"}${more.join("&")}`) : url);
 const CURL_DATA = /^(?:-d|--data(?:-raw|-binary|-urlencode|-ascii)?|--json)$/;
 /** Its orders stand in a file, and that file can name others. In a row of short flags, up to the first that takes the rest as its value. */
 const curlByFile = (args) => args.some((a) => /^(?:--conf|-[^-AbcCdDeEFHmoPQrtTuUwxXyYz]*K)/.test(a));
-/** The addresses a curl command reaches; `plain`: every flag is known and it only gets; `posts`: the same, but it hands something over; `sure`: no word of it could turn out to be a flag. */
+/** Whether what such an option is given comes from a file. */
+const fromFile = (flag, x) => (flag === "--data-raw" ? false : flag === "--data-urlencode" ? /^[^=]*@[^=]*$/.test(x) : x.startsWith("@"));
+/**
+ * The addresses a curl command reaches; `plain`: every flag is known and it only gets; `posts`: the same, but it hands something over;
+ * `sure`: no word of it could turn out to be a flag. With -G what it would hand over stands behind the address instead, and there it
+ * is put; `unseen`: some of that comes from a file. `sent` and `login`: see `along`.
+ */
 export function curlRead(args) {
   const urls = [];
-  let plain = true, posts = false;
+  let plain = true, posts = false, get = false, sends = false, ended = false, file = false;
+  const asked = [], [has, goes] = along();
+  const data = (flag, x = "") => { posts = true; asked.push(x); file ||= fromFile(flag, x); };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     let flag = null, value = null;
-    if (CURL_DATA.test(a)) { posts = true; i++; continue; }
+    if (ended) { urls.push(a); continue; }
+    if (!strict && a === "--") { ended = true; continue; }
+    if (!strict && a === "--get") { get = true; continue; }
+    if (CURL_DATA.test(a)) { data(a, args[++i]); if (a === "--json") sends = true; continue; }
     if (a.startsWith("--")) {
       flag = a;
-      if (CURL_VALUE.has(flag)) value = args[++i];
-      else if (!CURL_ALONE.has(flag)) { plain = false; continue; }
+      if (curlValue(flag)) value = args[++i];
+      else if (!curlAlone(flag)) { plain = false; continue; }
+      else goes(flag);
     } else if (a.startsWith("-") && a.length > 1) {
       let k = 1;
       for (; k < a.length; k++) {
+        if (!strict && a[k] === "G") { get = true; continue; }
         flag = CURL_SHORT[a[k]] ?? null;
-        if (!flag || CURL_VALUE.has(flag)) break;
+        if (!flag || !curlAlone(flag)) break;
+        goes(flag);
       }
+      if (!strict && a[k] === "d") { data("-d", a.slice(k + 1) || args[++i]); continue; }
       if (k < a.length) {
-        if (!flag) { plain = false; continue; }
+        if (!curlValue(flag)) { plain = false; continue; }
         value = a.slice(k + 1) || args[++i];
       } else continue;
     } else { urls.push(a); continue; }
     if (value === null) continue;
-    if (value === undefined || value.includes(LOOSE)) plain = false;
-    else if (flag === "--url") urls.push(value);
-    else if (flag === "--request") { if (value === "POST") posts = true; else plain &&= /^(?:GET|HEAD)$/.test(value); }
+    if (value === undefined || (strict && value.includes(LOOSE))) plain = false;
+    else if (flag === "--url") { urls.push(value); continue; }
+    else if (flag === "--request") { if (value === "POST") posts = sends = true; else plain &&= /^(?:GET|HEAD)$/.test(value); }
     // A header from a file, or one that asks for another method, is not one that can be read here.
-    else if (flag === "--header") plain &&= /^[\w-]+\s*[:;]/.test(value) && !/^x-[\w-]*method/i.test(value);
+    else if (flag === "--header") plain &&= /^[\w-]+\s*[:;]/.test(value) && !TURNS.test(value);
+    goes(flag, value);
   }
-  plain &&= urls.length > 0 && urls.every((u) => !u.includes(LOOSE) && !/\s/.test(u));
-  return { urls, plain: plain && !posts, posts: plain && posts, sure: !urls.some((u) => u[0] === QUOTED) };
+  plain &&= urls.length > 0 && urls.every((u) => !/\s/.test(u) && !(strict && u.includes(LOOSE)));
+  if (get) {
+    plain &&= !sends;
+    posts = false;
+    urls.forEach((u, i) => (urls[i] = asking(u, asked)));
+  }
+  return { urls, plain: plain && !posts, posts: plain && posts, unseen: get && file, sure: !urls.some((u) => hidden(u[0])), ...has };
+}
+/** wget in the same way. Not here: what sends (--post-…, --body-…, --method but for GET and HEAD), and what takes its orders or addresses from elsewhere (-e, -i, --config, --use-askpass). */
+const WGET_ALONE = list(`--version --help --background --debug --quiet --verbose --no-verbose --force-html --no-clobber --no-config --no-netrc --continue --show-progress --timestamping --no-if-modified-since --no-use-server-timestamps --server-response --save-headers --spider --retry-connrefused --retry-on-host-error --random-wait --no-proxy --no-dns-cache --ignore-case
+  --inet4-only --inet6-only --ask-password --no-iri --unlink --xattr --no-directories --force-directories --no-host-directories --protocol-directories --no-cache --adjust-extension --html-extension --ignore-length --no-http-keep-alive --no-cookies --keep-session-cookies --content-disposition --content-on-error --trust-server-names --auth-no-challenge --https-only --no-check-certificate --no-hsts
+  --recursive --delete-after --convert-links --convert-file-only --backups --backup-converted --mirror --page-requisites --strict-comments --follow-ftp --span-hosts --relative --no-parent --no-glob --no-passive-ftp --no-remove-listing --retr-symlinks --preserve-permissions
+  --warc-cdx --no-warc-compression --no-warc-digests --no-warc-keep-log --ftps-implicit --ftps-resume-ssl --ftps-clear-data-connection --ftps-fallback-to-ftp`);
+const WGET_VALUE = list(`--output-file --append-output --output-document --directory-prefix --cut-dirs --default-page --report-speed --rejected-log --base --tries --retry-on-http-error --start-pos --progress --timeout --dns-timeout --connect-timeout --read-timeout --wait --waitretry --quota --bind-address --limit-rate --restrict-file-names --prefer-family --local-encoding --remote-encoding
+  --user --password --http-user --http-password --ftp-user --ftp-password --proxy-user --proxy-password --header --compression --max-redirect --referer --user-agent --load-cookies --save-cookies --secure-protocol --certificate --certificate-type --private-key --private-key-type --ca-certificate --ca-directory --crl-file --pinnedpubkey --ciphers --hsts-file
+  --level --accept --reject --accept-regex --reject-regex --regex-type --domains --exclude-domains --follow-tags --ignore-tags --include-directories --exclude-directories
+  --warc-file --warc-header --warc-max-size --warc-dedup --warc-tempdir --random-file`);
+/** One dash and letters: those that stand alone, then perhaps one whose value is the rest of it or the next word. "-n" goes with letters of its own. */
+const WGET_SHORT = /^-[VhbdqvFcNS46xErkKmpHL]*(?:n[cdHpv]+|([oaOPBtTwQUlARDIX])([\s\S]*))?$/;
+/** The addresses a wget command gets; `plain`: every option is known and it only gets; the rest as for curl. */
+export function wgetRead(args) {
+  const urls = [];
+  let plain = true, ended = false;
+  const [has, goes] = along();
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!ended && a === "--") { ended = true; continue; }
+    if (ended || !a.startsWith("-") || a === "-") { plain &&= !hidden(a[0] ?? ""); urls.push(a); continue; }
+    const [, name, own] = /^(--[\w-]+)(?:=([\s\S]*))?$/.exec(a) ?? [], short = name ? null : WGET_SHORT.exec(a);
+    if (name === "--method") plain &&= /^(?:GET|HEAD)$/.test(own ?? args[++i] ?? "");
+    else if (WGET_VALUE.has(name)) { const value = own ?? args[++i] ?? ""; goes(name, value); plain &&= name !== "--header" || (/^[\w-]+\s*:/.test(value) && !TURNS.test(value)); }
+    else if (short) { const value = short[2] || (short[1] ? args[++i] : ""); if (short[1] && !/[oaOPARtTwQl]/.test(short[1])) goes("", value); }
+    else plain &&= WGET_ALONE.has(name), goes(name);
+  }
+  return { urls, plain, ...has };
+}
+/** `name==value`, a query parameter: the value written out, with quoted names in it or not; never one that is a file ("@") or could be more than one word. */
+const QUERY = /^[\w.-]+==(?!@)(?:[^\u0001-\u001f]|\u0002(?=[A-Za-z_]))*$/;
+/** What http, https, httpie and xh get in the one form that is read here: the method, the address (`unseen`: or one that is not seen), then nothing but query parameters. Null for any other, with whatever option. */
+function httpRead([method = "", url = "", ...items], unseen = false) {
+  if (!/^(?:GET|HEAD)$/i.test(method) || !/^[^-]/.test(url) || (hidden(url) && !unseen) || !items.every((x) => QUERY.test(x))) return null;
+  return { urls: [asking(url, items.map((x) => x.replace("==", "=")))], plain: true, sent: [], login: false };
 }
 /** An address as it is meant: small letters, no user, no port, no dot at the end, no percent signs or detours in the way to the page. */
 export function address(url) {
   const [, scheme = "https://", all] = /^([a-z][a-z0-9+.-]*:\/\/)?([\s\S]*)$/i.exec(url), cut = all.search(/[/\\?#]/), name = cut < 0 ? all : all.slice(0, cut), rest = cut < 0 ? "" : all.slice(cut).replaceAll("\\", "/");
   const [, path, more] = /^([^?#]*)([\s\S]*)$/.exec(rest), host = decoded(name.split("@").pop()).toLowerCase().replace(/:(?:\d*|\d+[\u0001\u0002][\s\S]*)$/, "").replace(/\.+$/, "");
-  return { host, path, url: scheme.toLowerCase() + host + (path ? posix.normalize(decoded(path).replace(/^\/*/, "/")) : "") + more };
+  return { host, path, more, url: scheme.toLowerCase() + host + (path ? posix.normalize(decoded(path).replace(/^\/*/, "/")) : "") + more };
 }
 /** The host is spelled out: no variable, no braces of curl's own. */
 const spelled = (url) => /^[\w.-]+$|^\[[0-9a-f:]+\]$/i.test(address(url).host);
+/** The same, whatever its port or page is. */
+const HOST = /^(?:https?:\/\/)?(?:localhost|[\w-]+(?:\.[\w-]+)+)(?:[:\/?#]|$)/i;
 /** On this machine, wherever on it. */
 const near = (url) => /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\])$/.test(address(url).host);
 /** Every address in a text, as it is meant. */
 const meant = (text) => text.replace(/(?:\b[a-z][a-z0-9+.-]{0,20}:\/\/)?(?:[^\s\/'"@<>]{0,200}@)?(?:\b[\w-]{1,63}\.){1,8}[a-z][\w-]{0,30}\.?(?::\d{0,5})?\/[^\s'"<>]{0,2000}/gi, (u) => address(u).url);
 
 /** An address: a plain get of it is fine; `only` narrows that where a get can already do the thing. */
-const web = (kind, what, host, asks, not, only) => ({ kind, what, asks, not, at: new RegExp(host, "i"), quietGet: (urls) => !only || urls.every((u) => only.test(u)) });
+const web = (kind, what, host, asks, not, only) => ({ kind, what, asks, not, web: true, getReads: !only, at: new RegExp(host, "i"), quietGet: (urls, unseen) => !only || (!unseen && urls.every((u) => only.test(u))) });
 /** A tool: `quiet` is the start of the commands of it that only read, or are ordinary work. `as`: what one of the others is, where that is not what the row says. */
 const tool = (kind, what, names, quiet, asks, not, as) => ({ kind, what, asks, not, as, names: names.split(" "), quiet: typeof quiet === "function" ? quiet : (args) => quiet.test(args.join(" ")) });
 /** Words no ordinary command has in it. */
 const words = (kind, what, at, asks, not) => ({ kind, what, asks, not, at });
 
+/**
+ * Such words in a plain get, where nobody orders anything with them: they stand only in what is looked for, or only in the
+ * page that is read, and then nothing goes along to that page that says who asks or what for. Never where part of an address is not seen.
+ */
+function onlyMentions(row, { urls, sent, login, unseen }) {
+  const at = urls.map((u) => ({ ...address(u), user: /^(?:[a-z][a-z0-9+.-]*:\/\/)?[^/\\?#]*@/i.test(u) }));
+  if (unseen || urls.some(hidden) || sent.some((x) => row.at.test(x)) || !at.every((a) => /^https?:\/\//.test(a.url))) return false;
+  return at.every((a) => !row.at.test(a.host + decoded(a.path)) || !(login || a.user || /^\?[^#]/.test(a.more)));
+}
+
+/** Plaid is asked by sending: what only reads there, and the token its sign-in window opens with. */
+const PLAID_READS = /^\/(?:(?:[a-z_]+\/)+(?:get|sync|list|search)|link\/token\/create)$/;
+const plaidReads = (code) => {
+  const paths = [...code.matchAll(/["'`](\/[^"'`\s]*)["'`]|plaid\.com(\/[^"'`\s]*)/g)].map((m) => m[1] ?? m[2]);
+  return paths.length > 0 && paths.every((x) => PLAID_READS.test(x)) && !/transfer|payment|processor|deposit|withdraw|payout|exchange/i.test(code);
+};
 const LISTS = "(?:list|ls|get|show|info|view|describe|retrieve|search|status)";
 const WRITES_SCRIPT = /Messages|Mail|WhatsApp|Telegram|Signal|Slack|Outlook|\bsend\b|keystroke|key code|do shell script|System Events/i;
 /** npm and its like, docker: known by the word that puts something out, wherever it stands. */
-const without = (re) => (args, unread) => !args.some((a) => re.test(a) || a.includes(LOOSE)) && stays(args, unread);
+const without = (re) => (args, unread) => !args.some((a) => re.test(a) || (strict && a.includes(LOOSE))) && !args[0]?.includes(LOOSE) && stays(args, unread);
 /** A build in docker whose result, and what it keeps for next time, plainly stays on this machine; in a line nobody could read, none that names a place for them. */
 function stays(args, unread) {
   if (!args.some((a) => /^(?:build|buildx|bake|b)$/.test(a))) return true;
@@ -360,7 +560,7 @@ export const ALWAYS = [
   tool("money", "Stripe's own command", "stripe", /^(?:[a-z_]+ (?:list|retrieve|search)|get|listen|logs tail|login|config --list|version|--version|--help)(?: |$)/, "stripe refunds create --charge ch_1", "stripe customers list"),
   web("money", "PayPal", String.raw`\bpaypal\.com\b`, "curl -X POST https://api-m.paypal.com/v2/checkout/orders -d @o.json", "curl https://api-m.paypal.com/v2/checkout/orders/1"),
   // Plaid is asked by sending, so there it is the address that says whether it only reads.
-  { ...web("money", "A bank transfer through Plaid", String.raw`\bplaid\.com\b`, "curl https://production.plaid.com/transfer/create -d @t.json", "curl https://production.plaid.com/transfer/get -d @t.json"), quietPost: (urls) => urls.every((u) => /^https:\/\/\w+\.plaid\.com\/(?:[a-z_]+\/)+(?:get|sync|list|search)$/.test(u)) },
+  { ...web("money", "A bank transfer through Plaid", String.raw`\bplaid\.com\b`, "curl https://production.plaid.com/transfer/create -d @t.json", "curl https://production.plaid.com/transfer/get -d @t.json"), quietPost: (urls) => urls.every((u) => (strict ? /^https:\/\/\w+\.plaid\.com\/(?:[a-z_]+\/)+(?:get|sync|list|search)$/.test(u) : /^https:\/\/\w+\.plaid\.com\//.test(u) && PLAID_READS.test(address(u).path))), quietCode: plaidReads },
   web("money", "An exchange, by its address", String.raw`\b(?:binance|bybit|kraken|coinbase|okx|kucoin)\.com\b`, "curl -X POST https://api.binance.com/api/v1/trade/order -d '{}'", "curl https://api.binance.com/api/v1/market/tickers"),
   words("money", "An order on an exchange", /\b(?:place|submit|create)[-_]?(?:market|limit)?[-_]?order\b/i, "python3 bot.py place-order BTC", "python3 bot.py show-orders"),
   web("money", "Buying a web address", String.raw`\b(?:api\.cloudflare\.com|api\.(?:godaddy|porkbun|name|gandi)\.\w+)\b`, "curl -X POST https://api.cloudflare.com/client/v4/accounts/a/registrar/domains/x.com/registration", "curl https://api.cloudflare.com/client/v4/zones"),
@@ -394,7 +594,7 @@ export const ALWAYS = [
   tool("publish", "Cloudflare: a site, a tunnel, an address", "wrangler cloudflared", /^(?:whoami|dev|tail|types|(?:tunnel|pages|kv|r2|d1|deployments)(?: [a-z]+)? (?:list|info)|version|--version|--help)(?: |$)/, "wrangler pages deploy dist", "wrangler whoami"),
   tool("publish", "Firebase, Fly, Railway", "firebase fly flyctl railway", /^(?:emulators:\w+|serve|projects:list|login:list|status|logs|version|whoami|(?:apps|machines?|ips|volumes) list|--version|--help)(?: |$)/, "fly deploy", "fly status"),
   tool("publish", "Google Cloud", "gcloud", (args) => /^(?:[a-z][\w-]* ){1,4}(?:list|describe|get-value)(?: |$)/.test(args.join(" ")) && !args.some((a) => /^(?:deploy|create|update)$/.test(a)), "gcloud run deploy api", "gcloud run services list"),
-  tool("publish", "Supabase, live", "supabase", (args) => !args.some((a) => /^--(?:linked|db-url|project-ref)/.test(a)) && /^(?:status|start|stop|db (?:diff|lint|dump|pull)|gen types|migration (?:new|list)|(?:projects|functions|branches) (?:list|serve)|test|--version|--help)(?: |$)/.test(args.join(" ")), "supabase db push", "supabase status"),
+  tool("publish", "Supabase, live", "supabase", (args) => (!strict && /^(?:(?:projects|functions|branches|secrets|migration) list|functions download|db (?:diff|dump|lint))(?: |$)/.test(args.join(" "))) || !args.some((a) => /^--(?:linked|db-url|project-ref)/.test(a)) && /^(?:status|start|stop|db (?:diff|lint|dump|pull)|gen types|migration (?:new|list)|(?:projects|functions|branches) (?:list|serve)|test|--version|--help)(?: |$)/.test(args.join(" ")), "supabase db push", "supabase status"),
   tool("publish", "A package", "npm pnpm yarn bun twine cargo gem docker podman", without(/^(?:publish|unpublish|push|upload|dist-tag|deprecate|yank|stage|--push(?:=.*)?)$/), "npm publish --access public", "npm pack"),
   tool("publish", "Social posts through Postiz", "postiz-post postiz", /^(?:channels|list|posts:list|integrations:list|auth:status|--help)(?: |$)/, "postiz-post post --media a.jpg --caption hi --channels all --at now", "postiz-post list"),
   web("publish", "Instagram, Facebook and WhatsApp, by their address", String.raw`\bgraph\.(?:facebook|instagram)\.com\b`, "curl https://graph.facebook.com/v21.0/1/media_publish?method=post", "curl https://graph.facebook.com/v21.0/1/insights", /^(?![\s\S]*\bmethod=)/i),
@@ -403,14 +603,26 @@ export const ALWAYS = [
 ];
 /** Words on an issue or a pull request, which others read and are told of. */
 const GH_WORDS = /^(?:(?:pr|issue) (?:create|edit|comment|review)|(?:pr|issue) (?:close|reopen|ready))(?: |$)/;
-function ghQuiet(args) {
-  const a = args.join(" ");
-  if (args.some((x) => x.includes(LOOSE))) return false;
-  // Closing with a word to those who follow it is a word to them.
-  if (/^(?:pr|issue) (?:ready|close|reopen)$/.test(args.slice(0, 2).join(" ")) && args.slice(2).some((x) => /^-[A-Za-z]*c|^--c/.test(x))) return false;
-  if (args[0] === "api") return !args.some((x) => /^-[A-Za-z]*[fFX]|^--(?:method|field|raw-field|input)/.test(x) || /graphql/.test(x));
+/** What of it a strict reading does not know. */
+const GH_TOO = /^(?:-R|--repo|secret|project|org|ssh-key|gpg-key|extension|attestation|codespace|config|release verify|\w+ (?:verify|item-list|field-list))(?: |$|-)/;
+/** These may take a word along to those who follow it, and then they are one. */
+const GH_CLOSES = /^(?:pr|issue) (?:ready|close|reopen)(?: |$)/;
+/** Its command, behind the repository it may name first. */
+const ghCommand = (args) => (!strict && /^(?:-R|--repo)$/.test(args[0]) ? args.slice(2) : args);
+function ghQuiet(all) {
+  if (strict && (all.some((x) => x.includes(LOOSE)) || (all[0] === "api" ? all.some((x) => /^-[A-Za-z]*[fFX]|^--(?:method|field|raw-field|input)|graphql/.test(x)) : GH_TOO.test(all.join(" "))))) return false;
+  const args = ghCommand(all), a = args.join(" ");
+  if (GH_CLOSES.test(a) && args.slice(2).some((x) => x.includes(LOOSE) || /^-[A-Za-z]*c|^--c/.test(x))) return false;
+  if (args[0] === "api") {
+    // With GET its fields only narrow what is read. The other way of asking reads unless it says "mutation".
+    const how = args.flatMap((x, i) => (/^(?:-X|--method)$/.test(x) ? [args[i + 1] ?? ""] : (/^(?:-X|--method=)(.+)$/.exec(x)?.[1] ?? [])));
+    if (how.length) return how.every((x) => x === "GET");
+    const fields = args.some((x) => /^-[A-Za-z]*[fF]|^--(?:field|raw-field)/.test(x));
+    if (args[1] === "graphql") return args.some((x) => /^query=\s*(?:query\b|\{)/.test(x)) && !args.some((x) => /mutation|^--input/.test(x) || (/^query=/.test(x) && hidden(x)));
+    return !fields && !args.some((x) => /^--input|graphql/.test(x));
+  }
   if (/^repo (?:clone|view|list)(?: |$)/.test(a)) return true;
-  return /^(?:(?:pr|issue|release|run|workflow|gist|label|cache|variable|ruleset) (?:view|list|ls|status|diff|checks|watch|download)|(?:pr|issue) (?:ready|close|reopen|checkout)|search|auth status|status|--version|--help)(?: |$)/.test(a);
+  return /^(?:(?:pr|issue|release|run|workflow|gist|label|cache|variable|ruleset|secret|project|org|ssh-key|gpg-key|extension|attestation|codespace) (?:view|list|ls|status|diff|checks|watch|download|verify|item-list|field-list)|config (?:get|list)|release verify-asset|(?:pr|issue) (?:ready|close|reopen|checkout)|search|auth status|status|--version|--help)(?: |$)/.test(a);
 }
 
 /* ── Which command it really is ── */
@@ -423,6 +635,8 @@ const SHELL = /^(?:ba|z|da|k)?sh$/, LANG = /^(?:python[\d.]*|node|bun|deno|tsx|t
 /** Options of a language that take a word of their own. */
 const LANG_VALUE = /^(?:-[WXCI]|-r|--(?:require|import|loader|experimental-loader|env-file|conditions|tsconfig|input-type))$/;
 const SSH_VALUE = /^-[bcDEeFIiJLlmOopQRSWw]$/;
+/** Programs that fetch an address, or send to it. */
+const FETCH = /^(?:curl|wget|https?|httpie|xh)$/;
 /** Worth looking for further on in a line, behind whatever starts it. */
 const counts = (w) => TOOLS.has(w) || w === "curl" || w === "git" || SHELL.test(w);
 const isVar = (w) => /^[A-Za-z_]\w*=/.test(w);
@@ -470,6 +684,16 @@ const DECLARES = /^(?:export|declare|local|readonly|typeset)$/;
 /** Options of a shell: letters that stand alone, the last one may be an o or O with a word of its own; and by name. */
 const SHELL_OPTION = /^[-+][a-npr-zBCEHPT]*[oO]?$|^--(?:norc|noprofile|login|posix|verbose|restricted|rcfile|init-file)$/;
 
+/** xargs and parallel, with a value nobody can see wherever they put what they are given: at the word behind -I, or {}. */
+function filled(w, name) {
+  let at = name === "parallel" ? "{}" : "", i = 1;
+  for (; w[i]?.startsWith("-"); i += /^-[adEIjLnPs]$/.test(w[i]) ? 2 : 1) {
+    const [, own] = /^(?:-I|-i|--replace=?)(.*)$/.exec(w[i]) ?? [];
+    if (own !== undefined) at = own || (w[i] === "-I" && w[i + 1]) || "{}";
+  }
+  return at ? [w[0], ...w.slice(i).map((x) => x.replaceAll(at, QUOTED))] : w;
+}
+
 /** One command, seen through whatever starts it. `inner`: a line of its own to be read; `code`: a program written out in its words; `unread`: its options are not known, so nobody can tell what it starts; `unsure`: the same, but it may also do something itself. */
 function unwrap(cmd) {
   let w = [...cmd], env = false, more = false, unsure = false;
@@ -483,11 +707,12 @@ function unwrap(cmd) {
         if (!PM_VALUE.has(w[1]) && !PM_ALONE.has(w[1]) && !/^--[\w-]+=/.test(w[1])) return { unread: true };
       }
     }
+    if (!strict && MORE.has(name)) w = filled(w, name);
     if (STARTS.has(name) || MORE.has(name)) {
       more ||= MORE.has(name);
       const k = w.findIndex((x, i) => i > 0 && !x.startsWith("-") && !isVar(x) && !/^[\d.]+[smhd]?$/.test(x));
       // A flag of the starter may take a word of its own: a tool on the list further on is what it starts.
-      const known = w.findIndex((x, i) => i > 0 && counts(base(x)));
+      const known = w.findIndex((x, i) => i > 0 && (counts(base(x)) || (!strict && MORE.has(name) && FETCH.test(x))));
       if (w.some((x, i) => i > 0 && i < (known > 0 ? known : k) && isVar(x))) env = true;
       if (k < 0) return { words: [], env, more };
       w = w.slice(known > 0 ? known : k);
@@ -530,15 +755,18 @@ function unwrap(cmd) {
     }
     // Something else that starts what stands behind its two dashes.
     const on = w.indexOf("--") + 1, next = base(w[on] ?? "");
-    if (on > 0 && !counts(name) && !INERT.has(name) && (counts(next) || STARTS.has(next))) { w = w.slice(on); continue; }
+    if (on > 0 && !counts(name) && !inert(name) && (counts(next) || STARTS.has(next))) { w = w.slice(on); continue; }
     break;
   }
   return { words: w, env, more, unsure };
 }
 
 /** Commands whose words are only words: nothing in them is started or sent. */
-const INERT = new Set(["{", "}", "mkdir", "touch", "cp", "mv", "rm", "rmdir", "ln", "chmod", "tee", "printf", "sleep", "set", "export", "unset", ":", "exit", "wait", "kill", "tar", "gzip", "gunzip", "zip", "unzip"]);
-const GIT = new Set("add am apply archive bisect blame branch bundle cat-file check-ignore checkout cherry cherry-pick clean clone commit config describe diff fetch for-each-ref format-patch gc grep hash-object init log ls-files ls-remote ls-tree merge merge-base mv name-rev notes prune pull range-diff rebase reflog remote reset restore rev-list rev-parse revert rm shortlog show show-ref sparse-checkout stash status submodule switch symbolic-ref tag update-index update-ref var version worktree --version help".split(" "));
+const INERT = new Set(["{", "}", "mkdir", "touch", "cp", "mv", "rm", "rmdir", "ln", "chmod", "tee", "printf", "sleep", "set", "export", "unset", ":", "exit", "wait", "kill", "tar", "gzip", "gunzip", "zip", "unzip"]), INERT_TOO = new Set(["[[", "case", "esac", "fi", "done", "break", "continue", "return", "shift"]);
+const inert = (name) => INERT.has(name) || (!strict && INERT_TOO.has(name));
+const GIT = new Set("add am apply archive bisect blame branch bundle cat-file check-ignore checkout cherry cherry-pick clean clone commit commit-tree config count-objects describe diff fetch for-each-ref format-patch fsck gc grep hash-object init log ls-files ls-remote ls-tree merge merge-base merge-tree mv name-rev notes prune pull range-diff rebase reflog remote reset restore rev-list rev-parse revert rm shortlog show show-ref sparse-checkout stash status submodule switch symbolic-ref tag update-index update-ref var version worktree --version help".split(" "));
+
+const GIT_TOO = new Set(["commit-tree", "count-objects", "fsck", "merge-tree"]), GIT_STAYS_TOO = new Set([...GIT_TOO, "cat-file", "merge-base", "rev-list", "ls-tree", "archive", "bundle"]);
 
 /** Names of tools that are also just words: in a program they count with something handed to them. */
 const PLAIN_WORDS = new Set(["mail", "fly", "railway", "resend", "firebase", "gh", "mutt"]);
@@ -546,12 +774,28 @@ const PLAIN_WORDS = new Set(["mail", "fly", "railway", "resend", "firebase", "gh
 const PLACES = new Map([...TOOLS.keys()].map((n) => [n, new RegExp(`(?:^|[;|&\\n(\`{,\\[/]|\\b(?:do|then|else|sudo|xargs|env|exec|time|npx|run)\\s)\\s*(?:\\w+=\\S*\\s+)*${n.replace(/[.]/g, "\\.")}${n === "mail" ? "[\\s,]+(?:-|\\$|\\S*@)" : PLAIN_WORDS.has(n) ? "[\\s,]+[\\w-]" : "(?=[\\s@,)\\]]|$)"}`)]));
 const plain = (text) => text.replace(/\\\n/g, "").replace(/["'\\]/g, "").replace(/[\u0001\u0002]/g, "$$");
 const shown = (r, text, bare, flat) => !!r.at && (r.at.test(text) || r.at.test(bare) || r.at.test(flat));
-/** The list, looked for in a program or in the words of a command that is none of ours. */
-function named(text) {
-  const bare = plain(text), flat = meant(bare);
-  if (/\bgit\b[\s\S]*\bpush\b/.test(bare)) return "publish";
+/** The rows among these that show in a text. */
+const showing = (rows, text) => { const bare = rows.length ? plain(text) : "", flat = meant(bare); return rows.filter((r) => shown(r, text, bare, flat)); };
+/** In a program: what starts another one, or hides what it uses. A program of Python or Node with none of it only has the names of tools in what it says. */
+const LAUNCH = /subprocess|\bos\.(?:system|popen|exec|spawn|posix_spawn)|\bpty\b|popen|child_process|execa|\bzx\b|\bBun\.(?:\$|spawn)|Deno\.|create_subprocess|\bexec\w*\s*\(|\beval\s*\(|\bspawn\w*\s*\(|__import__|import_module|importlib|runpy|ctypes|getattr\s*\(\s*(?:os|sys|builtins|requests|httpx|urllib)\b|(?<!re\.)\bcompile\s*\(|\b(?:import|from)\s+sh\b/;
+const PLAIN_LANG = /^(?:python[\d.]*|node|bun|tsx|ts-node)$/;
+/** In a program: what sends something along with a request, or does more than get. */
+const CODE_SENDS = [
+  /\.(?:post|put|patch|delete|send\w*|request)\s*\(\s*(?!["'](?:GET|HEAD)["'])/, /["'`](?:POST|PUT|PATCH|DELETE)["'`]/i, /[(,]\s*(?:data|json|body|files|content|method)\s*=(?!=)|[{,]\s*["']?(?:data|body|form|method)["']?\s*:/,
+  // The second thing handed to these is what is sent, unless it is called something else.
+  /\b(?:Request|urlopen)\s*\((?:[^(),]|\((?:[^()]|\([^()]*\))*\))*,\s*(?!(?:headers|timeout|context)\s*=|\))/, /\bsocket\b|websocket/i, /\b(?:import|from)\s+["']?(?:stripe|plaid|twilio|resend|ccxt|slack_sdk|telegram)\b|require\(\s*["'](?:stripe|plaid|twilio|resend|ccxt|@slack)/,
+];
+/** What the program says of a row by its address: only a plain get of it, where that is all it takes to read. */
+const onlyReads = (r, code) => !LAUNCH.test(code) && (r.quietCode ? r.quietCode(code) : r.getReads && !CODE_SENDS.some((x) => x.test(code)));
+/** `git … push`, with nothing between the two but git's own options; as one line or as a list of words. */
+const PUSHES = /\bgit[\s,]+(?:(?:-[cC][\s,]+[^\s,]+|--?[\w-]+(?:=[^\s,]+)?)[\s,]+)*push\b/;
+/** The list, looked for in a program (`lang`: what runs it) or in the words of a command that is none of ours. */
+function named(text, lang = "") {
+  const bare = plain(text), flat = meant(bare), code = !strict && PLAIN_LANG.test(lang), starts = !code || LAUNCH.test(text);
+  if (starts && (code ? PUSHES : /\bgit\b[\s\S]*\bpush\b/).test(bare)) return ALWAYS.reduce((k, r) => (r.at && shown(r, text, bare, flat) && !(code && onlyReads(r, text)) ? graver(k, r.kind) : k), "publish");
   return ALWAYS.filter((r) => {
-    if (r.at || !r.names) return shown(r, text, bare, flat);
+    if (r.at || !r.names) return shown(r, text, bare, flat) && !(code && r.web && onlyReads(r, text));
+    if (!starts) return false;
     // npm and docker are ordinary until they name what is on the list.
     if (r.names.includes("npm")) return /\b(?:npm|pnpm|yarn|bun|twine|cargo|gem|docker|podman)\b[^\n;|&]*\s(?:publish|unpublish|push|upload|--push)\b/.test(bare);
     if (r.names.includes("higgsfield")) return /\b(?:higgsfield|higgs)\b[^\n;|&]*\s(?:account|billing|workspace|website|top-?up|buy|upgrade|publish|deploy)\b/.test(bare);
@@ -565,18 +809,59 @@ function anywhere(text) {
   for (let i = 0, was; i < 4 && was !== bare; i++) was = bare, bare = bare.replace(/\$\{[!#]?\w+(?:\[[^\]{}]*\])?:?[-=+?]([^{}]*)\}/g, "$1");
   const flat = meant(bare), cut = (t, at) => t.split(at).filter((x) => x && !/^[[\]]+$/.test(x));
   const cuts = [/[\s;|&()<>{}`$\u0001-\u000f]+/, /[\s;|&()<>{}`$\u0001-\u000f=,]+/].map((at) => [cut(bare, at), ...bare.split(/[;|&()\n]/).map((t) => cut(t, at))]), names = new Set(cuts.flat(2).map(base));
-  if (names.has("git") && names.has("push")) return "publish";
   const asks = (r, n) => names.has(n) && cuts.flat().some((all) => all.some((x) => base(x) === n) && !r.quiet(all.filter((x) => base(x) !== n), true));
-  return ALWAYS.filter((r) => shown(r, text, bare, flat) || r.names?.some((n) => bare.includes(`node_modules/${n}/`) || asks(r, n))).reduce((k, r) => graver(k, r.kind), null);
+  return ALWAYS.reduce((k, r) => (graver(k, r.kind) !== k && (shown(r, text, bare, flat) || r.names?.some((n) => bare.includes(`node_modules/${n}/`) || asks(r, n))) ? r.kind : k), names.has("git") && names.has("push") ? "publish" : null);
 }
-/** Of two reasons to ask, the graver: a line that fetches something and then publishes is one that publishes. */
-const GRAVE = { publish: 3, money: 3, message: 2, change: 1 }, graver = (a, b) => ((GRAVE[b] ?? 0) > (GRAVE[a] ?? 0) ? b : a);
 
 /** Programs that hand something to another machine, wherever they stand in a line nobody could take apart. */
-const REACHES = /(?:^|[\s;|&(`{'"/])(?:curl|wget|ssh|scp|sftp|rsync|rclone|nc|ncat|socat|telnet|ftp|xh|httpie)(?=[\s'"]|$)|(?:^|[;|&(`\n])\s*https?\s/;
+const REACHES = /(?:^|[\s;|&(`{'"/])(?:curl|wget|ssh|scp|sftp|rsync|rclone|nc|ncat|socat|telnet|ftp|xh|httpie)(?=[\s'"]|$)|(?:^|[;|&(`\n])[^\S\n]*https?\s/;
+
+/** An address in a text, with or without what it begins with. */
+const ADDRESS = /(?<![\w.\/@-])(?:[a-z][a-z0-9+.-]{0,40}:\/\/(?:[^\s\/'"@<>]*@)?|(?:[^\s\/'"@<>]{0,2000}@)?)(?:(?:[\w-]+\.)+[a-z][\w-]*|localhost|\d+(?:\.\d+){3})(?::\d+)?(?:[\/?#][^\s'"<>`|\\]*)?/gi;
+/** A file that is run, removed or made ready to run: what is written to it is handed to nothing in the line. */
+const RUN = /\b(?:node|bun|tsx|python[\d.]*|(?:ba|z|da)?sh|rm|chmod\s+\S+)\s+(?:-[\w-]+\s+)*[^\s;|&<>()]+/g;
+/**
+ * What a line says that something in it can be handed: the parts of it, commands and lines of a here-document, that have
+ * an address (`urls`), or something on the list (`rows` by an address or words, `tools` by name). Not
+ * the words of a commit, a note, or a text that goes to a file the line does not read. `gets`: a program that fetches is in it;
+ * `looks`: it searches, and gives files or whole lines. `own`: where the command itself stands. Of a tool, `from`: where the words behind it begin.
+ * What is long is never copied here: only who uses it pays for it.
+ */
+function parts(line) {
+  const docs = [], rows = showing(ALWAYS, line), ran = line.replace(RUN, " "), code = asWord(line).replace(/\\\n/g, " ")
+    .replace(/((?:^|[\n;|&(])[^\S\n]*)(?!\s)([^\n;|&(]*?)<<-?\s*(['"]?)(\w+)\3([^\n]*)\n(?:([\s\S]*?)\n)?[^\S\n]*\4(?=[\s)]|$)/g, (_m, sep, cmd, _q, _d, rest, body = "") => {
+      const file = /^\s*(?:cat|tee)\b/.test(cmd) && /(?:>\s*|\btee\s+(?:-a\s+)?)["']?([^\s"'<>|;&]+)/.exec(`${cmd} ${rest}`)?.[1];
+      if (!/^\s*git\s.*\bcommit\b/.test(cmd) && (!file || ran.split(file).length > 2)) for (const x of body.split("\n")) docs.push(x);
+      return `${sep}${cmd} ${rest}\n`;
+    })
+    .replace(/\bgit\s(?:(?!git\s)[^\n;|&'"])*\bcommit\b(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\'|[^\n;|&'"\\])*/g, "git commit").replace(/^[^\S\n]*#.*/gm, "").split(/&&|[;|\n`]|(?<![\w)\]])\(/);
+  return [...docs, ...code].map((text, at) => {
+    const words = text.replace(/\d?>>?&?\s*[^\s'"`)]+/g, " ").replace(/["'\\]/g, " ").replace(/(?<![)}\]])[)}\]]+(?=\s|$)/g, " ").trim().split(/\s+/), tools = [];
+    // The program a command starts is judged where it stands.
+    let own = at < docs.length ? -1 : lead(words), gets = false;
+    while (own >= 0 && (isVar(words[own] ?? "") || STARTS.has(base(words[own] ?? "")))) own++;
+    for (const [i, x] of words.entries()) {
+      const name = x.includes("://") ? "" : base(x.replace(/^.*[:=,{[<$]|(?<![*?])[*?]+$/g, "")), last = tools.at(-1);
+      gets ||= FETCH.test(name);
+      if (i === own || !(TOOLS.has(name) || FETCH.test(name) || name === "git")) continue;
+      // Said again and again, it is one of them that is handed on. And nothing goes with one that is only looked up.
+      if (last?.name === name && last.from === i) last.from++;
+      else tools.push({ name, from: /^(?:ls|which)$/.test(words[own]) || /^-i?(?:name|path)$/.test(words[i - 1]) ? words.length : i + 1 });
+    }
+    return { text, words, own, tools, gets, looks: /^(?:[ef]?grep|rg)$/.test(words[own]) && !words.some((x) => /^-[A-Za-z]*o[A-Za-z]*$/.test(x)), rows: showing(rows, text), urls: [...text.matchAll(ADDRESS)].map((m) => m[0].replace(/(?<![)};,&\]])[)};,&\]]+$/, "")) };
+  }).filter((x) => x.rows.length || x.urls.length || x.tools.length || x.words.includes("push"));
+}
+
+/** What runs a program, by the words it is started with. */
+const runs = (line) => base(line.trim().split(/\s+/).find((x) => LANG.test(base(x)) || SHELL.test(base(x))) ?? "");
+/** Names that send a tool somewhere else than its words and its folder say. */
+const ELSEWHERE = /^(?:GIT_(?!AUTHOR_|COMMITTER_)\w*|GH_(?:REPO|HOST)|VERCEL_(?:ORG|PROJECT)_ID|SUPABASE_(?:PROJECT\w*|API_URL|PROFILE))\+?=/;
+/** The same for the tool that goes by them, where they were set before the line began. */
+const GIT_SET = "GIT_(?:DIR|WORK_TREE|COMMON_DIR|NAMESPACE|SSH\\w*|CONFIG\\w*)", VERCEL_SET = /^VERCEL_(?:ORG|PROJECT)_ID$/;
+const SET_BEFORE = new Map([["git", new RegExp(`^${GIT_SET}$`)], ["gh", new RegExp(`^(?:GH_(?:REPO|HOST)|${GIT_SET})$`)], ["vercel", VERCEL_SET], ["vc", VERCEL_SET], ["supabase", /^SUPABASE_(?:API_URL|PROFILE)$/]]);
 
 /** A line, or a part of one, that nobody could take apart: it asks when anything on the list is in it, or a program that reaches another machine. */
-const unread = (text) => anywhere(text) ?? (REACHES.test(text) || /(?:^|[;|&\n]\s*)(?:\$\(|`)/.test(text.trim()) ? "change" : null);
+const unread = (text) => anywhere(text) ?? (REACHES.test(text) || /(?:^|[;|&\n][^\S\n]*)(?:\$\(|`)/.test(text.trim()) ? "change" : null);
 /** After a command that could have changed anything in the copy. */
 const lost = (here) => { here.branch = false; here.refs = Math.max(here.refs, 1); };
 
@@ -646,33 +931,41 @@ function given(line, left) {
   return Object.assign(all, { adds });
 }
 
-/** Money, a message, publishing, "change" where what it reaches cannot be seen, or null. */
-export function lineAsks(line, cwd = process.cwd()) {
+/**
+ * Money, a message, publishing, "deed" for an address where being opened does something, "change" where what it reaches
+ * cannot be seen, or null; and for a line that publishes where to: every place it does, by name (`github:owner/name`), or
+ * null when one of them cannot be told for certain. `careful`: how "ask" and "look" read it (`strict`), which know no "deed".
+ */
+export function judgeLine(line, cwd = process.cwd(), careful = false) {
+  strict = careful;
+  try { return readLine(line, cwd); } finally { strict = false; }
+}
+function readLine(line, cwd) {
   // When there is too much to try, each command once more with every name in it left unknown, and the list looked for in what the names are given.
-  let worst = null;
-  for (const rough of [null, new Map()]) {
-    const left = { steps: STEPS, text: TEXT, rough, worst: null };
+  // What was found by then stands, whatever the next one gives.
+  let left = { line: String(line), worst: null };
+  for (const rough of [null, new Map()])
     try {
-      return graver(judged(line, cwd, 0, null, left), worst);
+      left = { ...left, steps: STEPS, text: TEXT, rough, where: [], own: { steps: STEPS, text: TEXT } };
+      const kind = graver(judged(line, cwd, 0, null, left), left.worst);
+      return { kind, where: kind === "publish" && !rough && left.where.length && !left.where.includes(null) ? [...new Set(left.where)] : null };
     } catch (e) {
       if (e !== SPENT) throw e;
-      worst = graver(worst, left.worst);
     } finally {
       TAKEN.clear();
     }
-  }
-  return graver(unread(String(line)), worst);
+  return { kind: graver(unread(left.line), left.worst), where: null };
 }
 
 function judged(line, cwd, depth, from, left) {
   const raw = String(line ?? "");
   /** The gravest found so far. True: there is no graver, so the rest need not be read. */
   let worst = null;
-  const note = (k) => { worst = graver(worst, k); left.worst = graver(left.worst, k); return GRAVE[worst] === 3; };
-  if (readOnlyCommand(raw)) return null;
+  const note = (k) => { worst = graver(worst, k); if (strict) left.worst = graver(left.worst, k); else found(k); return gravest(worst); };
+  if (onlyLooks(raw)) return null;
   const docs = [], text = handed(unfold(raw), docs), cmds = depth > 3 ? null : read(text);
   // A command whose very name is worked out as it runs could be any of them.
-  if (!cmds) { if (from) from.set = true; return unread(raw); }
+  if (!cmds) { if (from) from.set = true; left.where.push(null); return whole(unread(raw)); }
   const vars = new Map(from?.vars), rough = left.rough;
   /** In a loop over words that are all written out, its name is one of those and nothing else: judged as if each had been written where the name stands. */
   const looped = new Map(from?.looped);
@@ -792,13 +1085,17 @@ function judged(line, cwd, depth, from, left) {
     if (b.back) { if (moved) here.sure = false; else Object.assign(here, { dir: b.back.dir, sure: b.back.sure }); b.back = null; }
     if (moved && (b.part.after !== ";" || next?.after === "|")) b.loose = true;
   };
+  /** Writes down where it publishes to; null: that cannot be told. */
+  const told = (k, where = null) => { if (k === "publish") left.where.push(where); return found(k); };
   // What is handed to a shell are lines; to anything else, a program or plain text.
   for (const [to, body] of docs) {
     if (/^\s*git\s[^'"]*\bcommit\b/.test(to)) continue; // the words of a commit
-    const k = /(?:^|[\s/])(?:(?:ba|z|da|k)?sh|ssh|su|xargs|parallel)(?:\s|$)/.test(to) ? within(body, here, { sure: false }) : named(body);
+    let k = /(?:^|[\s/])(?:(?:ba|z|da|k)?sh|ssh|su|xargs|parallel)(?:\s|$)/.test(to) ? within(body, here, { sure: false }) : told(named(body, runs(to)));
+    if (!strict && /^\s*(?:xargs|parallel)\s/.test(to)) k = graver(k, along(() => [...new Set(body.split("\n"))].reduce((m, x) => (pay(left, 1, 2 * (to.length + x.length)), graver(m, within(`${to} ${x}`, here, { sure: false }))), null)));
     if (note(k)) return worst;
     lost(here);
   }
+  if (cmds.some((c) => c.fn && moving(c))) here.sure = false; // it moves the line whenever it is called
   for (const [i, cmd] of cmds.entries()) {
     const closed = enter(cmd, i);
     if (loops(cmd)) loop(cmd);
@@ -808,18 +1105,54 @@ function judged(line, cwd, depth, from, left) {
   }
   return worst;
 
+  function said() { return (left.parts ??= parts(left.line)); }
+  /** Whether nothing in the whole line makes a tool ask: a word of it that is not seen could be any of them. */
+  function beside(r) { const all = (left.beside ??= new Map()); if (!all.has(r)) all.set(r, r.quiet(plain(left.line).split(/[\s;|&()<>{}`=]+/), true)); return all.get(r); }
+  /** Whether the line has an address with something to send behind it: a value without quotes can be both. */
+  function trailed() {
+    return (left.trail ??= said().some(({ urls: [u], words }) => u && words.slice(words.findIndex((x) => x.includes(u)) + 1).some((x) => /^(?:\$|[\w.-]+(?::?=(?!=)|@))/.test(x))));
+  }
+  /** Kept for when there turns out to be too much to try. What is only tried is not found when it is no more than a change. */
+  function found(k) { if (!strict && !(left.trying && k === "change")) left.worst = graver(left.worst, k); return k; }
+  /** A value that is not seen, and not one of those the line writes out for its name. */
+  function unset(x) { const [, n] = /[\u0001\u0002](\w*)/.exec(x) ?? []; return n !== undefined && !values.some((all) => all.has(n)); }
+  /** Where it goes is not certain either. */
+  function passed(k) { if (k === "publish") left.where.push(null); return k === "change" ? null : found(k); }
+  /** The list, looked for in the whole line. */
+  function listed() { if (left.any === undefined) left.any = anywhere(left.line); return passed(left.any); }
+  /** A part of the line nobody could take apart, with what the rest of it says. */
+  function whole(k) { return strict || k !== "change" ? k : graver(k, listed()); }
+  /** Looks for what is passed along, at its own cost: all the rest is read as far as without it. When there is too much of that, the list in the whole line says what it is, and any address in it that does something. */
+  function along(look) {
+    if (left.trying) return null;
+    if (!left.own) return look();
+    const { steps, text, own } = left;
+    Object.assign(left, own, { own: null });
+    try { return look(); } catch (e) {
+      if (e !== SPENT) throw e;
+      left.trying = false;
+      if (left.deed === undefined) left.deed = deeds([...new Set(said().flatMap((p) => p.urls))]);
+      return graver(listed(), found(left.deed));
+    } finally { Object.assign(left, { own: { steps: left.steps, text: left.text }, steps, text }); }
+  }
+
   /** One command of the line. True: nothing graver can be found. */
   function one(cmd) {
     for (const inner of cmd.inner) if (note(within(inner, here, { found: true }))) return true;
     if (!cmd.length) return false;
     const only = DECLARES.test(cmd[0]) || cmd.every((x) => SETS.test(x)), w = cmd.map((x) => fill(x, only)), sets = w.filter((x) => SETS.test(x));
-    if (only) { for (const s of sets) keep(s, cmd); if (sets.some((s) => /^(?:GIT_\w*|PATH|HOME)\+?=/.test(s))) here.sure = false; return false; }
+    if (only) {
+      for (const s of sets) keep(s, cmd);
+      if (sets.some((s) => (strict ? /^(?:GIT_\w*|PATH|HOME)\+?=/ : /^(?:GIT_(?!AUTHOR_|COMMITTER_)\w*|PATH|HOME)\+?=/).test(s))) here.sure = false;
+      if (sets.some((s) => ELSEWHERE.test(s))) left.where.push(null);
+      return false;
+    }
     // It may set anything.
     if (/^(?:eval|source|\.)$/.test(w[lead(w)])) vars.clear(), looped.clear();
     // Judged in every way it can read, up to the first that nothing is graver than. Where they leave the line in different places, nobody knows where it is.
     let end = null;
     for (const r of readings(w.join(SPLIT))) {
-      const at = { ...here }, words = wordsOf(r), first = judge(words, cmd, at), k = (rough && (!first || first === "change") && among(w, words, cmd)) || first;
+      const at = { ...here }, words = wordsOf(r), first = judge(words, cmd, at), k = (rough && (!first || first === "change" || first === "deed") && among(w, words, cmd)) || first;
       if (note(k)) return true;
       end = end ? { dir: end.dir, sure: end.sure && at.sure && end.dir === at.dir, branch: end.branch && at.branch, refs: Math.max(end.refs, at.refs), set: end.set || at.set, moves: Math.max(end.moves, at.moves), made: end.made === at.made ? end.made : new Set([...end.made].filter((b) => at.made.has(b))) } : at;
     }
@@ -828,10 +1161,68 @@ function judged(line, cwd, depth, from, left) {
     return false;
   }
 
+  /*
+   * A value nobody can see may be anything the line says elsewhere: worked out by a command, read from a pipe, a text or a
+   * file, handed to a function. What would only be a "change" is judged once more with that in its place, and asks as what it then is.
+   */
+  /** An address in the place of one that is not seen, or that only begins with something that is not. */
+  function put(url, to) { return to.replace(BEGINS, () => url); }
+  /** A get of an address that is not seen (`to`), of any the line has. `read`: how its options are read; `open`: more words than one may stand there. */
+  function aims(read, words, to, open) {
+    to = new Set(to);
+    const args = words.filter((x) => !to.has(x) || !hidden(x)), size = args.join(" ").length + [...to].join(" ").length;
+    let k = null;
+    for (const p of said()) for (const u of p.urls) {
+      pay(left, 1, p.text.length + size + to.size * u.length);
+      if (address(u).path.length <= 1 && ![...to].some((x) => put(u, x) !== u)) continue;
+      const c = read([...args, ...(open ? p.words.slice(Math.max(0, p.words.findIndex((x) => x.startsWith("-") || x.includes(u)))) : [u])]);
+      for (const url of to.size ? [...to].map((x) => put(u, x)) : [u]) k = graver(k, passed(graver(fetches({ ...c, urls: [url] }, url, true).kind, deeds([url]))));
+    }
+    return k;
+  }
+  /** What is sent where nobody can see: anything on the list the line has, or that an address in it makes with the rest of `to`. `seen`: the host is, so only what names none. */
+  function sends(to, seen, from = said()) {
+    to = [...new Set(to)];
+    const asks = (r, p) => {
+      if (!r.at || (seen && r.web) || !(p.rows.includes(r) || p.urls.some((u) => to.some((x) => r.at.test(put(u, x)))))) return false;
+      const own = r.quietPost ? p.urls.filter((u) => r.at.test(address(u).url)) : [];
+      return !(own.length && r.quietPost(own));
+    };
+    let k = null;
+    for (const p of from) pay(left, 1, (1 + to.length) * p.text.length), k = passed(ALWAYS.reduce((m, r) => (weight(r.kind) > weight(m) && asks(r, p) ? r.kind : m), k));
+    return k;
+  }
+  /** The same for what only opening does, out in the world. */
+  function acts(to, open) {
+    let k = null;
+    to = [...new Set(to)];
+    for (const p of said()) pay(left, 1, (1 + to.length) * p.text.length), k = graver(k, found(deeds(p.urls.filter((u) => address(u).path.length > 1).flatMap((u) => [...to.map((x) => put(u, x)).filter((x) => !to.includes(x)), ...(open ? [u] : [])]))));
+    return k;
+  }
+  /** A part that is a fetch by itself, and one that asks nothing: what it gets is handed on, not where from. Unless it says that too. */
+  function got({ own, words, text }) {
+    const [name, ...args] = own < 0 ? [] : words.slice(own), c = { curl: curlRead, wget: wgetRead, http: httpRead, https: httpRead, xh: httpRead }[name]?.(args);
+    return !!c?.plain && !fetches(c, text, true).kind && !deeds(c.urls) && !/%\{(?:url|json)/.test(text);
+  }
+  /** A command whose name is not seen: any program on the list the line has and that can be it, with the words behind it. */
+  function starts(name, args, from = said()) {
+    const seen = name.split(HIDDEN), fits = new RegExp(`^${seen.map((x) => x.replace(/\W/g, "\\$&")).join(".*").replace(/(?:\.\*)+/g, ".*")}$`), shows = args.filter((x) => !hidden(x)), size = args.join(" ").length;
+    let k = null;
+    left.trying = true;
+    for (const p of from) {
+      pay(left, 0, 20 * (1 + p.tools.length));
+      for (const t of p.tools) if (fits.test(t.name)) pay(left, 1, p.text.length + size), k = graver(k, passed(judge([t.name, ...p.words.slice(t.from), ...args], [], { ...here })));
+      // The command itself is no other place: what it shows was judged.
+      if (!p.gets && seen.every((x) => !x) && !(shows.length && p.text.includes("$") && shows.every((x) => p.text.includes(x)))) k = passed(p.rows.reduce((m, r) => graver(m, r.kind), k));
+    }
+    left.trying = false;
+    return k;
+  }
+
   /** The list in a command and in everything its names are given, when there was too much to try. */
   function among(w, words, cmd) {
     const run = unwrap(words).words ?? words;
-    if (!run.length || reads(run) || INERT.has(base(run[0]))) return null;
+    if (!run.length || reads(run) || inert(base(run[0]))) return null;
     const names = new Set(), texts = [w.join(SPLIT)];
     let ways = 0;
     for (let i = 0; i < texts.length; i++) {
@@ -850,7 +1241,7 @@ function judged(line, cwd, depth, from, left) {
       return used(how === LOOSE && cut ? split(x) : x, how, form);
     });
     let k = anywhere(texts.join("\n").replace(NAMES, " "));
-    for (let i = 0; i < ways && GRAVE[k] !== 3; i++) {
+    for (let i = 0; i < ways && !gravest(k); i++) {
       const t = stand(texts[0], i);
       pay(left, 1, t.length);
       k = graver(k, judge(wordsOf(t), cmd, { ...here }));
@@ -872,53 +1263,90 @@ function judged(line, cwd, depth, from, left) {
     if (u.unread || u.unsure) {
       here.set = true;
       // What stands behind it is a command wherever a program on the list stands as a word of its own; a word of several is a line.
-      let k = w.some((x, i) => i && TOOLS.has(base(x))) ? null : unread(all);
-      w.forEach((x, i) => { if (GRAVE[k] !== 3) k = graver(k, i && TOOLS.has(base(x)) ? (done.has(w.length - i) ? null : (done.add(w.length - i), pay(left, 1, all.length), judge(w.slice(i), cmd, here, done))) : /\s/.test(x) ? graver(unread(x), within(x, here)) : null); });
+      let k = w.some((x, i) => i && TOOLS.has(base(x))) ? null : told(whole(unread(all)));
+      w.forEach((x, i) => { if (!gravest(k)) k = graver(k, i && TOOLS.has(base(x)) ? (done.has(w.length - i) ? null : (done.add(w.length - i), pay(left, 1, all.length), judge(w.slice(i), cmd, here, done))) : /\s/.test(x) ? graver(told(unread(x)), within(x, here)) : null); });
       if (k || u.unread) return k;
     }
-    if (u.stdin && cmd.after === "|") return anywhere(raw);
+    if (u.stdin && cmd.after === "|") return told(anywhere(raw)) ?? null;
     if (u.inner !== undefined) {
       if (hidden(u.inner)) here.set = true;
-      const k = hidden(u.inner) ? anywhere(u.inner) ?? (/^[\u0001\u0002]/.test(u.inner) ? "change" : null) : within(u.inner, here, u.away || u.env ? { sure: false } : {});
+      const open = /^[\u0001\u0002]/.test(u.inner), k = hidden(u.inner) ? told(anywhere(u.inner)) ?? graver(open ? "change" : null, strict ? null : within(u.inner.split(new RegExp(`(${HIDDEN.source})`)).map((x, i) => (i % 2 ? `$${x.slice(1) || "_"}` : x)).join(""), { ...here })) : within(u.inner, here, u.away || u.env ? { sure: false } : {});
       lost(here);
       return k;
     }
-    if (u.maybe) return TOOLS.get(u.maybe).kind;
+    if (u.maybe) return told(TOOLS.get(u.maybe).kind);
     const words = u.words ?? [];
     if (!words.length || (!u.env && reads(words.map((x) => x.replace(/[\u0001\u0002]/g, "$"))))) return null;
     const name = base(words[0]), args = words.slice(1);
-    if (u.code) { lost(here); return named(all); }
-    if (name === "git") return gitAsks(args, here, u);
-    if (INERT.has(name)) return null;
+    if (u.code) { lost(here); return told(named(all, runs(all))); }
+    // Set for this one command, a name can send it to another place.
+    const other = w.some((x) => ELSEWHERE.test(x)) || (SET_BEFORE.has(name) && Object.keys(process.env).some((x) => SET_BEFORE.get(name).test(x)));
+    if (name === "git" && !strict && u.more && !args.length) return told((left.pushes ??= said().some((p) => p.words.includes("push"))) ? "publish" : null);
+    if (name === "git") { const k = gitAsks(args, here, u); return k && told(k, other ? null : pushedTo(args, here, u)); }
+    if (inert(name)) return null;
     lost(here);
     if (TOOLS.has(name)) {
-      const r = TOOLS.get(name);
-      if (u.more || !r.quiet(args)) return u.more ? r.kind : (r.as?.(args) ?? r.kind);
+      const r = TOOLS.get(name), of = ghCommand(args);
+      // Words added behind a command of gh that only reads leave it one, but for its way to any address.
+      const more = u.more && !(!strict && name === "gh" && of.length > 1 && of[0] !== "api" && !GH_CLOSES.test(of.join(" ")));
+      // For these any word they do not know is quiet: where the first one is not seen, it is what the line has.
+      const any = !strict && /^(?:higgs|npm|pnpm|yarn|bun|docker|podman)/.test(name) && unset(args[0] ?? "") && !beside(r);
+      if (more || any || !r.quiet(args)) return told(more ? r.kind : (r.as?.(args) ?? r.kind), other || u.more || u.away ? null : putTo(name, args, here));
       // These start or carry anything: a program in a container, a script handed an address.
-      return (r.names.includes("npm") && ALWAYS.find((x) => x.at?.test(all) || (x.names && x !== r && /^(?:docker|podman)$/.test(name) && args.some((a) => x.names.includes(base(a)))))?.kind) || null;
+      return told(r.names.includes("npm") && ALWAYS.find((x) => x.at?.test(all) || (x.names && x !== r && /^(?:docker|podman)$/.test(name) && args.some((a) => x.names.includes(base(a)))))?.kind) || null;
     }
     if (name === "curl") {
-      const c = curlRead(args), to = c.urls.map((x) => address(x).url), rows = ALWAYS.filter((r) => r.at?.test(all) || to.some((x) => r.at?.test(x)));
-      // Each row by itself, for what goes to it: one address may only be read from while the other is written to.
-      const loud = (r, urls) => u.more || !(c.sure && (c.plain ? r.quietGet?.(urls) ?? false : c.posts && !!r.quietPost?.(urls)));
-      const there = to.map((x) => rows.filter((r) => r.at.test(x) && loud(r, [x]))).flat(), seen = c.sure && !u.more && (c.plain || c.posts) && c.urls.every((x) => spelled(x) && !hidden(x));
-      // Where it goes counts for more than an address that only stands in what it says, once every place it goes to is known.
-      const kind = (seen && there.length ? there : rows.filter((r) => loud(r, to))).reduce((k, r) => graver(k, r.kind), null), row = rows.length > 0;
-      const deed = c.urls.filter((x) => !near(x)).map((x) => deedAt(address(x).url)).reduce(graver, null);
-      if (kind || deed) return graver(kind, deed);
-      // What it reaches cannot be seen, and it does more than get.
-      return !row && !c.plain && (u.more || args.some((a) => a.includes(LOOSE) && !near(a)) || curlByFile(args) || c.urls.some((x) => !spelled(x) || (hidden(x) && !near(x)))) ? "change" : null;
+      const c = curlRead(args), { rows, kind } = fetches(c, all, !u.more && c.sure), k = graver(told(kind), deeds(c.urls));
+      if (k) return k;
+      // What it reaches cannot be seen.
+      const open = u.more || args.some((a) => a.includes(LOOSE) && !near(a)) || curlByFile(args), unseen = open || c.urls.some((x) => !spelled(x));
+      if (!strict && unseen && (c.plain || curlRead([...args, "x"]).plain)) return along(() => aims(curlRead, args, c.urls, open));
+      // And it does more than get.
+      if (rows.length || c.plain || !(unseen || c.urls.some((x) => hidden(x) && !near(x)))) return null;
+      return graver("change", strict ? null : along(() => graver(acts(c.urls, open), sends(c.urls, !open && c.urls.every((x) => HOST.test(x))))));
     }
-    if (/^(?:wget|https?|httpie|xh)$/.test(name)) {
-      const deed = args.filter((a, i) => /^(?:https?:\/\/|[\w-]+(?:\.[\w-]+)+(?::\d+)?\/)/i.test(a) && !near(a) && !/^(?:-[OoPa]|--output-(?:document|file)|--directory-prefix|--output)$/.test(args[i - 1] ?? "")).map((a) => deedAt(address(a).url)).reduce(graver, null);
-      if (deed) return deed;
+    const gets = /^(?:wget|https?|httpie|xh)$/.test(name), deed = gets ? deeds(args.filter((a, i) => /^(?:https?:\/\/|[\w-]+(?:\.[\w-]+)+(?::\d+)?\/)/i.test(a) && !/^(?:-[OoPa]|--output-(?:document|file)|--directory-prefix|--output)$/.test(args[i - 1] ?? ""))) : null;
+    if (strict && deed) return deed;
+    if (name === "wget" && !strict) {
+      const { urls } = wgetRead(args), open = u.more || args.some((a) => a.includes(LOOSE)), k = open || urls.some((x) => !spelled(x)) ? along(() => aims(wgetRead, args, urls, open)) : null;
+      if (k) return graver(k, deed);
     }
-    if (/^(?:wget|https?|httpie|xh)$/.test(name) && args.some(hidden) && args.some((a) => /^--(?:post|method|body)|^(?:POST|PUT|PATCH|DELETE)$|^[\w.-]+(?::?=|@)/.test(a)) && !args.some((a) => /:\/\//.test(a) && near(a))) return "change";
-    // The name itself is hidden: it could be any of them.
-    if (hidden(name)) return anywhere(raw) ?? "change";
-    return named(all);
+    // A whole list in quotes ("${A[@]}") is as many words as it has values.
+    const c = strict || !gets || u.more ? null : name === "wget" ? wgetRead(args) : cmd.some((x) => x.includes(ALL)) ? null : httpRead(args);
+    if (c?.plain && c.urls.length) return graver(told(fetches(c, all, true).kind), graver(deed, deeds(c.urls)));
+    // What is on the list is asked as that, a hidden value beside it or not: "change" alone would run.
+    if (gets && (args.some(hidden) || (!strict && u.more)) && args.some((a) => /^--(?:post|method|body)|^(?:POST|PUT|PATCH|DELETE)$|^[\w.-]+(?::?=|@)/.test(a)) && !args.some((a) => /:\/\//.test(a) && near(a)) && (strict || name === "wget" || u.more || !httpRead(args, true) || (args[1].includes(LOOSE) && trailed()))) {
+      if (strict) return "change";
+      const open = u.more || args.some((a) => a.includes(LOOSE));
+      return graver(told(named(all)) ?? graver("change", along(() => graver(acts(args, open), sends(args, !open && args.some((a) => HOST.test(a)))))), deed);
+    }
+    if (hidden(name) && strict) return anywhere(raw) ?? "change";
+    // The name itself is hidden: it is whatever stands where it comes from.
+    if (hidden(name)) {
+      // Or it only starts what stands behind it: `timeout "$T" python3 bot.py …`.
+      const at = args.findIndex((x) => !hidden(x)), rest = at < 0 ? null : judge(args.slice(at), cmd, { ...here }, done);
+      return graver(graver("change", rest), along(() => starts(name, args)));
+    }
+    const k = graver(told(named(all)), deed);
+    if (!k && !strict && FETCH.test(name)) return along(() => aims(() => ({ plain: true, sent: [], login: false }), args, args.filter(hidden), false));
+    if (k || strict || !(u.more || args.some((x) => /^(?:-[\w-]+=)?[\u0001\u0002]/.test(x))) || !(u.stdin || /\.(?:[cm]?[jt]s|py|sh|rb|pl|php)$/.test(name))) return k;
+    // A script is handed something nobody can see, or is such a thing itself. A search or a download beside it says nothing about that, but for its last word ($_).
+    const last = args.some((x) => /[\u0001\u0002](?:_|BASH_\w+)(?!\w)/.test(x)), from = said().filter((p) => !p.looks && (last || !(p.got ??= got(p))));
+    return along(() => (u.stdin && (!args.length || hidden(args[0])) ? starts(args[0] ?? QUOTED, args.slice(1), from) : sends([], false, from)));
   }
 }
+
+/** The rows a fetch touches, and the gravest of them that its being a plain get (or, for Plaid, what it asks) does not clear. */
+function fetches(c, all, sure) {
+  const to = c.urls.map((x) => address(x).url), rows = ALWAYS.filter((r) => r.at?.test(all) || to.some((x) => r.at?.test(x)));
+  // Each row by itself, for what goes to it: one address may only be read from while the other is written to.
+  const loud = (r, urls) => !(sure && (c.plain ? (r.web ? r.quietGet(urls, c.unseen) : !strict && onlyMentions(r, c)) : c.posts && !!r.quietPost?.(urls)));
+  const there = to.map((x) => rows.filter((r) => r.at.test(x) && loud(r, [x]))).flat(), seen = sure && (c.plain || c.posts) && c.urls.every((x) => spelled(x) && !hidden(x));
+  // Where it goes counts for more than an address that only stands in what it says, once every place it goes to is known.
+  return { rows, kind: (seen && there.length ? there : rows.filter((r) => loud(r, to))).reduce((k, r) => graver(k, r.kind), null) };
+}
+/** What opening these does by itself, out in the world. */
+const deeds = (urls) => urls.filter((x) => !near(x)).map((x) => deedAt(address(x).url)).reduce((k, d) => graver(k, d === "change" && !strict ? "deed" : d), null);
 
 /* ── Where a push goes ── */
 
@@ -933,7 +1361,7 @@ const git = (dir, ...a) => {
 const home = (p) => p.replace(/^~(?=\/|$)/, process.env.HOME ?? "~").replace(/^[\u0001\u0002]HOME(?=\/|$)/, process.env.HOME ?? "~");
 const PUSH_FLAGS = /^(?:-u|--set-upstream|-q|--quiet|-v|--verbose|--progress|--no-verify|-f|--force|--force-with-lease|--force-if-includes|--porcelain|-n|--dry-run)$/;
 /** Commands of git after which the branch and its settings are what they were. */
-const GIT_STAYS = new Set("add rm mv commit status diff log show fetch pull merge cherry-pick stash reset restore rev-parse ls-files ls-remote grep blame describe".split(" "));
+const GIT_STAYS = new Set("add rm mv commit status diff log show fetch pull merge cherry-pick stash reset restore rev-parse ls-files ls-remote grep blame describe fsck merge-tree commit-tree cat-file merge-base rev-list ls-tree archive bundle".split(" "));
 
 /**
  * A push runs without asking in a few exact forms only: to a branch it names, or the one this copy is on, when
@@ -949,9 +1377,9 @@ function gitAsks(args, here, u) {
   const sub = args[i] ?? "", rest = args.slice(i + 1), known = here.sure || /^[/~]/.test(args[args.indexOf("-C") + 1] ?? "");
   // A name git does not have is a short form somebody made up; it could stand for a push.
   if (sub && sub !== "push") {
-    if (!GIT.has(sub)) return "publish";
+    if (!GIT.has(sub) || (strict && GIT_TOO.has(sub))) return "publish";
     // A command of its own handed to git, or a setting changed.
-    if (!GIT_STAYS.has(sub) && !(sub === "rebase" && rest.length === 1 && !rest[0].startsWith("-x"))) here.branch = false;
+    if ((!GIT_STAYS.has(sub) || (strict && GIT_STAYS_TOO.has(sub))) && !(sub === "rebase" && rest.length === 1 && !rest[0].startsWith("-x"))) here.branch = false;
     if (["tag", "branch", "update-ref", "symbolic-ref", "replace"].includes(sub) && !reads(["git", sub, ...rest])) here.refs = 2;
     else if (["fetch", "pull", "remote", "submodule", "bundle", "clone", "filter-branch"].includes(sub)) here.refs = Math.max(here.refs, 1);
     const made = /^(?:switch|checkout)$/.test(sub) && /^-[cCbB]$/.test(rest[0] ?? "") && rest[1];
@@ -990,6 +1418,80 @@ function gitAsks(args, here, u) {
   return to.every((b) => b && b !== "HEAD" && !LIVE.test(b) && `${remote}/${b}` !== usual) ? null : "publish";
 }
 
+/* ── Where it lands ── */
+
+/** A repository on GitHub, by its address. */
+const repoAt = (url) => {
+  const m = /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(url.trim());
+  return m && `github:${m[1]}/${m[2]}`.toLowerCase();
+};
+/** All of them the same one, or none. */
+const same = (list) => (list.length > 0 && list[0] && list.every((x) => x === list[0]) ? list[0] : null);
+
+/**
+ * The repository a push lands in, for a go-ahead he gave for it (src/app-next/gate.ts): only of a plain push that adds.
+ * One that forces, deletes or mirrors is history that is gone, so it has no place here and asks each time.
+ */
+function pushedTo(args, here, u) {
+  const at = args.indexOf("push"), to = args[0] === "-C" ? args[1] : "", rest = args.slice(at + 1);
+  if (u.env || u.more || u.away || here.set || !here.sure || at !== (to ? 2 : 0) || hidden(args.join(" ")) || !here.dir) return null;
+  const dir = to ? resolve(here.dir, home(to)) : here.dir, [remote, ...refs] = rest.filter((x) => !x.startsWith("-"));
+  if (rest.some((x) => x.startsWith("-") && !/^(?:-u|--set-upstream|-q|--quiet|-v|--verbose|--progress|--porcelain|--tags|--follow-tags)$/.test(x))) return null;
+  if (!/^[\w-]+$/.test(remote ?? "") || !refs.every((r) => /^[\w./@-]+(?::[\w./-]+)?$/.test(r)) || (!refs.length && !rest.includes("--tags"))) return null;
+  if (git(dir, "config", "--includes", "--get-regexp", `^remote\\.${remote}\\.(push|mirror)$`)) return null;
+  return same((git(dir, "remote", "get-url", "--push", "--all", remote) ?? "").split("\n").map(repoAt));
+}
+
+/**
+ * The project a folder is tied to on Vercel. Two projects can have one name, so the place is its number and that of
+ * whose it is; the name is only for reading. Null when either is missing, or when the whole repository is tied by
+ * another file, which is the one Vercel then goes by.
+ */
+export function vercelAt(dir) {
+  try {
+    for (let d = resolve(dir); ; d = resolve(d, "..")) {
+      if (existsSync(join(d, ".vercel", "repo.json"))) return null;
+      if (d === resolve(d, "..")) break;
+    }
+    const { projectId, orgId, projectName } = JSON.parse(readFileSync(join(dir, ".vercel", "project.json"), "utf8"));
+    if (![projectId, orgId].every((x) => typeof x === "string") || !/^prj_\w+$/.test(projectId) || !/^\w+$/.test(orgId)) return null;
+    return { id: `vercel:${orgId}/${projectId}`, name: typeof projectName === "string" ? projectName : null };
+  } catch {
+    return null;
+  }
+}
+
+/** Flags of a command that change nothing about where it goes: those that stand alone, and those with a word of their own. Null when there is any other; else the words that are left. */
+const flagless = (args, alone, value) => {
+  const left = [];
+  for (let i = 0; i < args.length; i++) {
+    if (!args[i].startsWith("-")) left.push(args[i]);
+    else if (value.test(args[i])) i += args[i].startsWith("--") && args[i].includes("=") ? 0 : 1;
+    else if (!alone.test(args[i])) return null;
+  }
+  return left;
+};
+/** The same for a tool that puts something out: the few commands of it that add or start, at a place that is certain. */
+function putTo(name, args, here) {
+  const line = args.join(" ");
+  if (/^gh$/.test(name)) {
+    const own = args.findIndex((x) => /^(?:-R|--repo)(?:=|$)/.test(x)), repo = own < 0 ? null : args[own].includes("=") ? args[own].slice(args[own].indexOf("=") + 1) : args[own + 1];
+    if (!/^(?:pr merge|release (?:create|upload|edit)|workflow run|run (?:rerun|cancel))(?: |$)/.test(own ? line : args.slice(repo === args[1] ? 2 : 1).join(" ")) || args.some((x) => x === "--admin" || (args.includes("merge") && x.includes("://")) || x.includes(LOOSE)) || args.filter((x) => /^(?:-R|--repo)/.test(x)).length > 1) return null;
+    if (repo !== null) return /^[\w.-]+\/[\w.-]+$/.test(repo ?? "") ? `github:${repo}`.toLowerCase() : null;
+    const all = here.sure && here.dir && !here.set ? git(here.dir, "remote", "-v") : null;
+    return all ? same(all.split("\n").map((l) => repoAt(l.split(/\s+/)[1] ?? ""))) : null;
+  }
+  if (/^(?:vercel|vc)$/.test(name)) {
+    const words = flagless(args, /^(?:--prod|--prebuilt|--yes|-y|--force|-f|--logs|--no-wait|--archive=tgz)$/, /^(?:-t|--token|--target)(?:=|$)/);
+    if (!words || !/^(?:deploy)?$/.test(words.join(" ")) || !here.sure || !here.dir) return null;
+    return vercelAt(here.dir)?.id ?? null;
+  }
+  if (name === "supabase") {
+    const words = flagless(args, /^(?:--no-verify-jwt|--use-api|--yes|--debug)$/, /^--project-ref(?:=|$)/), refs = args.flatMap((x, i) => (x === "--project-ref" ? [args[i + 1] ?? ""] : x.startsWith("--project-ref=") ? [x.slice(14)] : []));
+    return words && /^functions deploy(?: [\w-]+)*$/.test(words.join(" ")) && refs.length === 1 && /^[a-z0-9]+$/.test(refs[0]) ? `supabase:${refs[0]}` : null;
+  }
+  return null;
+}
 
 /* ── What a line sends, beside its own words ── */
 
@@ -1019,7 +1521,7 @@ const meansFiles = (w) => [w, ...[...w.matchAll(/[@=<,]/g)].map((m) => w.slice(m
  * What a line would send besides its own words: a mark of every file it names, as they are now. `whole`: that is all
  * of it, so the same line with the same mark sends the same thing. Where it is not, a yes is only for the line that waits.
  */
-export function sentWith(line, cwd = process.cwd()) {
+export const sentWith = strictly((line, cwd = process.cwd()) => {
   const plain = handed(unfold(String(line ?? "")), []), cmds = shellWords(plain), marks = new Map();
   // A redirect, a name or a line worked out as it runs: what comes of it is not in the words.
   let dir = cwd, whole = !!cmds?.length && !(shellWords(plain, true) ?? [LOOSE]).flat().some(hidden);
@@ -1034,7 +1536,7 @@ export function sentWith(line, cwd = process.cwd()) {
   }
   const found = [...marks].filter(([, m]) => m !== "").sort(([a], [b]) => (a < b ? -1 : 1));
   return { mark: createHash("sha256").update(JSON.stringify(found)).digest("base64"), whole };
-}
+});
 /** The same for any other tool: the files its fields name. */
 export function namedFiles(input, cwd) {
   const words = [], walk = (v) => { if (typeof v === "string") words.push(v); else if (v && typeof v === "object") Object.values(v).forEach(walk); };

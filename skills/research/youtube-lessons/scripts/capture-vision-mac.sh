@@ -116,20 +116,16 @@ echo "[fetch] id=$VIDEO_ID title=$TITLE duration=${DURATION}s" >&2
 VIDEO_FILE="$RAW_DIR/video.mp4"
 if [ ! -s "$VIDEO_FILE" ]; then
   echo "[fetch] downloading <=480p video for frames" >&2
-  if ! "$YTDLP" \
-    -f "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/best[height<=480]/best" \
-    --merge-output-format mp4 \
-    --no-warnings \
-    -o "$RAW_DIR/video.%(ext)s" \
-    "$URL" >&2; then
-    echo "[fetch] video download without cookies failed; retrying with Chrome profile cookies" >&2
-    "$YTDLP" \
-      --cookies-from-browser "chrome:$CDP_PROFILE" \
-      -f "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/best[height<=480]/best" \
-      --merge-output-format mp4 \
-      --no-warnings \
-      -o "$RAW_DIR/video.%(ext)s" \
-      "$URL" >&2
+  FMT="bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/best[height<=480]/best"
+  fetch_video() { "$YTDLP" "$@" --no-warnings -o "$RAW_DIR/video.%(ext)s" "$URL" >&2; }
+  if ! fetch_video -f "$FMT" --merge-output-format mp4; then
+    # The default clients can get 403 on the video stream while the TV client still served
+    # video-only mp4 (frames need no audio). Try it before cookies, which over SSH usually fail.
+    echo "[fetch] video download failed; retrying with the TV player client" >&2
+    if ! fetch_video -f "136/135/134" --extractor-args "youtube:player_client=tv"; then
+      echo "[fetch] TV client failed too; retrying with Chrome profile cookies" >&2
+      fetch_video --cookies-from-browser "chrome:$CDP_PROFILE" -f "$FMT" --merge-output-format mp4
+    fi
   fi
 fi
 

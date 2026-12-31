@@ -45,7 +45,7 @@ test("what goes in between is in both, and the Hebrew is Hebrew", () => {
 test("the step check runs when it is started through a linked folder too", () => {
   const dir = mkdtempSync(join(tmpdir(), "gate-link-"));
   symlinkSync(join(ROOT, "app/scripts"), join(dir, "scripts"), process.platform === "win32" ? "junction" : "dir");
-  const run = spawnSync(process.execPath, [join(dir, "scripts/ask-gate.mjs")], {
+  const run = spawnSync(process.execPath, [join(dir, "scripts/ask-start.mjs")], {
     env: { PATH: process.env.PATH!, AHI_GATE_MODE: "look", AHI_GATE_URL: "http://127.0.0.1:9/", AHI_GATE_TOKEN: "x" },
     input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: "a", content: "b" } }), encoding: "utf8",
   });

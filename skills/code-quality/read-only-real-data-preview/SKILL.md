@@ -1,10 +1,10 @@
 ---
 name: read-only-real-data-preview
 description: Run a Next.js + Supabase app as a preview on REAL production data that cannot write or send — one egress guard on fetch (server and browser) that fails closed against an explicit allowlist, a preview flag that implies the guard by construction, a boot check that refuses to start when the browser bundle and the server disagree, every new route/action gated at its own entry point, and an optional screenshot identity that needs a real secret (never the Host header). Use when a redesign or feature must be reviewed on live data before it ships. Not for deploying (that is the app's ship skill) and not a substitute for database-level read-only credentials when those are available.
-version: 1.2.0
+version: 1.3.0
 category: code-quality
 private: false
-last_verified: 2026-12-16
+last_verified: 2026-12-22
 verified_by: zali
 ---
 
@@ -23,6 +23,22 @@ configuration unable to disagree with itself.
 
 - You can get a read-only database role: use that too (defence in depth); this guard is the app-level half.
 - Production itself: none of this may be active there. Every switch defaults off.
+- The change is server-side with nothing to see (an auth callback, a webhook, a route's decision): run the
+  keyless route preview below instead.
+
+## Keyless route preview (no database, no keys)
+
+Drive the REAL route handler with the Supabase module swapped for a stand-in, so each case prints its redirect,
+the calls it made and what it did to the data. Proven on a real `/auth/callback`, before and after.
+- `preview/tsconfig.preview.json` extends the app's tsconfig, sets `"jsx": "react-jsx"`, `baseUrl` to the repo
+  root and `paths` with the exact module first: `"@/lib/supabase/server": ["<preview>/fake-supabase-server.ts"]`,
+  then `"@/*": ["./*"]`. tsx honours it via `TSX_TSCONFIG_PATH`; the exact entry wins over the wildcard.
+- The stand-in exports the same `createClient` / `createServiceClient` names and reads a `globalThis.__world`
+  (user, rows, call log); mimic what Postgres would do on writes (a delete's `SET NULL` / `CASCADE`).
+- The driver is `.mts` (top-level `await` is refused in tsx's cjs output), imports `GET` from the route, builds a
+  `Request`, and prints `location` plus the world after.
+- Before/after: `git archive <main sha>` into `mktemp -d`, symlink `node_modules`, copy the preview folder in at
+  the same relative path, and run the same driver there. Node 20 has no `mock.module`; this needs none.
 
 ## The rules (each one was a review finding when missing)
 

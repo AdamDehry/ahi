@@ -1,6 +1,7 @@
-/** The build stops when the server inside the app would look for a file that did not come along. */
+/** The build stops when the server inside the app would look for a file that did not come along, or hold to talk for its key program. */
 const fs = require('node:fs');
 const path = require('node:path');
+const { NAME: HOLD_KEY } = require('./build-hold-key.cjs');
 
 /** Named, and right to be missing: what each home makes for itself, and what works without (the server looks first). */
 const OPTIONAL = new Set(['config/users.json', 'config/categories.json', 'scripts/ship/ship.sh']);
@@ -22,7 +23,8 @@ function named(server) {
 const missing = (server) => [...named(server)].filter(([rel]) => !fs.existsSync(path.join(server, rel)));
 
 module.exports = async (context) => {
-  const server = path.join(context.packager.getResourcesDir(context.appOutDir), 'ahi-server'), gone = missing(server);
+  const resources = context.packager.getResourcesDir(context.appOutDir), server = path.join(resources, 'ahi-server'), gone = missing(server), key = HOLD_KEY[context.electronPlatformName];
+  if (key && !fs.existsSync(path.join(resources, 'runtime', key))) throw Error(`${key} is not in the app: npm run stage:runtime builds it on the system it is for.`);
   if (!fs.existsSync(path.join(server, 'dist', 'index.js'))) throw Error('The server is not in the app.');
   if (gone.length) throw Error(`The server in the app needs files that were left out:\n${gone.map(([f, by]) => `  ${f} (named in ${by})`).join('\n')}`);
   console.log(`every file the server names is in the app (${named(server).size})`);

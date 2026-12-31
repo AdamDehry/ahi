@@ -21,6 +21,14 @@ async function flushDir(dir) {
   if(process.platform==='win32')return;
   const h=await fs.open(dir,'r');try{await h.sync();}finally{await h.close();}
 }
+/** Put under its name. Windows refuses that for as long as another program (a virus scanner, a backup) has the file, which is mostly a moment: there it is tried again, for two and a half seconds in all. */
+async function move(from,to){
+  for(let wait=10;;wait*=2){
+    try{return await fs.rename(from,to);}
+    catch(e){if(process.platform!=='win32'||!/^(?:EPERM|EACCES|EBUSY)$/.test(e.code)||wait>1280)throw e;}
+    await new Promise(r=>setTimeout(r,wait));
+  }
+}
 /** Written whole or not at all, and still there after a power cut. */
 async function atomic(file, value) {
   await fs.mkdir(path.dirname(file),{recursive:true,mode:0o700});
@@ -28,7 +36,7 @@ async function atomic(file, value) {
   try{
     const h=await fs.open(temp,'wx',0o600);
     try{await h.writeFile(typeof value==='string'?value:JSON.stringify(value,null,2));await h.sync();}finally{await h.close();}
-    await fs.rename(temp,file);
+    await move(temp,file);
   }catch(e){await fs.rm(temp,{force:true}).catch(()=>{});throw e;}
   await flushDir(path.dirname(file));
 }
@@ -78,4 +86,4 @@ async function terminal(command,args,home,{platform=process.platform,launch=spaw
   }
   return {message:t(lang,'setup.msg.terminalOpen')};
 }
-module.exports={flush,flushDir,cleanEnv,atomic,exists,isInsideDir,realDirectory,run,terminal,quoteSh,quotePs};
+module.exports={flush,flushDir,move,cleanEnv,atomic,exists,isInsideDir,realDirectory,run,terminal,quoteSh,quotePs};

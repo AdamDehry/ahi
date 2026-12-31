@@ -21,7 +21,7 @@ import { smallJob } from "../small-model.js";
 import { claudeWorks } from "../setup/brains.js";
 import { onEffortKnown } from "../runtimes/effort.js";
 import { onHookProof } from "../runtimes/hooked.js";
-import { broadcast, broadcastEvent, liveAppCall, onAppCallChange } from "../websocket.js";
+import { appCallHeld, broadcast, broadcastEvent, liveAppCall, onAppCallChange, recentVoiceLines } from "../websocket.js";
 import type { Live } from "../browser/live.js";
 import { Calendar } from "./calendar.js";
 import { connectionRoutes } from "./connections.js";
@@ -32,6 +32,7 @@ import { devicesOf } from "../devices.js";
 import { beginEdition, editionFor, editionRoutes } from "./edition.js";
 import { findRoutes, type FindDeps } from "./find.js";
 import { AskGate, byHand, type AskRecord } from "./gate.js";
+import { recordedWords } from "./his-words.js";
 import { onElevenCall } from "../voice/eleven/side.js";
 import type { VoiceAsk } from "../voice/spoken-ask.js";
 import { AppError, isOwner, leadOf, router } from "./kit.js";
@@ -56,10 +57,12 @@ import { messageSource, onAnswer, registerSource } from "./sources.js";
 import { recordAppAnswers } from "../foreman-messages/index.js";
 import { loadIdentity } from "../prompt-assembly.js";
 import { Show, type ShowDeps } from "./show.js";
+import { TakeUp, approvedNote } from "./take-up.js";
 import { aloneTurn, setApps, setAskGate } from "./turn.js";
 import { setLineGate } from "../reply-lines.js";
 import { runLine } from "../chat-files/sentinel.js";
 import { usageRoutes } from "./usage.js";
+import { isShuttingDown, turnJournal } from "../turn-journal.js";
 import { Today } from "./today.js";
 import { Work } from "./work.js";
 import { setAlsoWakes } from "../voice/floor.js";
@@ -99,9 +102,16 @@ export interface AppNextDeps {
   gmail: GmailService | null;
   /** The voice of a live call, for a question asked out loud (index.ts, voice/spoken-ask.ts). */
   aloud?: { ask(userId: string, bot: string, ask: VoiceAsk, call: string): void; over(id: string): void };
+  /** Put a turn for what he approved in line on that call (index.ts). */
+  onCall(call: string, ask: AskRecord): void;
+  /** Say one line on that call, after what it says now. */
+  sayOnCall(call: string, ask: AskRecord, line: string): void;
 }
-/** What a call may do with a question it asked out loud. */
+/** After a call begins or ends: its voice is up by then, and a call that only changed hands is there again. */
+const CALL_SETTLES_MS = 1_500;
+/** What a call may do with a question it asked out loud, and with a yes he gave to one on the screen. */
 interface AskAnswers {
+  takeUp: TakeUp;
   answer(userId: string, id: string, answer: "yes" | "no", words: string): Promise<void>;
   /**
    * `else`: he talks about something else. `screen`: his answers could not be taken by voice, so it waits for his hand.
@@ -126,18 +136,48 @@ export function installAppNext(app: Hono<any>, d: AppNextDeps): AskAnswers & { f
     // The alert names who asks, never what: a command or an amount does not belong on a lock screen.
     push: (a) => void sendPushToUser(a.userId, { title: `${lookOf(a.bot).name} needs a yes`, body: "Open the app to see what it is.", url: "/?review=1", tag: a.id, need: `ask:${a.id}`, agent: a.bot, source: "review", event: a.kind === "money" ? "money" : "requests", timeSensitive: true }),
     ...(d.aloud ? { aloud: { ask: (a: AskRecord, finger: boolean, call: string) => d.aloud!.ask(a.userId, a.bot, { id: a.id, kind: a.kind, tool: a.tool, title: a.title, detail: a.detail, finger, hand: byHand(a), cut: a.cut }, call), over: d.aloud.over } } : {}),
-    resume: (user, bot, text, approved, yes) => {
-      const instance = d.instances.find((i) => i.config.name === bot);
-      if (instance) runAppText({ instance, gatewayConfig: d.config, user, text, approved, yes });
-    },
+    // A yes to a whole job is for the chat's own turn: it opens that one turn, not one thing (turn.ts).
+    resume: (user, bot, text, approved) => void (approved ? inChat(user, bot, text, { approved }) : takeUp.place()),
     line: runLine,
     user: lookupByUserId,
     passkeys: d.review?.passkeys ?? null,
     setting: (userId, bot) => inForce(bot, userId),
+    hisWords: (userId, bot) => {
+      const call = liveAppCall(userId);
+      return recordedWords(getFullThreadForUser(bot, userId), (id) => readCall(userId, id)?.transcript ?? null, call?.bot === bot ? recentVoiceLines(call.voiceStreamId, 5_000) : [], Date.now());
+    },
     older,
     wrote: (userId, address) => (d.gmail ? d.gmail.wrote(userId, address) : Promise.resolve(false)),
     url: () => `http://127.0.0.1:${d.config.port}/api/app/gate`,
   });
+  const inChat = (user: UserConfig, bot: string, text: string, more: { approved?: boolean; note?: string; yes?: string }) => {
+    const instance = d.instances.find((i) => i.config.name === bot);
+    return instance ? runAppText({ instance, gatewayConfig: d.config, user, text, ...more }) : null;
+  };
+  const takeUp = new TakeUp({
+    gate,
+    call: (userId, bot) => {
+      const l = liveAppCall(userId);
+      return l?.bot === bot ? { id: l.voiceStreamId } : appCallHeld(userId, bot) ? "held" : null;
+    },
+    say: d.onCall,
+    journaled: (id) => turnJournal().carries(id),
+    chat: (a, over) => {
+      const user = lookupByUserId(a.userId), turn = user && inChat(user, a.bot, `Yes, go ahead: ${a.title}`, { note: approvedNote(a), yes: a.id });
+      if (!turn) return null;
+      if (turn.kept) return "kept";
+      // Nobody journals this person's turns, or it could not be written. One the shutdown cuts is not over.
+      void turn.over.then((ran) => isShuttingDown() || over(ran));
+      return "started";
+    },
+    failed: (call, a) => d.sayOnCall(call, a, `What you approved, “${a.title}”, didn't go through. Tell me to try again, and I'll ask for your yes once more.`),
+    tell: (a, said) => {
+      const user = lookupByUserId(a.userId);
+      if (user) tellChat(user, a.bot, said).catch((err) => console.error("[take-up] what the call's turn said did not reach the chat:", (err as Error).message));
+    },
+  });
+  const placeSoon = () => void setTimeout(() => takeUp.place(), CALL_SETTLES_MS).unref();
+  setInterval(() => takeUp.tidy(), 3_600_000).unref();
   setAskGate(gate);
   setLineGate({ perm: (userId, bot) => inForce(bot, userId).perm, offer: (...a) => gate.offerLine(...a), older });
   gate.routes(app);
@@ -152,7 +192,10 @@ export function installAppNext(app: Hono<any>, d: AppNextDeps): AskAnswers & { f
     lost: (userId, a) => void sendPushToUser(userId, { title: `${a.name} needs you to sign in again`, body: "The team cannot reach it until you do.", url: "/#connections", tag: `app-${a.id}`, source: "connections", event: "attention" }),
   });
   // A live call can be picked up on another of his devices; the engine moves it to whoever claims it by name.
-  onAppCallChange((userId) => changed(userId, "call"));
+  onAppCallChange((userId) => {
+    changed(userId, "call");
+    placeSoon();
+  });
   on("get", "/app/call", "user", ({ user }): { live: LiveCall["live"] } => {
     const l = liveAppCall(user.userId);
     return { live: l && { id: l.voiceStreamId, bot: l.bot, startedAt: l.startedAt, on: devicesOf(user.userId).find((x) => x.id === l.on)?.name ?? null } };
@@ -233,6 +276,8 @@ export function installAppNext(app: Hono<any>, d: AppNextDeps): AskAnswers & { f
     if (!i) throw new Error(`${lookOf(bot).name} is not running here.`);
     return i;
   };
+  const tellChat = async (user: UserConfig, bot: string, response: string, more: Partial<Parameters<typeof broadcastDashboardAgentReply>[0]> = {}) =>
+    void (await broadcastDashboardAgentReply({ instance: instanceOf(bot), botName: bot, response, inputWasVoice: false, user, chatId: appChatId(user), source: "app", mirrorTelegram: false, ...more }));
   const routines = new Routines({
     user: lookupByUserId,
     agent: (user) => d.instances.map((i) => i.config.name).find((b) => userCanAccessAgent(user, b)) ?? null,
@@ -249,7 +294,7 @@ export function installAppNext(app: Hono<any>, d: AppNextDeps): AskAnswers & { f
         open.close();
       }
     },
-    tell: async (user, bot, text, quiet, from) => void (await broadcastDashboardAgentReply({ instance: instanceOf(bot), botName: bot, response: text, inputWasVoice: false, user, chatId: appChatId(user), source: "app", mirrorTelegram: false, quiet, routine: from, ...(from.failed ? { alert: { source: "routines", event: "failed" } } : {}) })),
+    tell: (user, bot, text, quiet, from) => tellChat(user, bot, text, { quiet, routine: from, ...(from.failed ? { alert: { source: "routines", event: "failed" } } : {}) }),
     get ask() { return reading(); },
     onlyFailures: (userId) => prefsOf(userId).routineq,
     changed: (userId) => changed(userId, "routines"),
@@ -339,6 +384,7 @@ export function installAppNext(app: Hono<any>, d: AppNextDeps): AskAnswers & { f
   const only = Object.fromEntries((Object.keys(ONLY_HERE) as Array<keyof typeof ONLY_HERE>).flatMap((k) => (d.can[k] ? [[k, d.can[k]]] : []))) as AppNextDeps["can"];
   return {
     forApp: (user, base) => forApp({ instances: d.instances, can: { ...only, connections }, places: (u) => placesFor(u, () => changed(u.userId, "session")) }, user, base),
+    takeUp,
     answer: async (userId, id, answer, words) => {
       const user = lookupByUserId(userId);
       if (user) await needs.answer(user, `ask:${id}`, answer, undefined, words);

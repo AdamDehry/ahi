@@ -5,8 +5,9 @@ const {pathToFileURL}=require('node:url');
 const {SetupService}=require('./service.cjs');
 const {RemoteSetup}=require('./remote.cjs');
 const {allowedCall,firstWindow,signIn,sessionLanguage,linuxAutostart}=require('./desktop.cjs');
+const {createTalk}=require('./talk/desktop.cjs');
 const {t,systemLang}=require('../ui/i18n.js');
-let win,winKind,tray,service,remote,starting=null,startAbort=null,stopping=null,stopped=false,quitting=false,trayHintShown=false,heldShown=null;
+let win,winKind,tray,service,remote,talk,starting=null,startAbort=null,stopping=null,stopped=false,quitting=false,trayHintShown=false,heldShown=null;
 const headless=app.commandLine.hasSwitch('headless-setup')||process.argv.includes('--headless-setup');
 if(headless){app.commandLine.appendSwitch('ozone-platform','headless');app.disableHardwareAcceleration();}
 // The server is proven on 127.0.0.1 (ahi-runtime serves()); "localhost" could also mean ::1, where some other program
@@ -81,7 +82,8 @@ function openWindow(kind,url,{show}={}){
 }
 function showMain(){
   if(win&&!win.isDestroyed()){if(win.isMinimized())win.restore();win.show();win.focus();return;}
-  if(service?.state.completed)openWindow('start',startUrl,{show:true});else openWindow('setup',setupUrl,{show:true});
+  const which=firstWindow({completed:!!service?.state.completed,hiddenStart:false,talks:!!talk?.on,again:true});
+  if(which==='talk')talk.open();else if(which==='start')openWindow('start',startUrl,{show:true});else openWindow('setup',setupUrl,{show:true});
 }
 
 /** Start the AHI server (one attempt at a time; Quit cancels it) and sign the window in; resolves to AHI's address.
@@ -96,7 +98,8 @@ function startAhi(){
       await followLanguage(url);
       // If the server stops by itself later, say so and offer Retry (a deliberate restart replaces ahiChild first).
       const child=service.ahiChild;
-      child?.once('exit',code=>{if(quitting||service.ahiChild!==child)return;logLine(`AHI stopped unexpectedly (exit ${code}).`);if(winKind==='ahi')openWindow('start',startUrl);});
+      child?.once('exit',code=>{if(quitting||service.ahiChild!==child)return;logLine(`AHI stopped unexpectedly (exit ${code}).`);talk?.away();if(winKind==='ahi')openWindow('start',startUrl);});
+      void talk?.look();
       return url;
     }catch(error){logLine(`AHI could not start: ${error.message}`);throw error;}
     finally{starting=null;}
@@ -130,7 +133,7 @@ async function startHidden(){
 
 async function applyLoginItem(){
   if(!app.isPackaged||!service)return;
-  const on=service.state.completed&&service.startAtLogin;
+  const on=(service.state.completed||!!talk?.on)&&service.startAtLogin;
   try{
     if(process.platform==='linux')await linuxAutostart(on);
     else app.setLoginItemSettings({openAtLogin:on,args:['--hidden']});
@@ -143,6 +146,7 @@ function buildTray(){
   tray.setContextMenu(Menu.buildFromTemplate([
     {label:t(lang,'tray.open'),click:showMain},
     {label:t(lang,'tray.setup'),click:()=>openWindow('setup',setupUrl,{show:true})},
+    ...(talk?.available?[{label:t(lang,'tray.talk'),click:()=>talk.open()}]:[]),
     ...(service.heldUpdate?[{label:t(lang,'tray.retryUpdate',{to:service.heldUpdate.to}),click:()=>void retryUpdate()}]:[]),
     {type:'separator'},
     {label:t(lang,'tray.startAtLogin'),type:'checkbox',checked:service.startAtLogin,click:async item=>{await service.setStartAtLogin(item.checked);await applyLoginItem();}},
@@ -177,7 +181,8 @@ if(primary)app.whenReady().then(async()=>{
       kept:process.platform==='win32'&&process.env.LOCALAPPDATA?path.join(process.env.LOCALAPPDATA,'AHI kept settings'):undefined}}); // build/installer.nsh ahiKeptDir
   await service.init();remote=new RemoteSetup(service);
   // "Open Setup" in AHI's own Settings: the screen it asked for (the server checked it is the owner asking).
-  service.openScreen=async screen=>{try{await service.navigate(screen);await openWindow('setup',setupUrl,{show:true});}catch(e){logLine(`Could not open Setup: ${e.message}`);}};
+  const toScreen=async screen=>{await service.navigate(screen);await openWindow('setup',setupUrl,{show:true});};
+  service.openScreen=async screen=>{try{if(screen==='talk')talk.open();else await toScreen(screen);}catch(e){logLine(`Could not open Setup: ${e.message}`);}};
   ipcMain.handle('setup:invoke',async(event,method,arg)=>{
     const url=event.senderFrame?.url;
     if(event.sender!==win?.webContents||event.senderFrame!==win.webContents.mainFrame||!allowedCall(url,method,{setupUrl,startUrl}))throw Error('Untrusted setup window.');
@@ -196,13 +201,21 @@ if(primary)app.whenReady().then(async()=>{
       return {ok:false,error:error.message};
     }
   });
+  // The AHI this app looks after: the one on this computer once its server has proven itself (its child is ours), or the
+  // server it set up. Its own code lets hold to talk in. Any other AHI is typed in, with a code from its Settings.
+  const home=()=>{
+    if(service.state.completed)return {url:`http://127.0.0.1:${service.ahi.port}`,proven:!!service.ahiUrl&&!!service.ahiChild?.connected,code:async()=>(await service.deviceCode())?.code};
+    const s=service.signUp;return s?.state.server?.linked?{url:`https://${s.host}`,proven:true,code:async()=>(await s.there('code'))?.code}:null;
+  };
+  talk=createTalk({dir:dataDir,runtime:runtimeFolder,language:L,here:home,canOpenVoice:()=>service.state.completed,openVoice:()=>toScreen('voice'),onSwitch:applyLoginItem,log:logLine});
   // No display (a server running the app headless): no tray to show, and GTK would abort trying.
   if(app.commandLine.getSwitchValue('ozone-platform')!=='headless')buildTray();
   await applyLoginItem();
   app.on('activate',showMain); // the Mac dock icon
   // Set up already: AHI itself (the start screen starts it, then hands over). First run: the setup screens.
-  const first=firstWindow({completed:service.state.completed,hiddenStart});
-  if(first==='setup')await openWindow('setup',setupUrl);else if(first==='hidden')await startHidden();else await openWindow('start',startUrl);
+  const first=firstWindow({completed:service.state.completed,hiddenStart,talks:talk.on});
+  if(!service.state.completed)void talk.look(); // else once AHI has started
+  if(first==='setup')await openWindow('setup',setupUrl);else if(first==='hidden')await startHidden();else if(first==='start')await openWindow('start',startUrl);
 }).catch(error=>{logLine(`AHI could not open: ${error.stack||error.message}`);if(headless)process.stderr.write(`AHI Setup server could not start. Check application folder access and that port 4189 is free. Error class: ${error.code||error.name}\n`);else dialog.showErrorBox(t(L(),'dialog.couldNotOpenTitle'),t(L(),'dialog.couldNotOpenBody'));quitting=true;app.quit();});
 // Closing the window keeps AHI running, so the last window closing is not a quit.
 app.on('window-all-closed',()=>{if(headless)app.quit();});
@@ -213,6 +226,7 @@ app.on('before-quit',event=>{
   if(stopped)return;
   event.preventDefault();
   stopping??=(async()=>{
+    await talk?.end().catch(()=>{});
     if(remote?.child)remote.child.kill();
     startAbort?.abort();
     await Promise.resolve(starting).catch(()=>{});

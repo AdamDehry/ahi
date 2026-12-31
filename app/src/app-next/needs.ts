@@ -13,7 +13,8 @@ import type { ReviewDesk } from "../review/desk.js";
 import { restrictionAt } from "../review/sacred-time.js";
 import type { ReviewItem } from "../review/types.js";
 import { userCanAccessAgent, type UserConfig } from "../users.js";
-import type { AskGate, AskRecord } from "./gate.js";
+import { noFinger, type AskGate, type AskRecord } from "./gate.js";
+import { jobGood, placeName, type Job } from "./go-ahead.js";
 import { AppError, cut, StateFile, oneOf, str, type Route } from "./kit.js";
 import type { Need, NeedList } from "./shapes.js";
 
@@ -21,8 +22,8 @@ type Answer = "yes" | "no";
 interface Mine {
   /** until: a time, null = until he says, "desk" = when the app is next opened on a computer. */
   later: Record<string, { until: string | null; title: string; from: string }>;
-  /** `mark`: which tap this was. `going`: its time to be taken back is over, and it is on its way to the desk. */
-  pending: Record<string, { answer: Answer; due: number; mark: string; need: Need; going?: true }>;
+  /** `mark`: which tap this was. `going`: its time to be taken back is over, and it is on its way to the desk. `asking`: of a turn's question, which asking of it he answered. */
+  pending: Record<string, { answer: Answer; due: number; mark: string; need: Need; going?: true; asking?: number }>;
   done: Need[];
 }
 type NeedsFile = Record<string, Mine>;
@@ -72,14 +73,36 @@ export class Needs {
     this.undoMs = d.undoMs ?? 6_000;
   }
   private mine(f: NeedsFile, userId: string): Mine {
-    return (f[userId] ??= { later: {}, pending: {}, done: [] });
+    const me = (f[userId] ??= { later: {}, pending: {}, done: [] });
+    me.pending = this.pendingOf(me);
+    return me;
+  }
+  /** Without those to an earlier asking of a question that was asked again: they answer nothing any more. */
+  private pendingOf(me: Mine): Mine["pending"] {
+    return Object.fromEntries(Object.entries(me.pending).filter(([id, p]) => {
+      try {
+        const now = this.asking(id);
+        return now === null || now === (p.asking ?? 0);
+      } catch {
+        return true; // it cannot be told now; the gate looks again before it takes one
+      }
+    }));
+  }
+  private asking(id: string): number | null {
+    return id.startsWith("ask:") ? this.d.gate.asking(id.slice(4)) : null;
   }
 
-  private ofAsk = (a: AskRecord): Need => ({
+  private ofAsk = (a: AskRecord): Need => (a.job ? this.ofJob(a, a.job) : {
     id: `ask:${a.id}`, kind: "approve", from: a.bot, at: a.at, biz: "", title: a.title.charAt(0).toUpperCase() + a.title.slice(1), body: a.why ?? ASK_BODY[a.kind],
-    conseq: (a.cut ? "It is longer than what is shown here, and a yes is for all of it. " : "") + (a.tool === "rerun" ? "A yes runs the whole job it described." : a.line ? "Nothing has changed yet. A yes does just this." : a.waiting ? "The work is waiting on your answer." : a.loose ? "The turn that asked is over. A yes has it tried again, and you are asked once more when it runs: what it sends can still change." : "The turn that asked is over. A yes lets this one thing run once."),
+    conseq: (a.cut ? "It is longer than what is shown here, and a yes is for all of it. " : "") + (a.tool === "rerun" ? "A yes runs the whole job it described." : a.line ? "Nothing has changed yet. A yes does just this." : a.waiting ? "The work is waiting on your answer." : a.loose ? "The step is no longer waiting. A yes has it tried again, and you are asked once more when it runs: what it sends can still change." : "The step is no longer waiting. A yes lets this one thing run once."),
     action: a.tool === "rerun" ? "Yes, do it" : "Yes, go ahead", payload: [[a.cut ? "The beginning of it" : "Exactly this", a.detail], ...(a.to.length ? ([["To", a.to.join(", ")]] as Array<[string, string]>) : [])],
     bio: this.d.gate.needsFinger(a) ? FINGER[a.kind] : null, review: false, state: "open",
+  });
+  /** All of what he agrees to stands on the card itself, not behind a fold. */
+  private ofJob = (a: AskRecord, job: Job): Need => ({
+    id: `ask:${a.id}`, kind: "approve", from: a.bot, at: a.at, biz: "", title: a.title, body: `${a.why}\n\n${a.detail}`, conseq: jobGood(job),
+    job: { places: job.to.map((t) => placeName(t, job.names)!), words: job.said.text, how: job.said.how, at: job.said.at },
+    action: "Yes, all the way", payload: [["All of your words", job.said.text]], bio: FINGER.publish, review: false, state: "open",
   });
   private ofItem = (i: ReviewItem): Need => {
     const brief = plain(i.brief);
@@ -139,10 +162,10 @@ export class Needs {
         for (const k of Object.keys(later)) if (later[k].until === DESK) delete later[k];
       });
     }
-    const me = this.file.read()[user.userId] ?? { later: {}, pending: {}, done: [] };
+    const me = this.file.read()[user.userId] ?? { later: {}, pending: {}, done: [] }, waits = this.pendingOf(me);
     const now = this.now(), open: Need[] = [], later: Need[] = [];
     for (const n of this.all(user)) {
-      if (me.pending[n.id]) continue;
+      if (waits[n.id]) continue;
       const l = me.later[n.id];
       // The review desk's own "held" counts as put off, wherever it was held from.
       const held = n.id.startsWith("item:") && this.d.review?.store.get(n.id.slice(5))?.status === "held";
@@ -150,9 +173,11 @@ export class Needs {
       else open.push(n);
     }
     const day = now - 7 * 86_400_000;
-    const pending = Object.values(me.pending).map((p) => ({ ...p.need, state: p.answer === "yes" ? ("done" as const) : ("no" as const), result: this.said(p.need, p.answer), doneAt: new Date(p.due - this.undoMs).toISOString(), canUndo: !p.going }));
+    const pending = Object.values(waits).map((p) => ({ ...p.need, state: p.answer === "yes" ? ("done" as const) : ("no" as const), result: this.said(p.need, p.answer), doneAt: new Date(p.due - this.undoMs).toISOString(), canUndo: !p.going }));
     open.sort((a, b) => a.at.localeCompare(b.at));
-    return { open, later, done: [...pending, ...me.done.filter((n) => Date.parse(n.doneAt ?? "") > day)], ...this.rest(user) };
+    // A yes that came to nothing is an open question again, and no longer one he approved.
+    const again = new Set(this.d.gate.openFor(user.userId).filter((a) => a.again).map((a) => `ask:${a.id}`));
+    return { open, later, done: [...pending, ...me.done.filter((n) => Date.parse(n.doneAt ?? "") > day && !again.has(n.id))], ...this.rest(user), jobs: this.d.gate.jobsFor(user.userId).filter((j) => userCanAccessAgent(user, j.bot)) };
   }
   openCount(user: UserConfig): number {
     return this.view(user).open.filter((n) => !n.quiet).length;
@@ -186,20 +211,19 @@ export class Needs {
     const n = this.find(user, id), ref = id.slice(id.indexOf(":") + 1);
     if (!n.bio) return null;
     const p = this.d.review?.passkeys;
-    if (!p) throw new AppError(409, "This takes a fingerprint, and none is set up here.");
-    if (p.count(user.userId) === 0) throw new AppError(409, `This takes your fingerprint, and this device has none registered yet. Add one in Settings, under Approvals.`, { code: "no-passkey" });
+    if (!p?.count(user.userId)) throw new AppError(409, noFinger(user.admin), { code: "no-passkey" });
     const r = id.startsWith("ask:") ? await p.authOptions(user.userId, `ask:${ref}`) : id.startsWith("item:") ? await this.d.review!.approveChallenge(user.userId, ref) : await this.d.review!.shipChallenge(user.userId, ref);
     if ((r as { ok?: boolean }).ok === false) throw new AppError(409, (r as { reason?: string }).reason ?? "Your fingerprint could not be asked for.");
     return "options" in (r as object) ? (r as { options: unknown }).options : r;
   }
 
   /** Hand the answer to the desk that owns the thing. */
-  private async settle(user: UserConfig, n: Need, answer: Answer, webauthn?: unknown, words?: string): Promise<void> {
+  private async settle(user: UserConfig, n: Need, answer: Answer, webauthn?: unknown, words?: string, asking?: number): Promise<void> {
     const ref = n.id.slice(n.id.indexOf(":") + 1), kind = n.id.slice(0, n.id.indexOf(":"));
     const fail = (r: { ok: boolean; reason?: string; status?: number }) => {
       if (!r.ok) throw new AppError(([400, 403, 404, 409, 503].includes(r.status ?? 0) ? r.status : 409) as 409, r.reason ?? "That did not go through.");
     };
-    if (kind === "ask") await this.d.gate.decide(user, ref, answer, webauthn, words);
+    if (kind === "ask") await this.d.gate.decide(user, ref, answer, webauthn, words, asking);
     else if (kind === "item") fail(await this.d.review!.decide(user.userId, ref, answer === "yes" ? "approve" : "deny", webauthn, user.userId));
     else if (kind === "ship") fail(answer === "yes" ? await this.d.review!.buildShip(user.userId, ref, "wait", user.name || user.userId, webauthn) : this.d.review!.buildClose(user.userId, ref, "cancelled"));
     else if (kind === "close") fail(this.d.feed!.close(user.userId, ref, answer === "yes" ? "closed" : "cancelled"));
@@ -210,7 +234,7 @@ export class Needs {
       const me = this.mine(f, userId);
       delete me.later[n.id];
       delete me.pending[n.id];
-      me.done = [{ ...n, payload: [], state: answer === "yes" ? ("done" as const) : ("no" as const), result, doneAt: new Date(this.now()).toISOString() }, ...me.done].slice(0, KEEP_DONE);
+      me.done = [{ ...n, payload: [], state: answer === "yes" ? ("done" as const) : ("no" as const), result, doneAt: new Date(this.now()).toISOString() }, ...me.done.filter((x) => x.id !== n.id)].slice(0, KEEP_DONE);
     });
     this.d.changed(userId);
   }
@@ -232,11 +256,11 @@ export class Needs {
       this.record(user.userId, n, answer, words === undefined ? this.said(n, answer) : answer === "yes" ? "You said yes on the call" : "You said no on the call");
       return { undoMs: 0 };
     }
-    const mark = randomUUID();
+    const mark = randomUUID(), asking = this.asking(id);
     this.file.change((f) => {
       const { pending } = this.mine(f, user.userId);
       if (pending[id]?.going) throw new AppError(409, "It has already gone through.");
-      pending[id] = { answer, due: this.now() + this.undoMs, mark, need: n };
+      pending[id] = { answer, due: this.now() + this.undoMs, mark, need: n, ...(asking ? { asking } : {}) };
     });
     this.arm(user, id, this.undoMs, mark);
     this.d.changed(user.userId);
@@ -253,7 +277,7 @@ export class Needs {
     });
     if (!p) return;
     try {
-      await this.settle(user, p.need, p.answer);
+      await this.settle(user, p.need, p.answer, undefined, undefined, p.asking ?? 0);
       this.record(user.userId, p.need, p.answer, this.said(p.need, p.answer));
     } catch (err) {
       // It stays open, and what happened is on the list.
@@ -301,6 +325,7 @@ export class Needs {
     on("get", "/app/needs", "user", ({ c, user }) => this.view(user, c.req.query("form") === "desktop"));
     on("post", "/app/needs/challenge", "user", async ({ user, body }) => ({ options: await this.challenge(user, str(body.id, "Which one", 300)) }));
     on("post", "/app/needs/answer", "user", ({ user, body }) => this.answer(user, str(body.id, "Which one", 300), oneOf(body.answer, ["yes", "no"] as const, "The answer"), body.webauthn ?? undefined));
+    on("post", "/app/needs/job-end", "user", ({ user, body }) => this.d.gate.endJob(user.userId, { id: str(body.id, "Which one", 300) }));
     on("post", "/app/needs/undo", "user", ({ user, body }) => this.undo(user, str(body.id, "Which one", 300)));
     on("post", "/app/needs/later", "user", async ({ user, body }) => {
       const until = body.until === null ? null : str(body.until, "Until when", 40);

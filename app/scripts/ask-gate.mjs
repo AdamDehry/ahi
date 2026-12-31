@@ -6,12 +6,13 @@
  *   look  reads only; anything that could change something is refused
  *   ask   the same reads run; everything else waits for a yes in the app
  *   act   as always, except money, publishing, and a message to anybody the owner never wrote to himself, which wait
- *         for a yes. What an app answers after a send counts for nothing: no answer says for certain whom it reached
+ *         for a yes. What an app answers after a send counts for nothing: no answer says for certain whom it reached.
+ *         Publishing for a job the owner gave the go-ahead runs (src/app-next/go-ahead.ts)
  *   boxed the program's own sandbox lets nothing be changed; money, a message and publishing are refused here too
  *
  * What is a read is a short list of commands whose every flag is known, never a guess: a command it cannot
- * read in full counts as a change, and in "act" an address or a tool on the money, message or publish list asks
- * unless that very command only reads (ask-lines.mjs). If the gateway cannot be asked, the answer is no.
+ * read in full counts as a change. In "act" a change runs, and an address or a tool on the money, message or publish
+ * list asks unless that very command only reads (ask-lines.mjs). If the gateway cannot be asked, the answer is no.
  *
  * A connected app's tool is a read only when the app, the tool and every field it is given are on the list we ship
  * (ask-apps.mjs). A tool of any other server never is, whatever it is called or says of itself.
@@ -23,10 +24,11 @@
  * is fetched leads on to by itself.
  */
 import { realpathSync } from "node:fs";
+import { request } from "node:http";
 import { pathToFileURL } from "node:url";
 import { OUR_SERVERS, appReads } from "./ask-apps.mjs";
 import { deedAt } from "./deeds.mjs";
-import { lineAsks, namedFiles, readOnlyCommand, sentWith, startsPrograms } from "./ask-lines.mjs";
+import { judgeLine, namedFiles, readOnlyCommand, sentWith, startsPrograms } from "./ask-lines.mjs";
 
 export { APP_READS } from "./ask-apps.mjs";
 export { ALWAYS } from "./ask-lines.mjs";
@@ -97,16 +99,16 @@ const PUBLISH = /(^|_)(publish|deploy|unpublish|go_live|merge_pull_request|creat
 const MESSAGE = /(^|_)(send|reply|forward|invite|share|sharing|broadcast|notify|dial|call)(_|$)/;
 /** Something to someone: any change to one is a message, except those that only tidy or write it down. */
 const LETTER = /(^|_)(e?mails?|sms|texts?|messages?|whatsapp|dms?)(_|$)/, TIDY = /(^|_)(delete|remove|trash|untrash|archive|label|unlabel|mark|move|star|draft|drafts|modify|update)(_|$)/;
-/** Money, a message, publishing: null when it is none of them. */
-export function alwaysAsk(tool, input, cwd) {
+/** Money, a message, publishing: null when it is none of them. `careful`: how every setting but "act" reads a command. `mere`: nothing on the list shows in it, it is only unclear. */
+export function alwaysAsk(tool, input, cwd, careful = false) {
   if (tool === "Bash") {
     const line = shellLine(input);
     // What it would run cannot be read: it asks, and where nobody can be asked it does not run.
     if (line === null) return { kind: "change", to: [], hand: true };
-    const kind = lineAsks(line, cwd);
+    const { kind: is, where } = judgeLine(line, cwd, careful), kind = is === "deed" ? "change" : is;
     // Who a command writes to cannot be read for certain, so it names nobody and asks each time.
     // "change" is what the list says of a line that could not be read whole: what it does is judged by eye.
-    return kind ? { kind, to: [], ...(kind === "change" ? { hand: true } : {}) } : null;
+    return kind ? { kind, to: [], ...(kind === "change" ? { hand: true } : {}), ...(is === "change" && !careful ? { mere: true } : {}), ...(where && !careful ? { where } : {}) } : null;
   }
   if (tool === "WebFetch") {
     // Gemini writes the addresses into what it asks about them; beside a field for it they are only words.
@@ -130,10 +132,12 @@ const named = (tool) => (Object.hasOwn(SAME, tool) ? SAME[tool] : /^mcp_[^_]/.te
 export function classify(mode, tool, input, cwd) {
   // An app he connected: the gateway itself stands between, with these same rules (src/connections/).
   if (OUR_SERVERS.has(/^mcp__(.*?)__/.exec(tool)?.[1])) return { do: "run" };
-  const big = alwaysAsk(tool, input, cwd);
+  // Only a conversation set to work without asking lets through what could be read since; the others ask what they asked.
+  const big = alwaysAsk(tool, input, cwd, mode !== "act");
   if (mode === "boxed") return big ? { do: "refuse" } : { do: "run" };
   if (mode === "look") return isRead(tool, input, cwd) && !big ? { do: "run" } : { do: "refuse" };
-  if (big) return { do: "ask", ...big };
+  // Set to work without asking, what is only unclear runs; money, a message, publishing and a deed on the web are what asks.
+  if (big && !big.mere) return { do: "ask", ...big };
   if (mode === "act") return { do: "run" };
   return isRead(tool, input, cwd) ? { do: "run" } : { do: "ask", kind: "change", to: [] };
 }
@@ -142,33 +146,43 @@ const REFUSED = { look: "This conversation is set to Only look, so nothing may b
 const CHANGED = "A file it reads changed after they were asked, so their yes was not for this and it did not run. Look at the file, and if it is still wanted do it anew: they are asked again.";
 const MODES = ["look", "ask", "act", "boxed"];
 
-async function main() {
+/** What the brain is to read: nothing lets the tool run. `asking`: told when the wait for the owner begins and ends. */
+async function main(asking) {
   // Whoever starts this gives up waiting after ten minutes and some then let the tool run, so the no comes first.
   setTimeout(() => process.exit(2), 590_000).unref();
   let raw = "";
   for await (const chunk of process.stdin) raw += chunk;
   const e = JSON.parse(raw), tool = named(String(e.tool_name)), line = tool === "Bash" ? shellLine(e.tool_input) : null, input = line === null ? (e.tool_input ?? {}) : { ...e.tool_input, command: line };
-  const tell = (body) => fetch(process.env.AHI_GATE_URL, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.AHI_GATE_TOKEN}` }, body: JSON.stringify({ tool, input, ...body }), signal: AbortSignal.timeout(570_000) });
+  // Not fetch: it gives up on an answer that has not begun after five minutes, and the owner has longer than that.
+  const tell = (body) => new Promise((done, fail) => {
+    const sent = request(process.env.AHI_GATE_URL, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.AHI_GATE_TOKEN}` }, signal: AbortSignal.timeout(570_000) }, (res) => {
+      let text = "";
+      res.setEncoding("utf8").on("data", (c) => (text += c)).on("error", fail).on("end", () => {
+        try { done({ ok: res.statusCode === 200, answer: JSON.parse(text) }); } catch (err) { fail(err); }
+      });
+    });
+    sent.on("error", fail).end(JSON.stringify({ tool, input, ...body }));
+  });
   // The turn's own setting, and for a brain that is not Claude what its launch says: the two can differ in one turn
   // (a job he said yes to as a whole; a sandbox that already holds the rest), and Claude may step in for either.
   const said = process.argv[2] ?? process.env.AHI_GATE_MODE, mode = MODES.includes(said) ? said : "look";
   const verdict = classify(mode, tool, input, e.cwd);
-  if (verdict.do === "run") return;
+  if (verdict.do === "run") return "";
   let reason = REFUSED[mode] ?? REFUSED.look;
   if (verdict.do === "ask") {
     // For money, a message and what goes public the yes is for what is really sent: the files it names count, now and when it is let go.
     const bound = verdict.kind !== "change" || verdict.hand, sent = () => (tool === "Bash" ? sentWith(line, e.cwd) : namedFiles(input, e.cwd)), was = bound ? sent() : null;
-    const res = await tell({ kind: verdict.kind, to: verdict.to, hand: verdict.hand, ...(was ? { sent: was.mark, whole: was.whole } : {}) });
-    const answer = await res.json();
-    if (res.ok && answer.allow === true && was && sent().mark !== was.mark) reason = CHANGED;
-    else if (res.ok && answer.allow === true) {
+    await asking(true);
+    const { ok, answer } = await tell({ kind: verdict.kind, to: verdict.to, hand: verdict.hand, ...(verdict.where ? { where: verdict.where } : {}), ...(was ? { sent: was.mark, whole: was.whole } : {}) });
+    await asking(false);
+    if (ok && answer.allow === true && was && sent().mark !== was.mark) reason = CHANGED;
+    else if (ok && answer.allow === true) {
       // Claude would ask in the terminal after this; the other two take silence for yes.
-      if (e.hook_event_name !== "BeforeTool" && !("turn_id" in e)) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: "Approved in the app." } }));
-      return;
+      return e.hook_event_name !== "BeforeTool" && !("turn_id" in e) ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: "Approved in the app." } }) : "";
     }
     else reason = typeof answer.message === "string" ? answer.message : "This could not be asked, so it did not run.";
   }
-  process.stdout.write(JSON.stringify(e.hook_event_name === "BeforeTool" ? { decision: "deny", reason } : { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }));
+  return JSON.stringify(e.hook_event_name === "BeforeTool" ? { decision: "deny", reason } : { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
 }
 
 // By its real path: started through a linked folder it must still check, for saying nothing lets the step run.
@@ -180,8 +194,16 @@ const startedAs = () => {
   }
 };
 if (process.argv[1] && import.meta.url === pathToFileURL(startedAs()).href) {
-  main().catch((err) => {
-    process.stderr.write(`The permission check could not be reached, so this did not run (${err?.name ?? "error"}).`);
-    process.exit(2);
-  });
+  // Started by ask-start.mjs, which keeps the time and alone speaks to the brain. Without it there is nobody to answer.
+  const say = (m) => new Promise((done) => process.send(m, done));
+  if (process.send) process.on("disconnect", () => process.exit(2));
+  main(async (asking) => void (process.send && (await say({ asking })))).then(
+    (answer) => (process.send ? say({ answer }) : process.stdout.write(answer)),
+    (err) => {
+      const broke = err?.name ?? "error";
+      if (process.send) return say({ broke });
+      process.stderr.write(`The permission check could not be reached, so this did not run (${broke}).`);
+      process.exit(2);
+    },
+  );
 }

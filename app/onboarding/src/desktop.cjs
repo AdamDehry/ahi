@@ -13,9 +13,12 @@ function allowedCall(pageUrl, method, { setupUrl, startUrl }) {
 }
 
 /** The first window at launch, a launch right after an update included: a finished setup goes straight to AHI (the
- * start screen starts it, or the login item starts it hidden); only an unfinished one shows the setup screens. */
-function firstWindow({ completed, hiddenStart }) {
-  return !completed ? 'setup' : hiddenStart ? 'hidden' : 'start';
+ * start screen starts it, or the login item starts it hidden); only an unfinished one shows the setup screens. Started at
+ * login where AHI lives on a server, this app is there for hold to talk alone, and opens nothing; opened again by hand it
+ * then shows that window, or nothing would be seen to happen. */
+function firstWindow({ completed, hiddenStart, talks = false, again = false }) {
+  if (again && talks && !completed) return 'talk';
+  return completed ? (hiddenStart ? 'hidden' : 'start') : hiddenStart && talks ? 'none' : 'setup';
 }
 
 /** Sign the AHI window in with the owner's key through the server's own login (it sets its own session cookie in

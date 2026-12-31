@@ -15,7 +15,22 @@ a tablet and a computer.
   Notion and Todoist. Everything else there asks.
   A message an agent wants to send asks each time, also to the same person again. The one exception, when you let agents work
   without asking, is somebody you have emailed yourself from a Gmail account linked in AHI.
-- **Codex.** If you link Codex, any agent can work on it. Gemini can be linked, but agents cannot work on it yet.
+- **"Work without asking" now means it.** In a conversation set that way, reading, downloading, waiting and changing files run
+  without a question. Money, messages and putting something live still ask.
+- **One yes for a whole job.** Tell an agent in your own words to take a job all the way, and it can ask you once: a card
+  names the exact places it may put this live and shows your words. Your yes covers only those places, for that agent, for
+  three days unless the card says otherwise. You see every use in Review, and "Take it back" ends it.
+- **Money, and a yes for a whole job, need a fingerprint (a passkey).** Add one in Settings, Approvals. Until you do, neither can be
+  approved. A browser allows a passkey only at an https address, or at localhost on the computer AHI runs on; if AHI has a
+  plain http address, AHI Setup can give it an https one under "Access anywhere".
+- This check guards against ordinary mistakes, and does not hold back an agent that hides what it does. If the check breaks
+  or takes too long, the step does not run. Two limits you should know:
+  - **It does not read scripts.** When an agent writes a script to a file and then starts it, AHI does not see what the script
+    does. With "Work without asking", such a script can send, pay or publish without a question.
+  - **On Windows it needs Node.js and its own start file.** If one of the two is missing on the computer, a step may run
+    without the question. On Mac and Linux it does not run then.
+- **Codex.** If you link Codex, any agent can work on it. Gemini can be linked, but agents cannot work on it yet, so Gemini
+  alone cannot run them.
 
 The first time you open AHI after the update, one screen shows where things moved. **For two weeks you can go back to the
 old view**, under Settings, Status. Both show the same messages and files, so you lose nothing by switching. After two
@@ -27,6 +42,27 @@ in a few plain words, like "Yes, go ahead". Words that are not clearly a yes are
 deleting for good take a tap on the card, and so does what was too long to say in full. What needs your passkey still needs it. The words of the call read as a conversation, one button shows if you are
 muted, and what was said stays in the chat after. Anybody in the room can say yes for you, so tap instead when you are not
 alone.
+
+**Hold to talk.** Hold a key on your computer, speak, and let go. What you said lands in the chat as a voice note, like one
+from your phone, and the answer is spoken on that computer. It works over any program, without opening AHI.
+
+- It is part of the AHI app for Mac and Windows; there is nothing else to download. On Linux it is not there yet.
+- **It is off until you turn it on:** AHI's icon in the menu bar or by the clock, then **Hold to talk…**, or Settings, Calls
+  and voice. There it asks for the microphone, and on a Mac for permission to notice the key, and says what is missing.
+- On a Mac the key is Fn; on Windows it is Right Ctrl, because most Windows keyboards keep Fn to themselves. You can choose
+  another one. A quick tap keeps its usual meaning.
+- **The answer begins while AHI is still writing it.** Esc or the stop button ends it. The voice service makes such an answer
+  twice, once to be heard at once and once for the note in the chat, so it costs twice as much there.
+- Esc while you hold the key cancels. The microphone is open only while the key is held, and a small mark at the bottom of
+  the screen shows it.
+- If AHI cannot be reached, what you said is kept on the computer and goes when it can. If the answer cannot be played there,
+  your phone gets the usual alert.
+- It works with an AHI on the same computer and with one on a server. It needs a voice service that can listen (OpenAI or
+  Cartesia).
+- The computer has a key of its own to your AHI, which can only do this. It is listed in Settings, Devices, and you can sign
+  it out there.
+
+More in [docs/HOLD-TO-TALK.md](docs/HOLD-TO-TALK.md).
 
 **You see what an agent is doing.** While it works, one line says what it is on. A tap shows every step, and the finished
 message keeps them under "How I got here". A question says why it is asked.

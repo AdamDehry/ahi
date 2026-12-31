@@ -130,18 +130,20 @@ export function deviceRoutes(app: Hono<any>, on: Route, passkeys: PasskeyService
         return c.json({ error: "That did not work. Use your access token this time." }, 400);
       }
     });
-  const welcome = (c: Context, user: UserConfig, via: Device["via"]) => {
-    const { device, key } = letIn(user.userId, ua(c), via, true);
-    signIn(c, key!);
-    mark(c, device.id);
+  const welcome = (c: Context, user: UserConfig, via: Device["via"], only?: "talk") => {
+    const { device, key } = letIn(user.userId, ua(c), via, true, only);
+    if (!only) {
+      signIn(c, key!);
+      mark(c, device.id);
+    }
     changed(user.userId);
     void sendPushToUser(user.userId, { title: "A new device is signed in", body: `${device.name}. If this was not you, sign it out in Settings, under Devices.`, url: "/#settings/set/devices", tag: `device-${device.id}`, source: "connections", event: "attention", timeSensitive: true, onCall: "still" });
-    return { user: toPublic(user) };
+    return only ? { key, device: device.id, user: { name: user.name, userId: user.userId } } : { user: toPublic(user) };
   };
   open("/app/session/code", async (c, body) => {
     const user = lookupByUserId(useCode(str(body.code, "The code", 40)));
     if (!user) throw new AppError(403, "That code is used or too old. Make a new one on the other device.");
-    return welcome(c, user, "code");
+    return welcome(c, user, "code", body.for === "talk" ? "talk" : undefined);
   });
   if (!passkeys) return;
   open("/app/session/passkey/options", async () => {

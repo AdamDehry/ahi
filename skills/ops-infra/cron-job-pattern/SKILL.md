@@ -4,7 +4,7 @@ description: The house pattern for any scheduled job on a Linux box — a UTC-on
 version: 1.0.0
 category: ops-infra
 private: false
-last_verified: 2026-12-21
+last_verified: 2026-12-30
 verified_by: skills-audit
 ---
 

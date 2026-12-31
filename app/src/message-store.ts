@@ -541,6 +541,12 @@ export function getArchivedMessagesForUser(bot: string, userId: string): Message
   }
 }
 
+/** Does the archive have lines that do not parse? */
+export function archiveDamaged(bot: string, userId: string): boolean {
+  const file = archiveFile(bot, userId);
+  return existsSync(file) && readFileSync(file, "utf-8").split("\n").filter((l) => l.trim()).length > getArchivedMessagesForUser(bot, userId).length;
+}
+
 /**
  * The whole known thread: archive + live window, oldest first. For the media
  * catalog and "Show in chat" — NOT for prompts (those read the live window).
@@ -561,6 +567,12 @@ export function getFullThreadForUser(bot: string, userId: string): MessageEvent[
   const all = [...archived.filter((m) => !m.meta?.messageId || !liveIds.has(m.meta.messageId)), ...live];
   // A message put back into the archive is on its last line, whatever its time.
   return all.some((m, i) => i > 0 && m.timestamp < all[i - 1].timestamp) ? all.sort((a, b) => a.timestamp.localeCompare(b.timestamp)) : all;
+}
+
+/** One message by its id, live or archived; null when there is none. Throws when either cannot be read. */
+export function findMessageById(bot: string, userId: string, messageId: string): MessageEvent | null {
+  const is = (m: MessageEvent) => m.meta?.messageId === messageId;
+  return loadThreadOrThrow(bot, userId).find(is) ?? getArchivedMessagesForUser(bot, userId).find(is) ?? null;
 }
 
 /**

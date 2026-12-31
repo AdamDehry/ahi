@@ -47,4 +47,4 @@ async function copyTo(key,file,{runner}={}){
   await fs.chmod(file,0o600).catch(()=>{});
   return fs.stat(file).then(s=>!(s.mode&0o077),()=>false);
 }
-module.exports={keyFor,read,copyTo,place};
+module.exports={keyFor,read,copyTo,ownOnly,place};

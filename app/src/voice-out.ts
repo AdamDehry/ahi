@@ -623,6 +623,13 @@ function logCartesiaUsage(agent: string, chars: number, chunks: number, cartesia
   }
 }
 
+/** What an answer spoken as it is made (aloud-voice.ts) cost, in the same books as the notes. */
+export function logSpokenLive(bot: { name: string; eleven: ElevenConfig; cartesia: CartesiaConfig }, voice: { provider: string; activeModel: string }, chars: number): void {
+  if (!chars) return;
+  if (voice.provider === "elevenlabs") logElevenUsage(bot.name, chars, 1, { ...bot.eleven, model: voice.activeModel });
+  if (voice.provider === "cartesia") logCartesiaUsage(bot.name, chars, 1, bot.cartesia);
+}
+
 const ELEVEN_DEFAULTS: ElevenConfig = {
   voiceName: "Daniel",
   model: "eleven_v4_turbo",

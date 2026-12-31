@@ -39,7 +39,7 @@ const feed = {
   ] }),
   close: (_o: string, id: string, k: string) => (did.push(`${k} ${id}`), { ok: true }),
 } as any;
-const gate = { openFor: () => [], needsFinger: () => false } as any;
+const gate = { openFor: () => [], jobsFor: () => [], needsFinger: () => false } as any;
 const make = (undoMs = 20) => new Needs({ gate, review, feed, may: (u: any) => u.admin, changed: () => {}, now: () => now, undoMs });
 const needs = make();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

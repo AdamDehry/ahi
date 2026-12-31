@@ -12,7 +12,7 @@ Source: `app/src/setup/` (server), `app/web/src/next/setup.ts` (the new app), `a
 |---|---|---|
 | `GET /app/setup` | anyone signed in | The answer below. Never cached |
 | `POST /app/setup/check` | owner | Looks at every brain again now, then the same answer |
-| `POST /app/setup/open` `{"screen":"models"\|"voice"}` | owner | Opens that screen of AHI Setup on the computer AHI runs on. 409 where there is no Setup window |
+| `POST /app/setup/open` `{"screen":"models"\|"voice"\|"talk"}` | owner | Opens that screen of AHI Setup on the computer AHI runs on (`talk`: the Hold to talk window, not on Linux). 409 where there is no Setup window |
 
 When a person's answer changes, for any reason, their open apps get `{type:"app-update", what:"setup"}` and ask again.
 A change is seen within 15 seconds at most; a sign-in, a sign-out or a refused turn is seen at once. No restart.

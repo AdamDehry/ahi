@@ -1,4 +1,5 @@
 /** Files: adding them to a message, opening one, and everything exchanged in this conversation. */
+import { useState } from "react";
 import { fileHtml } from "./addresses";
 import { copyText, saveFiles, shareFiles } from "../lib/messageActions";
 import { formatSize, mediaUrl, thumbSrc } from "../lib/mediaFormat";
@@ -8,11 +9,11 @@ import { getState } from "../store";
 import { pickFiles, stage, stageHeld } from "./composer";
 import { DOT, S, act, closeSheet, focus, mmss, onUserLeaves, openSheet, render, sheets, showLine, toast, when, type Dict, type Tab } from "./core";
 import { Icon } from "./icons";
-import { ask, era, get, post, reload, use } from "./net";
+import { again, ask, era, get, post, reload, use } from "./net";
 import { ReadyFile } from "./ready";
 import { Words } from "./message";
 import { Empty, Loaded, confirm } from "./parts";
-import { pictureReader } from "./pictures";
+import { pictureReader, readText } from "./pictures";
 import { Player } from "./player";
 import { agent, can, setup } from "./setup";
 import { TabsBtn, openTab, tools } from "./space";
@@ -101,9 +102,8 @@ act["up-add"] = () => {
 const hold = (m: Omit<MediaRef, "path">, bot = S.chat) => stageHeld(bot, { id: m.id, name: m.originalName, mime: m.mime, size: m.size, preview: m.type === "image" ? thumbSrc(m as MediaRef) : undefined });
 
 /* ── Opening one. A file from the conversation is known by its id, one from All files by its path. ── */
-interface Doc { kind: "text" | "image" | "pdf" | "audio" | "video" | "none"; name: string; path: string; size: number; modified: string; text?: string; truncated?: boolean; reason?: string }
-/** `version`: an address of its own for each version, or the picture on the screen stays the old one. */
-const rawUrl = (path: string, version = "") => `/app/docs/raw?path=${encodeURIComponent(path)}${version && `&v=${encodeURIComponent(version)}`}`, downUrl = (path: string) => `/app/docs/download?path=${encodeURIComponent(path)}`;
+interface Doc { kind: "text" | "image" | "pdf" | "audio" | "video" | "none"; name: string; path: string; size: number; modified: string; version: string; text?: string; truncated?: boolean; reason?: string }
+const rawUrl = (path: string) => `/app/docs/raw?path=${encodeURIComponent(path)}`, downUrl = (path: string) => `/app/docs/download?path=${encodeURIComponent(path)}`;
 const heldMedia = (id: string): { m: MediaRef; bot: string; msg?: string; from?: string; at?: string } | null => {
   for (const [bot, list] of Object.entries(getState().threads)) for (const x of list) for (const m of x.mediaList ?? (x.media ? [x.media] : [])) if (m.id === id) return { m, bot, msg: x.meta?.messageId, from: x.direction === "in" ? tr("You") : agent(bot).name, at: x.timestamp };
   const i = [...paged(filesUrl).items, ...paged(recentUrl).items, ...paged(`/app/library?tab=recent&bot=${S.chat}`).items, ...paged("/app/library?tab=recent").items, ...paged("/app/library?tab=files").items, ...paged("/app/library?tab=media").items, ...paged("/app/library?tab=uploads").items].find((x) => x.media?.id === id);
@@ -132,15 +132,13 @@ const TextBody = ({ text, name }: { text: string; name: string }) => (/\.(md|mar
 
 /** id = a file of the conversation, or "doc:<path>". */
 act.file = (d, el) => {
-  // Opened again, it is read again: it may have been written since.
-  if (d.x.startsWith("doc:")) reload(docUrl(d.x.slice(4)));
   // In the Files tab it opens right there, beside the conversation.
   if (el?.closest("[data-kind=files] .list")) return void Object.assign(files(), d.x.startsWith("doc:") ? { doc: d.x.slice(4), media: "" } : { media: d.x, doc: "" });
   // The ones beside it in the list it was opened from: Previous and Next walk through those.
   const ids = [...(el?.closest(".list,.fgrid,.ggrid,.picgrid")?.querySelectorAll<HTMLElement>("[data-a=file]") ?? [])].map((x) => x.dataset.x!);
   openSheet("viewer", { id: d.x, ids });
 };
-act["viewer-nav"] = (d) => { S.sheet!.id = d.x; if (d.x.startsWith("doc:")) reload(docUrl(d.x.slice(4))); };
+act["viewer-nav"] = (d) => void (S.sheet!.id = d.x);
 const Nav = ({ s }: { s: Dict }) => {
   const ids = (s.ids ?? []) as string[], i = ids.indexOf(s.id);
   return ids.length > 1 && i >= 0 ? <div className="rowx vnav"><button className="ib" data-a="viewer-nav" data-x={ids[i - 1]} disabled={!i} aria-label={tr("Previous")}><Icon name="back" /></button><span className="grow t-meta num">{trx("{0} of {1}", i + 1, ids.length)}</span><button className="ib" data-a="viewer-nav" data-x={ids[i + 1]} disabled={i === ids.length - 1} aria-label={tr("Next")}><Icon name="chev" /></button></div> : null;
@@ -205,7 +203,9 @@ export const docUrl = (path: string) => `/app/docs/preview?path=${encodeURICompo
  * nothing from anywhere, so what is read from this server for it cannot leave through it. The pictures beside it are put in by us.
  */
 interface Walled { html: string; runs: boolean; outside: boolean }
-const pages = new Map<string, Walled | "opening" | "failed">();
+/** By path. Each reading of the file (`of`) reads its page anew; the page from before stands until that is there. */
+interface Shown { of: Doc; now?: Walled | "failed" }
+const pages = new Map<string, Shown>();
 const PAGE_MAX = 12_000_000, WALL = "default-src 'none'; img-src data:; media-src data:; font-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
 /** What the bytes are, whatever the name says. Anything but a picture is null. */
 async function pictureType(b: Blob): Promise<string | null> {
@@ -214,9 +214,8 @@ async function pictureType(b: Blob): Promise<string | null> {
 }
 const elsewhere = (u: string | null) => /^\s*(?:https?:)?\/\//i.test(u ?? "");
 async function readPage(path: string): Promise<Walled> {
-  const read = async (url: string) => { const r = await fetch(url); if (!r.ok) throw new Error("no"); return r; };
   // Read into a document of its own that is never shown: there nothing loads and nothing runs.
-  const doc = new DOMParser().parseFromString(await (await read(downUrl(path))).text(), "text/html"), all = (q: string) => [...doc.querySelectorAll(q)];
+  const doc = new DOMParser().parseFromString(await readText(downUrl(path)), "text/html"), all = (q: string) => [...doc.querySelectorAll(q)];
   const runs = all("script").length > 0, outside = all("img[src], link[rel~=stylesheet i]").some((e) => elsewhere(e.getAttribute(e.localName === "img" ? "src" : "href")));
   for (const e of all("script, template, base, link, meta[http-equiv], iframe, frame, object, embed, portal")) e.remove();
   const here = `http://x/${path.split("/").map(encodeURIComponent).join("/")}`, got = new Map<string, Promise<string | null>>();
@@ -255,30 +254,39 @@ async function readPage(path: string): Promise<Walled> {
   return { html: `<!doctype html>${doc.documentElement.outerHTML}`, runs, outside };
 }
 function PageView({ d }: { d: Doc }) {
-  const key = `${d.path} ${d.modified}`, p = pages.get(key);
-  if (!p) {
-    const mine = era(), keep = (v: Walled | "failed") => { if (mine === era()) pages.set(key, v); };
+  let shown = pages.get(d.path);
+  if (shown?.of !== d) {
+    const mine: Shown = (shown = { of: d, now: shown?.now === "failed" ? undefined : shown?.now });
     if (pages.size > 12) pages.clear();
-    pages.set(key, "opening");
-    void readPage(d.path).then(keep, () => keep("failed")).finally(render);
+    pages.set(d.path, mine);
+    void readPage(d.path).then((v) => (mine.now = v), () => (mine.now = "failed")).finally(render);
   }
-  if (p === "failed") return <div className="vdoc"><Icon name="file" size={30} /><p className="t-meta">{tr("This page could not be read.")}</p><button className="btn quiet" data-a="page-again" data-x={key}>{tr("Try again")}</button></div>;
-  if (!p || p === "opening") return <p className="quiet-line">{tr("Opening…")}</p>;
+  const p = shown.now;
+  if (p === "failed") return <div className="vdoc"><Icon name="file" size={30} /><p className="t-meta">{tr("This page could not be read.")}</p><button className="btn quiet" data-a="page-again" data-x={d.path}>{tr("Try again")}</button></div>;
+  if (!p) return <p className="quiet-line">{tr("Opening…")}</p>;
   const off = [p.runs && tr("Its buttons and moving parts are off here."), p.outside && tr("Pictures and styles it takes from other sites are left out.")].filter(Boolean);
   return <><iframe className="vpdf" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" srcDoc={p.html} title={d.name} />{off.length > 0 && <p className="t-meta vnote">{trx("{0} Save it to open it in full.", off.join(" "))}</p>}</>;
 }
 act["page-again"] = (d) => void pages.delete(d.x);
-const DocView = ({ d }: { d: Doc }) => (/\.html?$/i.test(d.name) && d.size < PAGE_MAX ? <PageView d={d} /> : d.kind === "text" ? <TextBody text={`${d.text}${d.truncated ? `\n\n${tr("… the rest is longer than what is shown here. Save the file to read all of it.")}` : ""}`} name={d.name} /> : d.kind === "image" ? <div className="vimg"><img src={rawUrl(d.path, d.modified)} alt={d.name} /></div> : d.kind === "pdf" ? <Pdf url={rawUrl(d.path, d.modified)} name={d.name} /> : d.kind === "audio" || d.kind === "video" ? <Player id={`doc:${d.path}`} url={rawUrl(d.path, d.modified)} name={d.name} video={d.kind === "video"} save={<DocSave path={d.path} />} /> : <div className="vdoc"><Icon name="file" size={30} /><p className="t-meta">{d.reason}</p><DocSave path={d.path} /></div>);
+/** Its bytes under an address that changes when the file does: the browser keeps a picture by its address, and an unchanged PDF keeps its page. */
+const rawNow = (d: Doc) => `${rawUrl(d.path)}&v=${encodeURIComponent(d.version)}`;
+const DocView = ({ d }: { d: Doc }) => (/\.html?$/i.test(d.name) && d.size < PAGE_MAX ? <PageView d={d} /> : d.kind === "text" ? <TextBody text={`${d.text}${d.truncated ? `\n\n${tr("… the rest is longer than what is shown here. Save the file to read all of it.")}` : ""}`} name={d.name} /> : d.kind === "image" ? <div className="vimg"><img src={rawNow(d)} alt={d.name} /></div> : d.kind === "pdf" ? <Pdf url={rawNow(d)} name={d.name} /> : d.kind === "audio" || d.kind === "video" ? <Player key={rawNow(d)} id={rawNow(d)} url={rawNow(d)} name={d.name} video={d.kind === "video"} save={<DocSave path={d.path} />} /> : <div className="vdoc"><Icon name="file" size={30} /><p className="t-meta">{d.reason}</p><DocSave path={d.path} /></div>);
 const DocSave = ({ path }: { path: string }) => <a className="btn quiet" href={downUrl(path)} download={path.split("/").pop()}><Icon name="download" size={16} />{" "}{tr("Save")}</a>;
+/** A file by its path. Coming on the screen, whichever way, reads it again. */
+function DocBody({ path }: { path: string }) {
+  useState(() => reread(path));
+  return <Loaded res={use<Doc>(docUrl(path))}>{(d) => <DocView d={d} />}</Loaded>;
+}
+const reread = (path: string) => (again(docUrl(path)), ready.clear());
 const docSheet = (path: string, s: Dict) => {
   const res = use<Doc>(docUrl(path)), name = path.split("/").pop()!;
   return {
     title: name, wide: true,
-    body: <><div className="viewer"><Loaded res={res}>{(d) => <DocView d={d} />}</Loaded></div><Nav s={s} /><p className="t-meta">{[path.split("/").slice(0, -1).join(" / ") || tr("All files"), res.data && formatSize(res.data.size), res.data && tr("changed {0}", when(res.data.modified))].filter(Boolean).join(DOT)}</p></>,
+    body: <><div className="viewer"><DocBody key={path} path={path} /></div><Nav s={s} /><p className="t-meta">{[path.split("/").slice(0, -1).join(" / ") || tr("All files"), res.data && formatSize(res.data.size), res.data && tr("changed {0}", when(res.data.modified))].filter(Boolean).join(DOT)}</p></>,
     foot: <>{setup()?.user.owner && <button className="btn danger" data-a="doc-del" data-x={path}><Icon name="trash" size={16} />{" "}{tr("Delete")}</button>}<button className="btn ghost" data-a="doc-beside" data-x={path}><Icon name="panel" size={16} />{" "}{tr("Beside the chat")}</button><a className="btn ghost" href={downUrl(path)} download={name}><Icon name="download" size={16} />{" "}{tr("Save")}</a><button className="btn ghost" data-a="doc-share" data-x={path}><Icon name="share" size={16} />{" "}{tr("Share")}</button><button className="btn primary" data-a="doc-send" data-x={path}>{trx("Send to {0}", agent(S.chat).name)}</button></>,
   };
 };
-act["doc-beside"] = (d) => (reload(docUrl(d.x)), void openTab("files", { path: d.x.split("/").slice(0, -1).join("/"), doc: d.x, media: "" }));
+act["doc-beside"] = (d) => (reread(d.x), void openTab("files", { path: d.x.split("/").slice(0, -1).join("/"), doc: d.x, media: "" }));
 act["doc-send"] = async (d) => {
   const { media } = await ask<{ media: Omit<MediaRef, "path"> }>("POST", "/app/docs/attach", { path: d.x });
   if (!hold(media)) return;
@@ -288,25 +296,35 @@ act["doc-send"] = async (d) => {
 };
 const ready = new ReadyFile();
 act["doc-share"] = async (d) => {
-  const mine = era(), win = S.sheet, seen = use<Doc>(docUrl(d.x)).data?.modified;
-  const had = ready.take(win, d.x, seen);
+  const mine = era(), win = S.sheet, id = win?.id, seen = use<Doc>(docUrl(d.x)).data;
+  /** His window is closed or shows another file, or somebody else is signed in: this one is over, and says nothing. */
+  const over = () => mine !== era() || S.sheet !== win || win?.id !== id;
+  const had = ready.take(win, d.x, seen?.version);
   let f = had?.file, version = had?.version ?? "";
   // Asked of the server, not of the page: the file may have been replaced while it was open here, or while it is fetched.
   for (let n = 0; !f; n++) {
-    version = (await get<Doc>(docUrl(d.x))).modified;
-    const r = await fetch(downUrl(d.x));
-    if (!r.ok) throw new Error(tr("That file could not be read."));
-    const b = await r.blob(), name = d.x.split("/").pop()!, type = r.headers.get("x-type") ?? (/\.pdf$/i.test(name) ? "application/pdf" : /\.png$/i.test(name) ? "image/png" : /\.jpe?g$/i.test(name) ? "image/jpeg" : /\.(txt|md|csv)$/i.test(name) ? "text/plain" : b.type);
-    if ((await get<Doc>(docUrl(d.x))).modified === version) f = new File([b], name, { type });
-    else if (n) throw new Error(tr("That file could not be read."));
-    if (mine !== era()) return;
+    try {
+      const now = await get<Doc>(docUrl(d.x)), r = await fetch(downUrl(d.x));
+      if (!r.ok) throw new Error(tr("That file could not be read."));
+      const b = await r.blob(), name = d.x.split("/").pop()!, type = r.headers.get("x-type") ?? (/\.pdf$/i.test(name) ? "application/pdf" : /\.png$/i.test(name) ? "image/png" : /\.jpe?g$/i.test(name) ? "image/jpeg" : /\.(txt|md|csv)$/i.test(name) ? "text/plain" : b.type);
+      if ((await get<Doc>(docUrl(d.x))).version === now.version) {
+        f = new File([b], name, { type });
+        version = now.version;
+        if (seen && seen.version !== now.version) reload(docUrl(d.x));
+      } else if (n) throw new Error(tr("That file could not be read."));
+    } catch (e) {
+      if (!over()) throw e;
+    }
+    if (over()) return;
   }
-  if (version && seen && seen !== version) reload(docUrl(d.x));
-  if (!navigator.canShare?.({ files: [f] })) return toast((await copyText(d.x)) ? tr("This device cannot share a file from here. Its place is copied; use Save to get the file.") : tr("This device cannot share a file from here. Use Save."));
+  if (!navigator.canShare?.({ files: [f] })) {
+    const copied = await copyText(d.x);
+    return void (over() || toast(copied ? tr("This device cannot share a file from here. Its place is copied; use Save to get the file.") : tr("This device cannot share a file from here. Use Save.")));
+  }
   try {
     await navigator.share({ files: [f] });
   } catch (e) {
-    if ((e as Error).name === "NotAllowedError") ready.keep(win, d.x, version, f), toast(tr("The file is ready. Tap Share again."));
+    if (!over() && (e as Error).name === "NotAllowedError") ready.keep(win, d.x, version, f, seen?.version), toast(tr("The file is ready. Tap Share again."));
   }
 };
 act["doc-del"] = (d) => openSheet("docdel", { path: d.x });
@@ -333,7 +351,7 @@ tools.files = {
     return <>
       <div className="tbar">{open ? <button className="btn ghost sm" data-a="files-list"><Icon name="back" size={16} />{" "}{tr("Files")}</button> : <b className="tb-title">{tr("Files")}</b>}<b className="tb-title grow">{open ? tools.files.title(t) : ""}</b>{open ? <button className="ib sm" data-a="file" data-x={t.media || `doc:${t.doc}`} aria-label={tr("Save, share or send it")} title={tr("Save, share or send it")}><Icon name="more" size={18} /></button> : <button className="btn ghost sm" data-a="go" data-x="library">{tr("Library")}</button>}<TabsBtn /></div>
       <div className="space-body" id="space-body"><div className="pad">
-        {open ? <div className="viewer">{t.media ? (h ? <View m={h.m} /> : <p className="quiet-line">{tr("This file is not here any more.")}</p>) : <Loaded res={use<Doc>(docUrl(t.doc))}>{(d) => <DocView d={d} />}</Loaded>}</div>
+        {open ? <div className="viewer">{t.media ? (h ? <View m={h.m} /> : <p className="quiet-line">{tr("This file is not here any more.")}</p>) : <DocBody key={t.doc} path={t.doc} />}</div>
           : <>{all && <div className="chips"><button className={`chip${t.sent ? "" : " on"}`} data-a="files-which" data-x="">{tr("All files")}</button><button className={`chip${t.sent ? " on" : ""}`} data-a="files-which" data-x="1">{tr("Sent in the chat")}</button></div>}
             {all && !t.sent ? <><Crumbs path={t.path} go="files-path" /><Folder path={t.path} go="files-path" /></> : <Loaded res={list.res}>{() => (list.items.length ? <><FileRows items={list.items} /><More url="/app/library?tab=recent" next={list.next} /></> : <Empty icon="library" title={tr("No files yet")} sub={tr("What you and the team send each other is kept here.")} />)}</Loaded>}</>}
       </div></div>

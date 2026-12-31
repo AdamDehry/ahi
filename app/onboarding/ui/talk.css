@@ -1,0 +1,27 @@
+/* The Hold to talk window, on top of Setup's own look. */
+.talk{width:min(620px,100%);margin:0 auto;padding:34px 34px 18px}
+.talk .intro{margin-bottom:8px}
+.talk-switch{display:flex;align-items:center;justify-content:space-between;gap:20px}
+.talk small,.talk .muted{font-size:12px}
+#switch{flex:none;width:52px;height:32px;padding:3px;border:1px solid var(--line);border-radius:999px;background:var(--tint)}
+#switch span{display:block;width:24px;height:24px;border-radius:50%;background:var(--muted);transition:transform .15s}
+#switch[aria-checked=true]{background:var(--accent);border-color:var(--accent)}
+#switch[aria-checked=true] span{background:var(--on-accent);transform:translateX(20px)}
+[dir=rtl] #switch[aria-checked=true] span{transform:translateX(-20px)}
+#error{display:block}
+.talk ul{list-style:none;margin:8px 0 0;padding:0}
+.talk li{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-top:1px solid var(--line)}
+.talk li:first-child{border-top:0}
+.talk li>div:first-child{min-width:0}
+.talk li b{display:block;font-weight:600;font-size:13px}
+.talk li .button-row{flex:none}
+.talk .tag.short{color:var(--bad);border-color:var(--bad)}
+#sign-in{display:grid;gap:14px;padding-top:14px;border-top:1px solid var(--line)}
+#sign-in button{justify-self:start}
+#keys{margin-inline:0;min-width:0}
+#choices{display:grid;gap:4px;margin:10px 0}
+#choices label{display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px;cursor:pointer}
+#choices input{width:18px;height:18px;margin:0;accent-color:var(--accent)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.talk footer{margin-top:22px}
+@media(prefers-reduced-motion:reduce){#switch span{transition:none}}

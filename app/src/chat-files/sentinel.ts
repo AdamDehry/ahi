@@ -117,7 +117,7 @@ export function setSentinelDeps(deps: ChatFilesDeps | null): void {
  * a file that can't be delivered is logged and skipped.
  */
 export async function deliverFilesToApp(
-  opts: { userId: string; admin?: boolean; bot: string; paths: string[] },
+  opts: { userId: string; admin?: boolean; bot: string; paths: string[]; note?: string },
   deps: ChatFilesDeps | null = liveDeps,
 ): Promise<number> {
   if (!deps || !opts.paths.length || !isPerson(opts.userId)) return 0;
@@ -129,7 +129,7 @@ export async function deliverFilesToApp(
     }
     try {
       const data = await readFile(path);
-      const r = await sendAgentFiles(deps, { to: opts.userId, bot: opts.bot, files: [{ name: basename(path), data }] });
+      const r = await sendAgentFiles(deps, { to: opts.userId, bot: opts.bot, files: [{ name: basename(path), data }], note: opts.note });
       if (r.ok) {
         sent++;
         console.log(`[chat-files] send_file delivered to the app: ${opts.userId}/${opts.bot} ${basename(path)}`);
@@ -178,7 +178,7 @@ export async function runLine(userId: string, bot: string, line: HeldLine): Prom
  */
 export function takeSentinelFiles(
   response: string,
-  opts: LineOpts,
+  opts: LineOpts & { note?: string },
 ): string {
   // `[[search_images: …]]` / `[[search_web: …]]` (search/sentinel.ts): a results card, in the background.
   // `[[studio_job: {…}]]` / `[[studio_decision: {…}]]` (studio/sentinel.ts): Avi's live studio, in the background.

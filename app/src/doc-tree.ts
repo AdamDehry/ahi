@@ -186,16 +186,17 @@ function readHead(fd: number, max: number): Buffer {
 }
 
 export type DocPreview =
-  | { kind: "text"; name: string; path: string; size: number; modified: string; text: string; truncated: boolean }
-  | { kind: "image" | "pdf" | "audio" | "video"; name: string; path: string; size: number; modified: string; type: string }
-  | { kind: "none"; name: string; path: string; size: number; modified: string; reason: string };
+  | { kind: "text"; name: string; path: string; size: number; modified: string; version: string; text: string; truncated: boolean }
+  | { kind: "image" | "pdf" | "audio" | "video"; name: string; path: string; size: number; modified: string; version: string; type: string }
+  | { kind: "none"; name: string; path: string; size: number; modified: string; version: string; reason: string };
 
 export function previewDoc(root: string, rel: string, showSystem = false): DocPreview | null {
   const abs = resolveDoc(root, rel, "file", showSystem);
   if (!abs) return null;
   const st = statSync(abs);
   const name = rel.split("/").pop() ?? rel;
-  const base = { name, path: rel, size: st.size, modified: st.mtime.toISOString() };
+  // A file put in its place can have its size and its written time; not its change time and its number on the disk.
+  const base = { name, path: rel, size: st.size, modified: st.mtime.toISOString(), version: [st.mtimeMs, st.ctimeMs, st.size, st.ino].join("-") };
   const ext = extname(name).toLowerCase();
   if (TEXT_EXT.has(ext) || (!ext && st.size < TEXT_MAX)) {
     const fd = openInside(root, abs);

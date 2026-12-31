@@ -1,5 +1,5 @@
 /**
- * The check in front of every tool (scripts/ask-gate.mjs) for a Codex or Gemini turn: loaded for that launch
+ * The check in front of every tool (scripts/ask-start.mjs, which starts ask-gate.mjs) for a Codex or Gemini turn: loaded for that launch
  * only, and the only hook that loads. The person's own settings and hooks in ~/.codex and ~/.gemini are
  * neither read nor touched.
  *
@@ -26,10 +26,13 @@ import { ADAPTERS, type AdapterTurn } from "./adapters.js";
 import { codexHome } from "./catalog.js";
 import type { OtherRuntimeId } from "./types.js";
 
-const HOOK = resolve(import.meta.dirname, "../../scripts/ask-gate.mjs"), WAIT_S = 600;
+const HOOK = resolve(import.meta.dirname, "../../scripts/ask-start.mjs"), WAIT_S = 600;
 /** Everything the check is made of: a change to any of it is tried again before it counts. */
-export const HOOK_FILES = [HOOK, resolve(HOOK, "../ask-lines.mjs"), resolve(HOOK, "../ask-apps.mjs"), resolve(HOOK, "../deeds.mjs")];
-/** Exit 2 is the one code each of them reads as no, so a check that is missing or breaks says no. */
+export const HOOK_FILES = [HOOK, resolve(HOOK, "../ask-gate.mjs"), resolve(HOOK, "../ask-lines.mjs"), resolve(HOOK, "../ask-apps.mjs"), resolve(HOOK, "../deeds.mjs")];
+/**
+ * Exit 2 is the one code each of them reads as no. The starter ends with it on every system unless the check finished
+ * its answer. `|| exit 2` adds the case where the starter itself, or Node, is not there; Windows has no form for that.
+ */
 export const hookCommand = (o: { script?: string; mode?: "boxed" | "act" } = {}, platform: NodeJS.Platform = process.platform): string => {
   const script = o.script ?? HOOK, mode = o.mode ? ` ${o.mode}` : "";
   // Windows: a line that reads the same in bash, cmd and PowerShell (as in claude-settings.ts); `||` and a quoted program do not.

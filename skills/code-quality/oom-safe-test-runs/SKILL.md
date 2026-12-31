@@ -1,10 +1,10 @@
 ---
 name: oom-safe-test-runs
 description: Run tests and builds on a small Linux box without the kernel OOM killer taking down the session, other builds or the live service. Wraps each heavy command in a memory-capped systemd scope, gates on free memory, serialises heavy suites and avoids the dependency and NODE_ENV traps that make suites fail for reasons unrelated to the code. Use before any npm test, build, e2e or render run on a shared server. Not needed on a laptop with ample RAM.
-version: 1.4.1
+version: 1.5.0
 category: code-quality
 private: false
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 verified_by: zali
 ---
 
@@ -34,7 +34,16 @@ An overrun kills the command, not the session.
    servers also collide on ports and caches.
 4. **Wait in the foreground.** Backgrounding a long suite and ending the turn looks idle to supervisors and
    gets killed with the session. For suites that must outlive the session, use a detached unit with a log:
-   `systemd-run --user --unit test-<name> --collect bash -lc '<cmd> > <log> 2>&1'`.
+   `systemd-run --user --unit test-<name> --collect bash -lc '<cmd> > <log> 2>&1; echo EXIT=$? >> <log>'`.
+   Then wait in the foreground on the log, not the unit: `for i in $(seq 1 19); do grep -q '^EXIT=' <log> && break;
+   sleep 30; done` (under the tool's 10-minute limit; repeat if needed). In a foreman build `systemctl --user
+   is-active` may be refused, and a log with no `EXIT=` line and no growth means the unit died: `journalctl --user
+   -u test-<name>` says `oom-kill` when the cap did it.
+5. **A measured cap, one large suite:** ~2,680 node:test tests in 248 files at `--test-concurrency=2` with
+   `NODE_OPTIONS=--max-old-space-size=1024` was OOM-killed twice inside `MemoryMax=4G` (about 1,150 and 1,240 tests
+   in); `MemoryMax=8G` finished in about 8 minutes. Gate on free memory first; run the main baseline after, not beside
+   it (its DB tests share ports). Baseline copy without any `rm -rf`: `B=$(mktemp -d /tmp/<name>-XXXX); git archive
+   <main sha> | tar -x -C "$B"; ln -s "$PWD/node_modules" "$B/node_modules"`.
 5. **Dependencies:** if `npm config get omit` says `dev`, a plain `npm ci` skips TypeScript/tsx and the
    suite fails to start — use `npm ci --include=dev`. In throwaway build copies prefer a shared, hard-linked
    dependency cache over a fresh `npm ci` per copy (disk, not just RAM).

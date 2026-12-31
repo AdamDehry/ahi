@@ -43,7 +43,8 @@ export interface SetupDeps {
   /** Ask AHI Setup, this server's parent on a desktop, to open one of its screens. Null = no Setup window here. */
   openSetup: ((screen: SetupScreen) => void) | null;
 }
-const SETUP_SCREENS = ["models", "voice"] as const;
+/** "talk" is the Hold to talk window, on a Mac and on Windows. */
+const SETUP_SCREENS = ["models", "voice", "talk"] as const;
 type SetupScreen = (typeof SETUP_SCREENS)[number];
 
 const VOICE_KEYS = [
@@ -52,6 +53,13 @@ const VOICE_KEYS = [
   { id: "cartesia", label: "Cartesia", key: "CARTESIA_API_KEY", speaks: true, listens: true },
   { id: "gemini", label: "Gemini", key: "GEMINI_API_KEY", speaks: true, listens: false },
 ] as const;
+
+const key = (name: string) => !!process.env[name]?.trim();
+/** Whether a voice service is set up that can say an answer, and one that can write down what was said. */
+export const voiceReady = () => ({
+  speak: VOICE_KEYS.some((v) => v.speaks && key(v.key)) || key("GOOGLE_TTS_API_KEY"),
+  listen: VOICE_KEYS.some((v) => v.listens && key(v.key)),
+});
 
 /** The build system needs a shell and tmux; neither is on Windows. */
 function buildsPart(): Part {
@@ -75,9 +83,7 @@ const isOwner = (user: UserConfig): boolean => user.userId === ownerUserId();
  * admin; the vault and its bank links are for the vault's owners only (src/vault/routes.ts), and all files are the
  * owner's (app-next/library.ts). */
 export function partsFor(d: SetupDeps, user: UserConfig): Record<Capability, Part> {
-  const key = (name: string) => !!process.env[name]?.trim();
-  const speak = VOICE_KEYS.some((v) => v.speaks && key(v.key)) || key("GOOGLE_TTS_API_KEY");
-  const listen = VOICE_KEYS.some((v) => v.listens && key(v.key));
+  const { speak, listen } = voiceReady();
   const secure = /^https:/.test(APP_URL) || /^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(`${APP_URL}/`);
   const admin = (part: () => Part): Part => (user.admin ? part() : not("not-linked"));
   const vault = (part: () => Part): Part => (user.admin && vaultOwners().includes(user.userId) ? part() : not("not-linked"));

@@ -5,6 +5,7 @@
  */
 import type { UserConfig } from "../users.js";
 import type { InvokeOptions } from "../claude-invoke.js";
+import { agentScript } from "../agent-scripts.js";
 import { editionFor } from "./edition.js";
 import type { AskGate, TurnFrom } from "./gate.js";
 import { NEEDS_YES } from "../runtimes/cli-turn.js";
@@ -43,13 +44,15 @@ export function setAskGate(g: AskGate | null): void {
 
 /** What a brain that runs read-only is told in "Ask first": it cannot change anything, so it asks for the whole job once. */
 const ASK_ONCE = "This conversation is set to Ask first. You can read but not change anything in this turn. If the request needs a change, say in plain words exactly what you would do, then end the reply with one line: [[needs_yes: <what would change, in one short line>]]. The app turns that line into a card with a yes. If nothing needs changing, leave the line out.";
+/** Where publishing would stop it: how to ask for the whole job once (go-ahead.ts). */
+const WHOLE_JOB = `[FINISHING A JOB] Commands run here without asking. Putting something live asks each time, unless they told you, in their own words, to take that job all the way. Then ask once for the whole job, early, with every place it goes to: ${agentScript("job-yes.mjs")} ask --job "<name>" --to github:owner/repository [--to vercel:/the/project/folder] --words "<their words, exactly>". It opens one card and returns at once; go on working. Never ask for one they did not speak of. When the job is done: the same script with end --job "<name>".`;
 /** And one whose check was not proven here: no yes can lift that, so none is asked for. */
 const ONLY_READS = "In this turn you can read but not change anything: on this server it is not proven yet that you can be stopped before a step that needs a yes. If the request needs a change, say in plain words exactly what you would do, that you cannot do it here now, and that another model can be chosen for this conversation. Do not ask for a yes.";
 /** Said after a job that waits for a yes, where the screens that are open cannot show the question. */
 const ELSEWHERE = (said: string) => (/[\u0590-\u05ff]/.test(said) ? "זה מחכה לאישור שלך. אפשר לתת אותו בתצוגה החדשה." : "This waits for your yes. You can give it in the new view.");
 
 /** `approved`: he said yes to the whole job just now, so this one turn may do it. */
-export function planTurn(user: UserConfig, bot: string, opts: { approved?: boolean; /** The question whose late yes started this turn: what it asked may run in it once (gate.ts). */ yes?: string; /** Not a typed turn: its time says nothing about how long those take. `call`: the app call it answers. */ aside?: { call: string | null } } = {}): TurnPlan {
+export function planTurn(user: UserConfig, bot: string, opts: { approved?: boolean; /** The question whose late yes started this turn: what it asked may run in it once (gate.ts). */ yes?: string; /** Not a typed turn: its time says nothing about how long those take. `call`: the app call it answers. */ aside?: { call: string | null; yes?: string[] } } = {}): TurnPlan {
   const started = Date.now();
   const { where } = choicesFor(bot, user.userId), { perm, runtime } = inForce(bot, user.userId), claude = runtime === "claude", older = editionFor(user) === "classic";
   const options: TurnPlan["options"] = picksOf(bot, user.userId);
@@ -67,6 +70,7 @@ export function planTurn(user: UserConfig, bot: string, opts: { approved?: boole
   const apps = claude && !older ? appsFor(user.userId, from, bot) : null;
   if (apps) options.apps = apps;
   if (apps?.hint) options.extraSystemHint = [options.extraSystemHint, apps.hint].filter(Boolean).join("\n\n");
+  if (perm === "act") options.extraSystemHint = [options.extraSystemHint, WHOLE_JOB].filter(Boolean).join("\n\n");
   options.readOnly = !free;
   // Only now and then another brain than the one picked runs it. What it is told, what it may do and what the end of its
   // reply means go by that one; a yes that did not lift this turn does not lift it because of the change.
@@ -99,11 +103,11 @@ export function planTurn(user: UserConfig, bot: string, opts: { approved?: boole
 
 /**
  * A turn of the same conversation that comes from somewhere else (a call, the glasses, an older page): what the
- * agent may do is held the same way. Its pace stays its own. `call`: the call it answers, where it is one.
+ * agent may do is held the same way. Its pace stays its own. `call`: the call it answers, where it is one. `yes`: the questions whose late yes it carries on.
  */
-export async function heldTurn<T extends { response: string }>(user: UserConfig | null, bot: string, hint: string | undefined, run: (options: TurnPlan["options"]) => Promise<T>, call: string | null = null): Promise<T & { may?: TurnPlan["may"] }> {
+export async function heldTurn<T extends { response: string }>(user: UserConfig | null, bot: string, hint: string | undefined, run: (options: TurnPlan["options"]) => Promise<T>, call: string | null = null, yes: string[] = []): Promise<T & { may?: TurnPlan["may"] }> {
   if (!user) return run(hint ? { extraSystemHint: hint } : {});
-  const plan = planTurn(user, bot, { aside: { call } }), { effort: _pace, speed: _lane, extraSystemHint, ...options } = plan.options, said = [hint, extraSystemHint].filter(Boolean).join("\n\n");
+  const plan = planTurn(user, bot, { aside: { call, ...(yes.length ? { yes } : {}) } }), { effort: _pace, speed: _lane, extraSystemHint, ...options } = plan.options, said = [hint, extraSystemHint].filter(Boolean).join("\n\n");
   try {
     const r = await run({ ...options, ...(said ? { extraSystemHint: said } : {}) });
     return { ...r, response: plan.finish(r.response), may: plan.may };

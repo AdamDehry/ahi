@@ -1,11 +1,11 @@
 ---
 name: youtube-lessons
 description: Use when the user or any agent hands me a YouTube URL and wants the practical content extracted — techniques, visual cues, tools, actionable steps, key quotes, timestamps. Not for "just summarize this video" (use web-browse for that). This skill uses optional remote Mac backend to fetch/transcribe/sample visual frames on the user's Mac, then fuses transcript + frames into a structured lessons report.
-version: 1.1.0
+version: 1.2.0
 category: research
 private: false
-last_verified: 2026-12-21
-verified_by: skills-audit
+last_verified: 2026-12-22
+verified_by: avi
 owner: shared
 requires:
   - yt-dlp
@@ -191,6 +191,13 @@ Mac-side raw media may remain in the Mac copy of the same directory, especially 
 - **Age-gated / members-only:** not supported. The script reports and exits.
 - **Music videos / heavy background music:** transcription quality degrades. Try anyway, note in the report if the transcript looks garbled.
 - **Model upgrade path:** swap the default model in `scripts/transcribe.sh` if you need higher accuracy. `mlx-community/whisper-large-v3` is more accurate but 2–3x slower than turbo.
+- **Video stream 403 while the transcript works:** the default clients returned HTTP 403 on the
+  video stream. `-f 136/135/134 --extractor-args youtube:player_client=tv` (video-only mp4, which is enough for frames)
+  worked. `capture-vision-mac.sh` now tries it before cookies. It is not universal: the same TV client gave "The page
+  needs to be reloaded" for metadata on another video, where the default client worked. So try both before cookies.
+- **Need a dense look at one chapter?** Sample a second frame set over just that range
+  (`ffmpeg -ss 230 -t 190 -vf fps=0.5,scale=960:-1`) and read it as 3x3 contact sheets
+  (`ffmpeg -i c_%03d.jpg -vf "scale=640:-1,tile=3x3:padding=4" sheet_%02d.jpg`). This needs no PIL.
 - **YouTube blocks the fetch ("sign in to confirm you're not a bot"):** the cookie retry needs a Chrome profile with a cookie store. `transcribe.sh` now warns up front when `$MAC_CDP_PROFILE_DIR` (default: the browser-control CDP profile) has none. Fix: open that profile once, sign in to YouTube, close it, rerun. Over SSH there is no keychain, so cookie imports from the everyday Chrome profile fail; use the dedicated profile.
 - **Instagram / Facebook reels** are not YouTube: use the `instagram-reel-capture` skill if it is installed.
 - **Vision proof check:** If a report does not cite at least one visual detail from the frames, it did not use v2 properly.
@@ -198,5 +205,6 @@ Mac-side raw media may remain in the Mac copy of the same directory, especially 
 ## Changelog
 
 - `2026-11-05` — v1.1 (shelf). Cookie-profile check and fix, remote capture falls back to the Mac-as-hands config and the library root under `$HOME/ai` when present, `AHI_HOME` defaults on the remote side, pointer to instagram-reel-capture.
+- `2026-12-22` — v1.2.0: TV player client retry for a 403 video stream (before cookies); dense chapter frame set plus ffmpeg contact sheets.
 - `2026-06-16` — v2 Vision. Added optional remote Mac backend wrapper: Mac fetch/transcribe/frame extraction, VPS lean bundle, `frames-manifest.json`, and report fusion from transcript + sampled frames.
 - `2026-04-16` — initial version. Pipeline: yt-dlp → mlx_whisper (large-v3-turbo) → LLM extraction → report.md. Storage at `$HOME/ai/skills/videos/yt/<id>/`.

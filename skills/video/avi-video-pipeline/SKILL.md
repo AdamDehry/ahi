@@ -4,7 +4,7 @@ description: Avi's production engine for AI video — character-consistent cinem
 version: 3.0.1
 category: video
 private: false
-last_verified: 2026-11-26
+last_verified: 2026-12-29
 verified_by: skills-audit
 requires:
   - Higgsfield account (MCP connector in chat, or the `higgsfield` CLI logged in)

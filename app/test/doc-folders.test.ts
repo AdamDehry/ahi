@@ -1,7 +1,7 @@
 // Documents → the real AHI folder tree : the listing, the preview, add a folder, and the rails.
 import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -59,6 +59,17 @@ describe("documents tree", () => {
     assert.equal(previewDoc(root, "business/photo.png")!.kind, "image");
     assert.equal(previewDoc(root, "business/blob.bin")!.kind, "none");
     assert.equal(previewDoc(root, "business"), null, "a folder is not a file");
+  });
+
+  it("a file's version: the same while nobody touches it, another when it is swapped for one of the same size and time", async () => {
+    const at = join(root, "business/version.png"), of = () => previewDoc(root, "business/version.png")!.version;
+    writeFileSync(at, "one"); const st = statSync(at), was = of();
+    assert.ok(was); readFileSync(at); assert.equal(of(), was);
+    writeFileSync(`${at}.new`, "two"); utimesSync(`${at}.new`, st.atime, st.mtime); renameSync(`${at}.new`, at);
+    assert.notEqual(of(), was, "another file in its place"); const next = of();
+    await new Promise((r) => setTimeout(r, 20)); // the disk's clock ticks every few ms
+    chmodSync(at, 0o600); assert.notEqual(of(), next, "its change time counts, whatever time it says it was written");
+    rmSync(at);
   });
 
   it("a big file is read only up to the cap; a symlink is never opened, even if handed straight to the reader", () => {

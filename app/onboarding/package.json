@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "preview": "node scripts/preview.cjs",
-    "test": "node --test test/*.test.cjs",
+    "test": "node --test --test-timeout=600000 test/*.test.cjs",
     "test:ui": "node scripts/capture.cjs",
     "probe": "node scripts/probe.cjs",
     "stage:runtime": "node scripts/stage-runtime.cjs",
@@ -19,6 +19,7 @@
     "dist": "node scripts/package.cjs",
     "test:native": "node scripts/native-smoke.cjs",
     "test:packaged": "node scripts/packaged-smoke.cjs",
+    "test:talk": "node scripts/talk-smoke.cjs",
     "check:installer": "node scripts/installer-compile-check.cjs",
     "e2e:installer": "node scripts/installer-wine-e2e.cjs"
   },

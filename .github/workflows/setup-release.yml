@@ -27,6 +27,7 @@ jobs:
             arch: x64
             target: linux
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60 # what hangs is stopped then, not after six hours
     defaults:
       run:
         working-directory: app/onboarding
@@ -65,6 +66,10 @@ jobs:
       - name: Memory search hook runs on this OS
         working-directory: app
         run: node --import tsx --test test/retrieval-hook.test.ts
+      # The check in front of every tool: whatever breaks in it is a no here too. Windows has no `|| exit 2` to fall back on.
+      - name: A permission check that breaks is a no on this OS
+        working-directory: app
+        run: node --import tsx --test test/check-breaks.test.ts
       - name: Build the AHI web app
         working-directory: app/web
         run: |
@@ -103,6 +108,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: installers
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:

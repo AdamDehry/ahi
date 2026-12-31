@@ -67,6 +67,8 @@ export interface SendRequest {
   bot: string;
   caption?: string;
   files: IncomingFile[];
+  /** The talk-key note these are for: their alert waits with its answer (aloud.ts). */
+  note?: string;
 }
 
 export type SendResult =
@@ -183,7 +185,7 @@ export async function sendAgentFiles(deps: ChatFilesDeps, req: SendRequest): Pro
     userId: user.userId,
     senderName: user.name,
     source: "app",
-    meta: { agentFiles: { by: req.bot } },
+    meta: { agentFiles: { by: req.bot, ...(req.note ? { note: req.note } : {}) } },
     // `media` = the first file, so every single-media reader still works;
     // `mediaList` only when there is more than one (same shape as /app/send).
     media: refs[0],

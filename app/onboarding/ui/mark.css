@@ -1,0 +1,17 @@
+/* The mark of Hold to talk: night and cream in both looks, so it reads over any program. */
+@font-face{font-family:"Instrument Sans";font-weight:400 700;src:url(fonts/InstrumentSans-normal-latin.woff2) format("woff2")}
+*{box-sizing:border-box}
+html,body{margin:0;background:transparent;overflow:hidden;user-select:none}
+body{display:inline-block;padding:12px;font:500 14px/1.35 "Instrument Sans",system-ui,-apple-system,"Segoe UI",sans-serif}
+#mark{display:inline-flex;align-items:center;gap:10px;min-height:44px;max-width:520px;padding:8px 18px;border-radius:22px;background:#101b1a;color:#f2f0e8;border:1px solid rgb(242 240 232/.18)}
+#mark[data-is=none],:where(#mark>*){display:none} /* :where: weaker than every rule below that shows one */
+#words{display:inline;overflow-wrap:anywhere}
+#words:not([data-long]){white-space:nowrap}
+[data-is=recording] #aside,[data-is=speaking] #aside:not(:empty){display:inline;opacity:.7;white-space:nowrap}
+[data-is=recording] .dot{display:block;flex:none;width:10px;height:10px;border-radius:50%;background:#e54b3f}
+[data-is=sent] .tick,[data-is=speaking] .sound{display:block;flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+[data-sound=waiting] .waves{display:none}
+#mark[data-is=speaking]{padding-inline-end:9px}
+[data-is=speaking] #stop{display:grid;place-items:center;flex:none;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:rgb(242 240 232/.16);color:inherit;cursor:pointer}
+#stop:hover{background:rgb(242 240 232/.28)}
+#stop svg{width:14px;height:14px;fill:currentColor}

@@ -17,7 +17,7 @@ export interface Res<T> {
   loading: boolean;
   at: number;
 }
-interface Entry extends Res<any> { busy: boolean; old: boolean; /** When it was last asked for, answered or not. */ asked: number }
+interface Entry extends Res<any> { busy: boolean; old: boolean; /** When it was last asked for, answered or not. */ asked: number; /** Which asking its answer belongs to: one from before is dropped. */ turn: number }
 const held = new Map<string, Entry>();
 let generation = 0;
 
@@ -64,15 +64,15 @@ function read(url: string, e: Entry): void {
   e.busy = true;
   e.old = false;
   e.asked = Date.now();
-  const mine = generation;
+  const mine = generation, turn = ++e.turn;
   get(url).then(
     (data) => {
-      if (mine !== generation) return;
+      if (mine !== generation || turn !== e.turn) return;
       Object.assign(e, { data, error: undefined, status: undefined, loading: false, busy: false, at: Date.now() });
       render();
     },
     (err: HttpError) => {
-      if (mine !== generation) return;
+      if (mine !== generation || turn !== e.turn) return;
       Object.assign(e, { error: err.message, status: err.status, loading: false, busy: false });
       if (err.status === 404 || err.status === 403 || err.status === 423) e.data = undefined;
       render();
@@ -85,7 +85,7 @@ const NONE: Res<any> = { loading: false, at: 0 };
 export function use<T = any>(url: string | null | false | undefined, every = 0): Res<T> {
   if (!url) return NONE;
   let e = held.get(url);
-  if (!e) held.set(url, (e = { loading: true, busy: false, old: true, at: 0, asked: 0 }));
+  if (!e) held.set(url, (e = { loading: true, busy: false, old: true, at: 0, asked: 0, turn: 0 }));
   if ((e.old || (every && e.asked && Date.now() - e.asked > every)) && !e.busy) {
     const it = e;
     queueMicrotask(() => read(url, it));
@@ -96,6 +96,11 @@ export function use<T = any>(url: string | null | false | undefined, every = 0):
 export function reload(...prefixes: string[]): void {
   for (const [url, e] of held) if (prefixes.some((p) => url.startsWith(p))) e.old = true;
   render();
+}
+/** He opens this one: it is asked for now, also when an earlier asking is still out. What is held stands until the answer. */
+export function again(url: string): void {
+  const e = held.get(url);
+  if (e) Object.assign(e, { old: true, busy: false, turn: e.turn + 1, loading: e.data === undefined, error: undefined });
 }
 /** Put a known answer in at once (a switch he just moved), before the gateway is asked again. */
 export function put<T>(url: string, change: (was: T) => T): void {

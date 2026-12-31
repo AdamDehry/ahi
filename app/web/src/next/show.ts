@@ -7,16 +7,14 @@
 import { getState } from "../store";
 import { callView } from "./callState";
 import { S, act, overLine, phone, render, toast } from "./core";
-import { docUrl } from "./files";
-import { forget, post } from "./net";
+import { post } from "./net";
 import { msgId } from "./message";
 import { agent } from "./setup";
 import { tr } from "./tr";
 
 type Item = { title: string; doc?: string; media?: string; page?: string };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-/** What it held of the file goes first: it is told that this version is on the screen. */
-const open = (i: Item) => (i.doc ? (forget(docUrl(i.doc)), act["doc-beside"]({ x: i.doc })) : act["file-beside"]({ x: i.media! }));
+const open = (i: Item) => (i.doc ? act["doc-beside"]({ x: i.doc }) : act["file-beside"]({ x: i.media! }));
 /** Words he has going where the thing would open: a field with the cursor in it, a page of his being written, or an open window. */
 const writing = (): boolean => {
   const space = document.getElementById("space"), on = document.activeElement;

@@ -4,8 +4,8 @@ description: Make a grid or row of other companies' logos (brand picker, "shop b
 version: 1.0.1
 category: design
 private: false
-last_verified: 2026-12-08
-verified_by: zali
+last_verified: 2026-12-30
+verified_by: skills-audit
 ---
 
 # logo-grid-plates

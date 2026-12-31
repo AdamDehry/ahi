@@ -6,6 +6,7 @@ import { workingFolderLine } from "./working-folders.js";
 import { appPrincipalChatId } from "./session-map.js";
 import { Hono } from "hono";
 import type { Context, Next } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
 import { InputFile } from "grammy";
 import { execFile } from "node:child_process";
@@ -13,7 +14,7 @@ import { promisify } from "node:util";
 import { getClips, addClip, deleteClip } from "./clipboard.js";
 import { listFiles, getFilePath, saveFile, deleteFile, listCategories, createCategory, renameCategory, deleteCategory, moveFile } from "./uploads.js";
 import { broadcast, broadcastEvent, broadcastUpdate, deliverMessageEvent, type MessageEvent } from "./websocket.js";
-import { trackTurn, type TurnSurface } from "./turn-journal.js";
+import { trackTurn, type TrackedTurn, type TurnSurface } from "./turn-journal.js";
 import { saveBotSetting } from "./bot-settings.js";
 import { isAvailableClaudeModel, normalizeClaudeModel } from "./claude-models.js";
 import { isKnownClaudeModel, isOfferedModel, modelGroups } from "./runtimes/catalog.js";
@@ -22,7 +23,7 @@ import { brainLabel, runtimeReady, switchConfirmation, withModel } from "./runti
 import { brainValue, parseBrain, RUNTIME_SHORT, type Brain } from "./runtimes/types.js";
 import { CARTESIA_VOICE_IDS } from "./config.js";
 import type { BotConfig } from "./config.js";
-import { findMessageByClientId, getMessagesForUser, LIVE_THREAD_CAP, StoreUnreadable, threadsReadable, unfinishedVoiceNotes } from "./message-store.js";
+import { archiveDamaged, findMessageByClientId, findMessageById, getMessagesForUser, LIVE_THREAD_CAP, StoreUnreadable, threadsReadable, unfinishedVoiceNotes } from "./message-store.js";
 import { invokeAgent } from "./claude-invoke.js";
 import { followReply, isManualTurnCancel, runDashboardTurn, steerDashboardTurn, stopDashboardTurn, type LiveTurn } from "./dashboard-turns.js";
 import { toStoredVoice, transcribeVoiceNote, VoiceTranscodeError } from "./voice-note-audio.js";
@@ -40,13 +41,13 @@ import {
 } from "./mc-structured.js";
 import { costsFromCopy, getEntries as getCostEntries, addPersonalEntry, updatePersonalEntry, deletePersonalEntry, listCostCategories, createCostCategory, renameCostCategory, deleteCostCategory } from "./operating-costs.js";
 import type { BotInstance } from "./telegram.js";
-import { loadUsers, lookupByToken, userCanAccessAgent, toPublic, type UserConfig } from "./users.js";
+import { loadUsers, lookupByToken, lookupByUserId, userCanAccessAgent, toPublic, type UserConfig } from "./users.js";
 import { isLanguage, setUserLanguage, userLanguage } from "./ui-prefs.js";
 import { voiceSttProviderFor } from "./voice/stt-select.js";
 import { takeSentinelFiles } from "./chat-files/sentinel.js";
 import type { LineOpts } from "./reply-lines.js";
 import { addBill, deleteBill, paidNow, shownDue, billsToChange, saveBillSettings, setBillsChangeListener, updateBill } from "./bills.js";
-import { vapidPublicKey, pushConfigured, addSubscription, removeSubscription, getPushSettings, savePushSettings, TONES } from "./push.js";
+import { vapidPublicKey, pushConfigured, addSubscription, removeSubscription, getPushSettings, savePushSettings, mayPlayAloud, sendPushForMessage, setAloud, TONES } from "./push.js";
 import { SOURCES, MEMBER_SOURCES } from "./push-sources.js";
 import { tryReviewChatReply } from "./review/index.js";
 import { registerUpdateRoutes } from "./updates.js";
@@ -75,11 +76,34 @@ import {
 } from "./media-store.js";
 import { voiceShareResponse } from "./media-share.js";
 import { mine, tagOf, tagOfFile } from "./private-cache.js";
-import { isOut } from "./devices.js";
+import { isIn, isOut, seen, talkDevice, type Device } from "./devices.js";
+import { Aloud, aloudPath, aloudRoutes } from "./aloud.js";
+import { aloudLive, SpokenAnswer } from "./aloud-voice.js";
 import { named } from "./app-next/install-name.js";
 import { deviceOf, forgetDevice, noteDevice, tokenDevice } from "./app-next/devices.js";
 
 const execFileAsync = promisify(execFile);
+
+/** The normal alert of an answer that was not heard at the computer. Throws when the thread cannot be read: tried again. */
+export async function alertAfterAll(id: string, userId: string, bot: string): Promise<void> {
+  const said = findMessageById(bot, userId, id);
+  if (said) await sendPushForMessage(said);
+  else console.log(`[aloud] ${archiveDamaged(bot, userId) ? "an answer was not found, and the archive has lines that cannot be read" : "an answer that is no longer in its thread"}: nobody to tell`);
+}
+/** Notes from a computer's talk key, and whether their answers were heard there. */
+const aloud = new Aloud(alertAfterAll, mayPlayAloud);
+/** A turn picked up after a restart has answered. */
+export const talkTurnOver = (userId: string, bot: string, clientMessageId: string | undefined) => aloud.over(userId, bot, clientMessageId);
+setAloud((event) => aloud.hold(event));
+/** The answer to a note from a computer's talk key, said there while it is being made. */
+function spokenAnswer(config: BotConfig, userId: string, clientMessageId: string | undefined): SpokenAnswer | null {
+  if (!aloudLive() || !aloud.has(userId, config.name, clientMessageId)) return null;
+  return new SpokenAnswer(config, {
+    wants: () => aloud.wants(userId, config.name, clientMessageId),
+    begins: (speech) => aloud.begin(userId, config.name, clientMessageId, speech),
+    aside: (speech) => aloud.aside(speech),
+  });
+}
 
 /**
  * Resolve the authenticated user on a dashboard/PWA request. Accepts the
@@ -483,13 +507,17 @@ export async function broadcastDashboardAgentReply(opts: {
   routine?: FromRoutine;
   /** What a line of it may do. */
   may?: LineOpts["may"];
+  /** Being said at the computer that asked already, as it was written. */
+  spoken?: SpokenAnswer | null;
 }): Promise<ShownReply | null> {
   const cfg = opts.instance.config;
   // Files the agent made (`[[send_file:]]`) land in this user's app chat;
   // the marker lines never reach the thread.
-  const shown = takeSentinelFiles(opts.response || "", { userId: opts.user.userId, admin: opts.user.admin, bot: opts.botName, may: opts.may });
+  // Asked at a computer's talk key: nothing about the answer sounds anywhere else.
+  const toComputer = aloud.has(opts.user.userId, opts.botName, opts.replyTo?.meta?.clientMessageId);
+  const shown = takeSentinelFiles(opts.response || "", { userId: opts.user.userId, admin: opts.user.admin, bot: opts.botName, may: opts.may, note: toComputer ? opts.replyTo?.meta?.clientMessageId : undefined });
   if (!shown.trim() && opts.response?.trim()) return null;
-  const telegramChatId = opts.mirrorTelegram === false ? null : opts.user.telegramChatId;
+  const telegramChatId = opts.mirrorTelegram === false || toComputer ? null : opts.user.telegramChatId;
   // (below: `telegramChatId`, never opts.user.telegramChatId directly)
   const base = {
     bot: opts.botName,
@@ -501,7 +529,7 @@ export async function broadcastDashboardAgentReply(opts: {
     source: opts.source,
   };
   const replyTo = opts.replyTo?.meta?.messageId ? { replyTo: { messageId: opts.replyTo.meta.messageId, ...(opts.replyTo.meta.clientMessageId ? { clientMessageId: opts.replyTo.meta.clientMessageId } : {}) } } : {};
-  const meta = { ...replyTo, ...(opts.quiet ? { quiet: true as const } : {}), ...(opts.alert ? { alert: opts.alert } : {}), ...(opts.steps ? { steps: opts.steps } : {}), ...(opts.routine ? { routine: opts.routine } : {}) };
+  const meta = { ...replyTo, ...(toComputer ? { aloud: true as const } : {}), ...(opts.quiet ? { quiet: true as const } : {}), ...(opts.alert ? { alert: opts.alert } : {}), ...(opts.steps ? { steps: opts.steps } : {}), ...(opts.routine ? { routine: opts.routine } : {}) };
   const response = shown || "(No text came back from the agent this turn. Try rephrasing.)";
   const useVoice = dashboardShouldVoiceRespond(opts.botName, response, opts.inputWasVoice);
   if (!useVoice) {
@@ -514,6 +542,7 @@ export async function broadcastDashboardAgentReply(opts: {
 
   try {
     const { speakable, textSummary } = formatForVoice(response);
+    if (toComputer) (opts.spoken ?? spokenAnswer(cfg, opts.user.userId, opts.replyTo?.meta?.clientMessageId))?.finish(speakable);
     const voiceItems: Array<{ media: MediaRef; durationSec: number }> = [];
     // One note however long the reply; parts only past Telegram's upload cap.
     const chunks = await synthesizeVoiceNotes({
@@ -660,6 +689,10 @@ async function runAppTurn(o: {
   source: "app" | "ui-send";
   mirrorTelegram?: boolean;
   extraSystemHint?: string;
+  /** The same, kept in the journal with the turn. */
+  note?: string;
+  /** Told before this returns: is the turn on disk, so that a restart carries it on? */
+  journaled?(kept: boolean): void;
   /** What came with the message: its pictures are shown to the agent inline. A resumed turn has only the list of files. */
   cargo?: MediaRef[];
   /** He said yes to this whole job on its card, so this one turn may do it (app-next/turn.ts). */
@@ -669,7 +702,7 @@ async function runAppTurn(o: {
   invoke?: typeof invokeAgent;
 } & (TurnInput | { inEvent: MessageEvent; ready: Promise<TurnInput | null> })): Promise<ShownReply | null> {
   const botName = o.instance.config.name;
-  let turn: { done(): void } | null = null;
+  let turn: TrackedTurn | null = null;
   let ended = false;
   let wordsIn = !("ready" in o);
   // In the journal from the moment the words exist, wherever the turn stands in line. Never once the turn
@@ -679,7 +712,8 @@ async function runAppTurn(o: {
     wordsIn = true;
     if (ended) return i;
     settleAnswer(o.user, botName, i.inEvent.meta?.about, i.said);
-    turn = trackTurn({ bot: botName, userId: o.user.userId, chatId: o.chatId, surface: o.surface, inputWasVoice: o.inputWasVoice, messageId: i.inEvent.meta?.messageId ?? null, prompt: i.journalPrompt, said: i.said, startedAt: i.inEvent.timestamp, ...(i.inEvent.meta?.about ? { about: i.inEvent.meta.about } : {}), ...(o.approved ? { approved: true } : {}), ...(o.yes ? { yes: o.yes } : {}) });
+    turn = trackTurn({ bot: botName, userId: o.user.userId, chatId: o.chatId, surface: o.surface, inputWasVoice: o.inputWasVoice, messageId: i.inEvent.meta?.messageId ?? null, prompt: i.journalPrompt, said: i.said, startedAt: i.inEvent.timestamp, ...(i.inEvent.meta?.about ? { about: i.inEvent.meta.about } : {}), ...(o.approved ? { approved: true } : {}), ...(o.yes ? { yes: o.yes } : {}), ...(o.note ? { note: o.note } : {}) });
+    o.journaled?.(turn.key !== null);
     return i;
   };
   const input: Promise<TurnInput | null> = "ready" in o ? o.ready.then((i) => i && begin(i)) : Promise.resolve(begin(o));
@@ -689,6 +723,8 @@ async function runAppTurn(o: {
   let streamId = "";
   const steps = new Steps(isOwner(o.user), (step) => broadcastEvent({ type: "stream-step", streamId, botName, userId: o.user.userId, step }));
   const reply = followReply(o.user.userId, botName, track, steps);
+  // Whether Zali speaks at all depends on the whole answer, so that one waits for it.
+  const spoken = o.inputWasVoice ? spokenAnswer(o.instance.config, o.user.userId, track.clientMessageId ?? undefined) : null, ahead = botName !== "zali";
   try {
     const result = await runDashboardTurn(o.user.userId, botName, async (abortSignal) => {
       const i = await untilAborted(input, abortSignal);
@@ -698,7 +734,8 @@ async function runAppTurn(o: {
       const about = i.inEvent.meta?.about ? await sourceContext(o.user, botName, i.inEvent.meta.about) : "";
       const plan = planTurn(o.user, botName, { approved: o.approved, yes: o.yes });
       const { extraSystemHint, ...planned } = plan.options;
-      const hint = [o.extraSystemHint, extraSystemHint].filter(Boolean).join("\n\n");
+      if (ahead) spoken?.warm();
+      const hint = [o.extraSystemHint, o.note, extraSystemHint].filter(Boolean).join("\n\n");
       const pictures = o.cargo?.length ? await chatPictures(o.cargo) : null;
       const message = pictures ? tagDashboardMessageForBot(withCargo(o.cargo!, i.said, pictures), botName, o.user) : i.message;
       return (o.invoke ?? invokeAgent)({
@@ -713,7 +750,9 @@ async function runAppTurn(o: {
         abortSignal,
         onStreamEvent: (e) => {
           streamId = e.streamId;
-          broadcastEvent(scopedStreamEvent(reply.note(e as unknown as Record<string, unknown>), o.user));
+          const placed = reply.note(e as unknown as Record<string, unknown>);
+          if (ahead) spoken?.hear(placed);
+          broadcastEvent(scopedStreamEvent(placed, o.user));
         },
         onStep: (s) => steps.took(s),
         thread: { userId: o.user.userId, excludeMessageId: i.inEvent.meta?.messageId ?? null },
@@ -721,33 +760,36 @@ async function runAppTurn(o: {
       }).then((r) => ({ ...r, response: plan.finish(r.response), may: plan.may })).finally(() => plan.close());
     }, track);
     if (!result) return null;
-    return await broadcastDashboardAgentReply({ instance: o.instance, botName, response: result.response, inputWasVoice: o.inputWasVoice, user: o.user, chatId: o.chatId, source: o.source, mirrorTelegram: o.mirrorTelegram, replyTo: o.inEvent, steps: steps.save(o.user.userId), may: result.may });
+    return await broadcastDashboardAgentReply({ instance: o.instance, botName, response: result.response, inputWasVoice: o.inputWasVoice, user: o.user, chatId: o.chatId, source: o.source, mirrorTelegram: o.mirrorTelegram, replyTo: o.inEvent, steps: steps.save(o.user.userId), may: result.may, spoken });
   } finally {
     ended = true;
     reply.end();
+    spoken?.close();
     // Over, whatever came of it: a reply, only a file, an error, nothing heard, a stop.
     broadcastEvent({ type: "turn-over", botName, userId: o.user.userId, messageId: track.messageId, clientMessageId: track.clientMessageId });
-    (turn as { done(): void } | null)?.done();
+    (turn as TrackedTurn | null)?.done();
+    aloud.over(o.user.userId, botName, o.inEvent.meta?.clientMessageId);
   }
 }
 
-/** His words into a conversation from somewhere else in the app (a yes on a card, a button that sends): his message in the thread, then a normal turn. */
-export function runAppText(o: { instance: BotInstance; gatewayConfig: GatewayConfig; user: UserConfig; text: string; about?: NonNullable<MessageEvent["meta"]>["about"]; approved?: boolean; yes?: string }): MessageEvent {
+/** His words into a conversation from somewhere else in the app (a yes on a card, a button that sends): his message in the thread, then a normal turn. `kept`: it is in the journal. `over`: it has ended, however it went; false: it broke before it was a turn, so nothing of it ran. */
+export function runAppText(o: { instance: BotInstance; gatewayConfig: GatewayConfig; user: UserConfig; text: string; about?: NonNullable<MessageEvent["meta"]>["about"]; approved?: boolean; yes?: string; note?: string }): { kept: boolean; over: Promise<boolean> } {
+  let kept = false, began = false;
   const { instance, user, text } = o;
   const bot = instance.config.name;
   const chatId = appChatId(user);
   const inEvent: MessageEvent = { type: "message", bot, direction: "in", contentType: "text", text, timestamp: new Date().toISOString(), chatId, userId: user.userId, senderName: user.name, source: "app", ...(o.about ? { meta: { about: o.about } } : {}) };
   broadcast(inEvent);
-  runAppTurn({
-    instance, gatewayConfig: o.gatewayConfig, user, chatId, inEvent, approved: o.approved, yes: o.yes,
+  const over = runAppTurn({
+    instance, gatewayConfig: o.gatewayConfig, user, chatId, inEvent, approved: o.approved, yes: o.yes, note: o.note, journaled: (yes) => ((began = true), (kept = yes)),
     journalPrompt: text, message: tagDashboardMessageForBot(text, bot, user), said: text,
     surface: "app", inputWasVoice: false, source: "app", mirrorTelegram: false,
   }).catch((err) => {
     if (isManualTurnCancel(err)) return;
     console.error(`[dashboard] app turn error for ${bot}:`, err);
     broadcast({ type: "message", bot, direction: "out", contentType: "text", text: "Error processing message. Try again.", timestamp: new Date().toISOString(), chatId, userId: user.userId, senderName: user.name, source: "app" });
-  });
-  return inEvent;
+  }).then(() => began);
+  return { kept, over };
 }
 
 /** Tell the user's open apps where their message stands: waiting behind another turn, or with the agent now. */
@@ -832,7 +874,7 @@ import { personName } from "./person-names.js";
  * downstream handlers read it via `c.get("user")`. Typing it here keeps
  * c.set/c.get from falling back to Hono's default `never` key shape.
  */
-type DashEnv = { Variables: { user: UserConfig } };
+type DashEnv = { Variables: { user: UserConfig; /** A computer's talk key made this call (aloud.ts). */ talker?: Device } };
 
 export function createDashboard(instances: BotInstance[], gatewayConfig: GatewayConfig): Hono<DashEnv> {
   const dash = new Hono<DashEnv>();
@@ -970,7 +1012,14 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     if (path === "/ui/login" || path === "/ui/logout" || path === "/ui/health" || path.match(/^\/ui\/[^/]+\.(css|js|png|svg|ico|json|woff2?)$/)) {
       return next();
     }
-    const user = resolveUser(c);
+    let user = resolveUser(c);
+    // A computer's talk key opens these few calls and is no sign-in anywhere else.
+    const talker = !user && aloudPath(c.req.method, path) ? talkDevice(c.req.header("X-AHI-Token")) : null;
+    if (talker) {
+      user = lookupByUserId(talker.userId);
+      seen(talker.id, talker.userId, c.req.header("user-agent") ?? "");
+      c.set("talker", talker);
+    }
     if (!user) {
       if (path === "/ui" || path === "/ui/") {
         const html = readFileSync(join(PUBLIC_DIR, "index.html"), "utf-8");
@@ -1826,7 +1875,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     return result.ok ? c.json(result) : c.json({ error: result.error }, 400);
   });
 
-  type VoiceSendResult = { status: 200 | 400 | 409 | 422 | 507; body: Record<string, unknown> };
+  type VoiceSendResult = { status: 200 | 400 | 401 | 409 | 422 | 507; body: Record<string, unknown> };
   /** Voice notes being worked on right now, by user, agent and message: a repeat of the same upload joins it. */
   const voiceInFlight = new Map<string, Promise<VoiceSendResult>>();
   const voiceKey = (userId: string, botName: string, inEvent: MessageEvent | null, clientMessageId?: string) => {
@@ -1896,8 +1945,8 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     const botName = instance.config.name;
     const chatId = appChatId(user);
     const media = inEvent.media!;
-    const say = (text: string, replyTo?: MessageEvent) =>
-      broadcast({ type: "message", bot: botName, direction: "out", contentType: "text", text, timestamp: new Date().toISOString(), chatId, userId: user.userId, senderName: user.name, source: "app", ...(replyTo?.meta?.messageId ? { meta: { replyTo: { messageId: replyTo.meta.messageId, ...(replyTo.meta.clientMessageId ? { clientMessageId: replyTo.meta.clientMessageId } : {}) } } } : {}) });
+    const say = (text: string, replyTo?: MessageEvent, quiet = false) =>
+      broadcast({ type: "message", bot: botName, direction: "out", contentType: "text", text, timestamp: new Date().toISOString(), chatId, userId: user.userId, senderName: user.name, source: "app", ...(replyTo?.meta?.messageId ? { meta: { replyTo: { messageId: replyTo.meta.messageId, ...(replyTo.meta.clientMessageId ? { clientMessageId: replyTo.meta.clientMessageId } : {}) }, ...(quiet ? { quiet: true as const } : {}) } } : {}) });
     /** The note as stored right now (its words may have landed since this started). */
     const storedNow = () => getMessagesForUser(botName, user.userId, LIVE_THREAD_CAP).find((m) => m.meta?.messageId === inEvent.meta?.messageId) ?? inEvent;
 
@@ -1950,7 +1999,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
       if (!transcript) {
         // Not a failure (a silent note sent by accident should not sit on the phone asking for a retry),
         // but never silence either: the thread says nothing was heard.
-        if (!storedNow().meta?.turnCancelled) say("I didn't hear anything in that voice note.", inEvent);
+        if (!storedNow().meta?.turnCancelled) say("I didn't hear anything in that voice note.", inEvent, aloud.has(user.userId, botName, inEvent.meta?.clientMessageId));
         return { status: 200, body: { ok: true, media: event.media, transcript, warning: "No transcript detected" } };
       }
       return { status: 200, body: { ok: true, media: event.media, transcript, durationSec: event.meta?.voiceDuration } };
@@ -1972,7 +2021,7 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
    * The audio is either the upload itself, or (`live`) a recording that arrived while it was being recorded
    * and has now been sent: most of its words are in already.
    */
-  async function takeInVoiceNote(o: { user: UserConfig; instance: BotInstance; clientDuration?: number; clientMessageId?: string; about?: SourceRef | null } & ({ raw: Buffer; mime: string } | { live: LiveNote })): Promise<VoiceSendResult> {
+  async function takeInVoiceNote(o: { user: UserConfig; instance: BotInstance; clientDuration?: number; clientMessageId?: string; about?: SourceRef | null; /** From a computer's talk key: which one, and when it was said. */ talker?: { device: string; saidAt: number } } & ({ raw: Buffer; mime: string } | { live: LiveNote })): Promise<VoiceSendResult> {
     const { user, instance } = o;
     const botName = instance.config.name;
     const chatId = appChatId(user);
@@ -2011,6 +2060,9 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
         meta: { voiceDuration: durationSec, transcribing: true, ...(o.about ? { about: o.about } : {}), ...(o.clientMessageId ? { clientMessageId: o.clientMessageId } : {}) },
         media,
       };
+      // Signed out while it was on its way.
+      if (o.talker && !isIn(o.talker.device)) return { status: 401, body: { error: "Unauthorized" } };
+      if (o.talker && o.clientMessageId) aloud.take({ id: o.clientMessageId, userId: user.userId, bot: botName, ...o.talker });
       broadcast(inEvent);
       return await finishVoiceNote(user, instance, inEvent, stored.audioBuffer, audio.words);
     } catch (err: any) {
@@ -2064,11 +2116,14 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     }
   }, Number(process.env.VOICE_NOTE_RECOVER_AFTER_MS ?? 3000)).unref?.();
 
+  aloudRoutes(dash, aloud, () => instances.map((i) => i.config.name));
+  aloud.start();
+
+  // Refused by its declared size before any of it is read into memory, and by what arrives when it declares none (the form adds a little to the audio).
+  dash.use("/ui/voice-send", bodyLimit({ maxSize: DASHBOARD_VOICE_MAX_BYTES + 64 * 1024, onError: (c) => c.json({ error: "Voice note too large" }, 413) }));
   dash.post("/ui/voice-send", async (c) => {
     const user = c.get("user") as UserConfig | undefined;
     if (!user) return c.json({ error: "Unauthorized" }, 401);
-    // Refused by its declared size before any of it is read into memory (the form adds a little to the audio).
-    if (Number(c.req.header("content-length") ?? 0) > DASHBOARD_VOICE_MAX_BYTES + 64 * 1024) return c.json({ error: "Voice note too large" }, 413);
 
     const formData = await c.req.formData();
     const file = formData.get("audio") || formData.get("file");
@@ -2092,12 +2147,18 @@ export function createDashboard(instances: BotInstance[], gatewayConfig: Gateway
     if (!sentAs(user, formData.get("as"))) return c.json(WRONG_USER, 412);
     const clientDurationRaw = formData.get("durationSec");
     const clientMessageId = cleanClientMessageId(formData.get("clientMessageId"));
+    const talker = c.get("talker");
+    if (talker && !isIn(talker.id)) return c.json({ error: "Unauthorized" }, 401);
+    if (talker && !clientMessageId) return c.json({ error: "Missing clientMessageId" }, 400);
     // The whole recording is here: what was held from while it was recorded is not needed (and is wiped).
-    if (clientMessageId) deleteLiveNote(user.userId, clientMessageId);
+    if (clientMessageId && !talker) deleteLiveNote(user.userId, clientMessageId);
     const result = await oncePerNote(voiceKey(user.userId, botName, null, clientMessageId), () =>
-      takeInVoiceNote({ user, instance, raw, mime: originalMime, clientDuration: typeof clientDurationRaw === "string" ? Number(clientDurationRaw) : undefined, clientMessageId, about: cleanSource(formData.get("source")) }),
+      takeInVoiceNote({ user, instance, raw, mime: originalMime, clientDuration: typeof clientDurationRaw === "string" ? Number(clientDurationRaw) : undefined, clientMessageId, about: cleanSource(formData.get("source")), talker: talker && { device: talker.id, saidAt: Date.now() - Math.max(0, Number(formData.get("agoMs")) || 0) } }),
     );
-    return c.json(result.body, result.status);
+    // A talk key hears what became of a note, never its words or its recording: the id may be that of one it did not send.
+    const { ok, warning, error } = result.body;
+    // `taken` = it is stored here, so whoever sent it need not keep it, whatever became of its words.
+    return c.json({ ...(talker ? { ok, warning, error } : result.body), taken: !!clientMessageId && noteTaken(botName, user.userId, clientMessageId, result) }, result.status);
   });
 
   /*

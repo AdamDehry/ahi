@@ -4,8 +4,8 @@ description: Make a slow Next.js App Router + Supabase (PostgREST) app feel inst
 version: 1.0.0
 category: code-quality
 private: false
-last_verified: 2026-12-16
-verified_by: zali
+last_verified: 2026-12-30
+verified_by: skills-audit
 ---
 
 # instant-screens-next-supabase

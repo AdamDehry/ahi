@@ -34,6 +34,10 @@ describe("the live line's door", () => {
     for (const [cookie, q] of [[`ahi_token=${A}`, ""], [`ahi_token=${A}; ahi_device=made-up`, ""], [`ahi_token=${A}; ahi_device=${hers}`, ""], [`ahi_token=${A}; ahi_device=${out}`, ""], [`ahi_token=${A}; not_ahi_device=${his}`, ""], ["", `&token=${A}`], [`ahi_device=${out}`, `&token=${A}`], [`ahi_device=${his}`, ""], ["ahi_token=%", ""]]) assert.equal((await dial(cookie, q)).code, 401, `${cookie} ${q}`.replaceAll(A, "A"));
     assert.equal((await dial(`ahi_token=${B}; ahi_device=${hers}`)).code, 404, "Dina has none");
   });
+  test("a computer's talk key is no sign-in here either, however it is given", async () => {
+    const { device: mac, key } = letIn("omer", "AHI-Talk/0.3.0 (Mac OS X)", "code", true, "talk");
+    for (const [cookie, q] of [[`ahi_token=${key}`, ""], [`ahi_token=${key}; ahi_device=${mac.id}`, ""], [`ahi_device=${mac.id}`, `&token=${key}`]]) assert.equal((await dial(cookie, q)).code, 401);
+  });
   test("signing a device out ends its line, and only its", async () => {
     const one = device(), two = device("omer", true), cookies = [`ahi_token=${A}; ahi_device=${one.device.id}`, `ahi_token=${two.key}`];
     const [a, b] = await Promise.all(cookies.map((c) => dial(c)));

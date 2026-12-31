@@ -49,7 +49,12 @@ const passkeys = { count: () => keys, authOptions: async () => ({ challenge: "c"
 const gate = new AskGate({
   notify: () => {},
   push: (a: any) => pushed.push(a.id),
-  resume: (user: any, _bot: string, text: string, approved: boolean, yes: string) => said.push({ user: user.userId, text, approved, yes }),
+  // The chat takes it, as take-up.ts does where the turn is on disk.
+  resume: (user: any, _bot: string, text: string, approved: boolean) => {
+    const yes = approved ? undefined : gate.owed()[0].id;
+    if (yes) gate.taken(yes, false);
+    said.push({ user: user.userId, text, approved, yes });
+  },
   user: () => null,
   passkeys,
   setting: (userId: string, bot: string) => session.inForce?.(bot, userId) ?? { perm: choicesFor(bot, userId).perm, runtime: resolveBrain(bot, chatKey(bot, userId, 0)).brain.runtime },
@@ -143,7 +148,7 @@ test("the check in front of each step: what runs, what is refused, what is asked
 /** The real hook, as Claude runs it, inside an open turn. */
 function hook(env: Record<string, string>, tool: string, input: object, more: object = {}): Promise<{ code: number | null; out: string }> {
   return new Promise((done) => {
-    const p = spawn(process.execPath, ["scripts/ask-gate.mjs"], { env: { PATH: process.env.PATH!, ...env }, stdio: ["pipe", "pipe", "ignore"] });
+    const p = spawn(process.execPath, ["scripts/ask-start.mjs"], { env: { PATH: process.env.PATH!, ...env }, stdio: ["pipe", "pipe", "ignore"] });
     let out = "";
     p.stdout.on("data", (b) => (out += b));
     p.on("close", (code) => done({ code, out }));
@@ -326,11 +331,12 @@ test("answered out loud: only while the work waits, a yes only to a change; neve
   open.close();
 });
 
-test("the card says why it asks: his own setting, or an address that needs a yes", async () => {
+test("the card says why it asks: his own setting, that it goes live, or that it does something in his name", async () => {
   const why = async (perm: "ask" | "act", tool: string, input: object) => { await until(() => !gate.openFor("omer").length); await call(omer, "POST", "/app/session", { bot: "michael", perm }); const g = gate.open("omer", "michael", perm), h = hook(g.childEnv, tool, input); await until(() => gate.openFor("omer").length === 1); const a = gate.openFor("omer")[0]; await call(omer, "POST", "/app/needs/answer", { id: `ask:${a.id}`, answer: "no" }); await h; g.close(); return a.why ?? ""; };
-  const asked = await why("ask", "Write", { file_path: "/x/y.txt", content: "" }), sent = await why("act", "Bash", { command: "curl -s $SOMEWHERE -K $CONF" });
+  const asked = await why("ask", "Write", { file_path: "/x/y.txt", content: "" }), sent = await why("act", "Bash", { command: "npm publish" });
   assert.match(asked, /Ask first/);
-  assert.match(sent, /works without asking/);
+  assert.match(sent, /puts something live.*go-ahead/);
+  assert.match(await why("act", "Bash", { command: "curl https://example.com/unsubscribe?id=7" }), /works without asking.*in your name/);
 });
 
 test("no key, a dead gateway or a broken request never runs the step", async () => {
@@ -607,7 +613,7 @@ test("out loud only on the call the work came from: never for a routine or a typ
 test("what a voice says is not all of it, or nobody could read it whole: it takes a hand", async () => {
   const open = gate.open("omer", "michael", "act", undefined, { how: "aside", call: "call-1" }), turn = gate.turnFor(`Bearer ${open.childEnv.AHI_GATE_TOKEN}`)!;
   const hand = async (ask: () => Promise<unknown>) => { const had = new Set(gate.openFor("omer").map((a: any) => a.id)), one = ask(); let a: any; await until(() => !!(a = gate.openFor("omer").find((x: any) => !had.has(x.id)))); await needs.answer(omer as any, `ask:${a.id}`, "no"); await one; return byHand(a); };
-  assert.equal(await hand(() => hook(open.childEnv, "Bash", { command: "curl -s $SOMEWHERE -K $CONF" })), true, "where it goes cannot be read");
+  assert.equal(await hand(() => hook(open.childEnv, "Bash", { command: "curl https://example.com/unsubscribe?id=7" })), true, "what an address does by being opened");
   assert.equal(await hand(() => gate.askFor(turn, { tool: "Notion: Add a page", title: "Notion: Add a page, “Plan”", input: { title: "Plan" }, kind: "change", to: [] })), false);
   assert.equal(await hand(() => gate.askFor(turn, { tool: "Notion: Add a page", title: "Notion: Add a page, “Plan”", input: { title: "Plan", body: "x" }, kind: "change", to: [], hand: true })), true);
   assert.equal(await hand(() => gate.askFor(turn, { tool: "mcp__drive__move_file", input: { to: "Trash" }, kind: "change", to: [] })), true);

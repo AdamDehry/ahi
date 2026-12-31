@@ -345,9 +345,17 @@ const approve = (userId: string, need: string | undefined | null | false) => (ne
 let calling: { on(userId: string): boolean; settled(userId: string, need: string): boolean } = { on: () => false, settled: () => false };
 export const setCalling = (c: typeof calling): void => void (calling = c);
 
+/** An answer asked for out loud at a computer: it is played there, and alerts only if it was not (aloud.ts). */
+let playedAloud: (event: MessageEvent) => boolean = () => false;
+export const setAloud = (fn: typeof playedAloud): void => void (playedAloud = fn);
+/** Not into a call, and not into Shabbat. */
+export const mayPlayAloud = (userId: string): boolean => !calling.on(userId) && !(loadState(userId).settings.shabbat && restrictionAt(new Date()).restricted);
+
 const HELD_MAX = 40;
-const hold = (userId: string, a: Omit<Held, "id">) => change(userId, (state) => {
-  const all = [...(state.held ?? []), { ...a, id: randomUUID() }], over = Math.max(0, all.length - HELD_MAX);
+/** `id`, when given, is one it may be asked to hold again after a restart: it is held once. */
+const hold = (userId: string, a: Omit<Held, "id"> & { id?: string }) => change(userId, (state) => {
+  if (a.id && state.held?.some((h) => h.id === a.id)) return;
+  const all = [...(state.held ?? []), { ...a, id: a.id ?? randomUUID() }], over = Math.max(0, all.length - HELD_MAX);
   state.held = all.slice(over);
   // One that is being told right now is not one more to tell.
   const more = all.slice(0, over).filter((h) => !telling.get(userId)?.has(h.id)).length;
@@ -407,11 +415,12 @@ export async function deliverHeld(userId: string, now = Date.now()): Promise<num
  * the banner when the app is focused; settings are enforced here so a
  * muted agent / quiet hours never even reaches the device.
  */
-export function sendPushForMessage(event: MessageEvent): void {
-  void (async () => {
+export function sendPushForMessage(event: MessageEvent): Promise<void> {
+  return (async () => {
     try {
       if (event.direction !== "out" || event.meta?.quiet) return;
       if (!isPerson(event.userId)) return;
+      if (playedAloud(event)) return;
       // A search the user ran themselves is already on their screen.
       if (event.meta?.search && event.meta.search.by === event.userId) return;
       // A studio job's "making 4" card is not news; its decision (the same
@@ -424,7 +433,7 @@ export function sendPushForMessage(event: MessageEvent): void {
       const s = state.settings;
       const blocked = pushVerdict(s, { agent: event.bot, ...kindOf(event) });
       const call = !blocked && calling.on(event.userId), item = event.meta?.review?.item;
-      if (blocked === "quiet-hours" || blocked === "sacred" || call) return hold(event.userId, { title: titleFor(event.bot), body: previewText(event), url: messagePushUrl(event), at: event.timestamp, ...(call ? { call: true } : {}), ...(item ? { need: `item:${item}` } : {}) });
+      if (blocked === "quiet-hours" || blocked === "sacred" || call) return hold(event.userId, { title: titleFor(event.bot), body: previewText(event), url: messagePushUrl(event), at: event.timestamp, ...(call ? { call: true } : {}), ...(item ? { need: `item:${item}` } : {}), ...(event.meta?.aloud || event.meta?.agentFiles?.note ? { id: event.meta.messageId } : {}) });
       if (blocked) return;
 
       const payload = JSON.stringify({

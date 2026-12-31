@@ -1,10 +1,10 @@
 ---
 name: headless-browser-on-vps
 description: Get a headless Chromium (Playwright) and poppler working on a Linux server where you have no sudo, then screenshot pages, render components, or read PDFs and slide decks as images. Use for UI screenshots, visual checks of a built page, or reading a PDF/design deck the agent can't parse as text. Not for driving a logged-in browser session (use browser-control).
-version: 1.7.0
+version: 1.9.1
 category: design
 private: false
-last_verified: 2026-12-09
+last_verified: 2026-12-23
 verified_by: zali
 ---
 
@@ -125,6 +125,41 @@ Unpack the missing system libraries into your home, point `LD_LIBRARY_PATH` at t
       menu that closes on outside `pointerdown`: the modal dies on the first touch.
     - Handles a library draws on a canvas (konva crop corners) are not in the DOM. Find them by scanning the canvases'
       `getImageData` for the handle colour, then drag from there. Assert the result (saved image smaller than the original), not just the drag.
+
+11. A CSS-only fix, with no Playwright module installed anywhere: run the cached shell binary directly.
+    - Write a static HTML file that links the app's REAL stylesheet(s) and copies the component's markup and shell
+      classes (e.g. `.ap.app.rail`). Make a second copy pointing at the old stylesheet (`git show origin/main:<css> > /tmp/x.css`).
+    - Measure inside the page and write the result into `document.title`; `--dump-dom` then returns it:
+      `chrome-headless-shell --no-sandbox --disable-gpu --allow-file-access-from-files --window-size=390,844 --dump-dom file://…`
+      (`--screenshot=<abs path>.png` for the picture; one run per viewport). Before/after counts, not eyeballing.
+    - Lock the rule in a node:test with `postcss.parse(css).walkRules` asserting on `rule.selectors` (fails on main, passes fixed).
+
+13. Prove mobile layout and touch behavior of a Next.js client screen without a database or live credentials:
+    - If the project already has esbuild and puppeteer-core, bundle the actual shell/screens and React with automatic JSX.
+      Resolve project aliases against the source tree (use a git archive of the base commit for the before version).
+      Stub Next navigation, links and images at the bundle boundary; stub server actions as explicitly read-only. Supply
+      fixture responses in window.fetch with the actual API shapes. Serve only the fixture bundle, styles, and public assets
+      on loopback with connect-src 'none'; start with a clean environment and a capped scope. Check the browser console
+      for errors before trusting a screenshot. A unit started with systemd-run needs an explicit working directory.
+    - Compile the real Tailwind globals once. Load the actual CSS in the same order as the app. A real browser emulator
+      often reports zero notch insets: for both versions substitute only env(safe-area-inset-*) in the served CSS with
+      test variables, set those on the root before rendering, and measure the actual device bounds. Capture portrait at
+      320, 360, 375, 390 and 430 px plus a coarse-pointer landscape pass. Assert that the shell height equals innerHeight,
+      the header begins inside the inset, the tab row ends at the viewport bottom, and there is no document overflow.
+      Where the nav is a grid row, adding its height again to the scroll area manufactures dead space.
+    - To simulate a software keyboard, reduce visualViewport.height using a test EventTarget with the expected offsets
+      and emit resize (also emit window resize if replacing the object after listeners registered). Measure dropdown
+      bounds against the remaining visible area. Restore the viewport and assert that selection and list state survived.
+    - Puppeteer's CDP Input.dispatchTouchEvent with touchStart, several touchMove positions, then touchEnd gives a real
+      scroll gesture. Assert scrollTop changed and the original screen remained mounted, then tap a result and verify
+      the chosen identity downstream. Keep reduced-motion on for captures. State that a headless simulation cannot prove
+      physical Safari toolbar or keyboard behavior.
+    - To reproduce a tap racing asynchronous results, withhold the fixture fetch response, wait for the original row,
+      send CDP touchStart, release the response, wait for the data to arrive, and assert the row key and bounds still
+      match before sending touchEnd. Assert the downstream selected identity. For a form handoff, capture FormData in
+      the read-only server-action stub and compare the posted fields with the rendered choice. To check responsive
+      fixed bulk bars whose selection controls hide on phones, select at tablet width and resize the same touch page
+      to phone width; scroll the actual list to its end and compare the last row and bar bounds with the nav bounds.
 
 ## Gotchas
 

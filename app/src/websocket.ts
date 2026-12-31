@@ -576,15 +576,20 @@ export function liveCallFor(userId: string, bot: string): { voiceStreamId: strin
  * His live app call, whichever device it is on: what the "Take it here" row on his other devices reads.
  * `on` is the device's id (its cookie), null while the call waits for its device to come back.
  */
-export function liveAppCall(userId: string): { voiceStreamId: string; bot: string; startedAt: number; on: string | null } | null {
+export function liveAppCall(userId: string): { voiceStreamId: string; bot: string; startedAt: number; on: string | null; transport: CallTransport } | null {
   let found: VoiceSession | null = null;
   for (const s of voiceSessionsById.values()) {
     if (s.channel !== "app" || s.user?.userId !== userId || s.ending) continue;
     if (!found || s.startedAt > found.startedAt) found = s;
   }
-  return found && { voiceStreamId: found.voiceStreamId, bot: found.bot, startedAt: found.startedAt, on: (found.ws && socketDevices.get(found.ws)) ?? null };
+  return found && { voiceStreamId: found.voiceStreamId, bot: found.bot, startedAt: found.startedAt, on: (found.ws && socketDevices.get(found.ws)) ?? null, transport: found.transport };
 }
-/** An app call began, moved to another device or ended. */
+/** An app call of his with this agent that a restart cut, and that his app may still come back for. */
+export const appCallHeld = (userId: string, bot: string): boolean => [...restorableCalls.values()].some(({ cp }) => cp.userId === userId && cp.bot === bot && cp.channel === "app");
+/** He said "stop" on a call, whether or not anything was running. */
+let callStopped: ((voiceStreamId: string) => void) | null = null;
+export const onCallStop = (fn: (voiceStreamId: string) => void): void => void (callStopped = fn);
+/** An app call began, moved to another device or ended, or one a restart cut is not coming back. */
 let appCallChanged: ((userId: string) => void) | null = null;
 export const onAppCallChange = (fn: (userId: string) => void): void => void (appCallChanged = fn);
 const callChanged = (s: VoiceSession): void => {
@@ -666,6 +671,8 @@ export interface MessageEvent {
     routine?: FromRoutine;
     /** It lands in the conversation without an alert (a routine that ran clean, a talk that is still going on). */
     quiet?: true;
+    /** The answer to a note from a computer's talk key: played there, so an open app makes no sound for it (aloud.ts). */
+    aloud?: true;
     /** The Echo talk this was said in (echo/talks.ts): the app shows the talk as one card. `talkShown` = and this message too. */
     talk?: string;
     talkShown?: true;
@@ -695,7 +702,8 @@ export interface MessageEvent {
      * (src/chat-files/, the send-file CLI): which agent sent them. The thread
      * tail tells the agent it sent those files, by name.
      */
-    agentFiles?: { by: string };
+    /** `note` = the note from a talk key it was made for: it alerts with the answer, or for it (aloud.ts). */
+    agentFiles?: { by: string; note?: string };
     /** Present ONLY on the card of a file an agent opened beside the conversation (src/app-next/show.ts): the file itself, by its place in All files. */
     shown?: { path: string; name: string; size: number };
     /** A web page Michael offers him: nothing of it is loaded until he taps (app-next/show.ts). */
@@ -1763,6 +1771,7 @@ function startCallSession(
       if (audible || recentBarge || heardDuringPlayout(voiceStreamId, session.utteranceStartedAt)) {
         // Whatever is audible or running now is cut, even if this utterance already cut an earlier
         // turn — newer work may have started since. Cutting work already cut is harmless.
+        callStopped?.(voiceStreamId);
         if (audible || turnsInFlight(voiceStreamId) > 0) cutCall(session, "a stop", true);
         console.log(`[voice] ${voiceStreamId} stop heard — an interrupt, not a turn${recentBarge ? " (after the barge-in)" : ""}`);
         session.speechEndedAt = null;
@@ -2510,6 +2519,7 @@ function settleRestoredCall(id: string): void {
   clearTimeout(held.timer);
   restorableCalls.delete(id);
   writeRestartCard(held.cp, held.resolveUser);
+  appCallChanged?.(held.cp.userId);
 }
 
 /** Does this call (id + start) already have a card in its owner's thread? */
@@ -2820,6 +2830,7 @@ function handleVoiceSessionRecord(ws: WebSocket, msg: Record<string, unknown>): 
     clearTimeout(kept.timer);
     restorableCalls.delete(id!);
     callCheckpoints.remove(id!);
+    appCallChanged?.(user.userId);
   }
   answer("voice-record-saved", id ? cardOfCall(bot, user.userId, id)?.meta?.voiceSession?.recordId : undefined);
 }
@@ -3071,7 +3082,7 @@ export function deliverMessageEvent(event: MessageEvent): void {
   // enforced inside; the service worker suppresses the banner when the
   // app is focused; the voice upgrade re-push replaces the text one via
   // the shared notification tag (meta.messageId).
-  sendPushForMessage(event);
+  void sendPushForMessage(event);
 }
 
 /**

@@ -11,7 +11,7 @@ agents/         the agents' souls (copied into AHI_OS by setup)
 mission-control/ starter files for Michael's workspace
 skills/         the skills shelf: skills/<category>/<skill>/SKILL.md, plus MANIFEST.json
 foreman/        supervised build sessions (Linux; copied into AHI_OS by setup) — see foreman/README.md
-docs/           this page, the real browser in the panel (docs/BROWSER.md) and the README's screenshots (docs/images)
+docs/           this page, the real browser in the panel (docs/BROWSER.md), hold to talk (docs/HOLD-TO-TALK.md) and the README's screenshots (docs/images)
 ```
 
 ## Build
@@ -90,6 +90,26 @@ On Linux, AHI Setup also installs the foreman, which lets Michael start, watch a
 build sessions in the background. It needs `tmux`, `git` and `python3`; see `AHI_OS/foreman/README.md`. On a Mac
 or Windows it is not installed.
 
+## Hold to talk
+
+It lives in the desktop app (`app/onboarding/src/talk/`), not in AHI's pages: they are a website and have no line to the app.
+
+- `native/hold-key-mac.c` and `hold-key-win.c` watch one key and print a word when it goes down or up. `npm run stage:runtime`
+  builds the one for the system it runs on, with the compiler that is there (Xcode's `cc`; `gcc` or `clang` on Windows), and
+  packing stops without it. `hold.cjs` decides what a press means.
+- `stage.cjs` and `ui/mark.*` are one small window that never takes the keyboard. The mark, the microphone and the
+  loudspeaker are all in it. It may open the microphone only while the key is held.
+- `talker.cjs` and `outbox.cjs` record, send and play. A recording is a file from its first moment.
+- The server's half is `app/src/aloud.ts`. The computer signs in with a one-time code and gets a key that opens
+  `/ui/voice-send` and `/ui/aloud*` and nothing else.
+- `app/src/aloud-voice.ts` says an answer while it is still being written, with the voice a call uses. The sound goes to the
+  computer as server-sent events, and the note in the chat is made as always. `ALOUD_LIVE=off` turns this off.
+- `ui/mark.js` alone says whether an answer is sounding, waiting or over. The mark and Escape both follow that.
+
+`node --test app/onboarding/test/talk.test.cjs` covers the rules, and `npm run test:talk` runs the real windows with a stand-in
+microphone, key and AHI, and takes pictures. What only a real computer can show is in
+`app/onboarding/NATIVE-CHECKLIST.md`.
+
 ## Skills
 
 Skills are the agents' step-by-step know-how, one shelf per category (`video`, `design`, `code-quality`,
@@ -114,7 +134,8 @@ their sha256, built by `app/scripts/skills-bundle.mjs`); **Settings → Status**
 
 ## What an agent may do without asking
 
-`app/scripts/ask-gate.mjs` stands in front of every tool in a chat turn. In "Ask first" only what is known to look runs by
+`app/scripts/ask-gate.mjs` stands in front of every tool in a chat turn. `app/scripts/ask-start.mjs` starts it and
+makes a no of every check that breaks, runs out of memory or takes too long. In "Ask first" only what is known to look runs by
 itself, and in "Only look" everything else is refused. Nothing becomes a look by its name.
 
 - **Connected apps.** A look is an app, a tool and the fields it is given, all three on the list in
@@ -134,7 +155,17 @@ itself, and in "Only look" everything else is refused. Nothing becomes a look by
   look in such a repository asks. So does one in a folder that cannot be told for certain: one that is not there, or a link
   followed by `..`, which a shell and git read differently. Known limits: the settings of a submodule inside it are not looked at, and the owner's own
   settings (`~/.gitconfig`) are taken as theirs.
-- In "Act", a send or a payment made from inside a script it runs is not seen.
+- **"Act" asks for a short list** (`GRAVE` in `app/scripts/ask-lines.mjs`): money, a message, putting something live, and
+  what it does in the owner's name on a web page. Everything else runs, commands too. "Ask first" and "Only look" read the
+  same line by a stricter list.
+- **A go-ahead for a whole job** (`app/src/app-next/go-ahead.ts`). In "Act", an agent may ask once to publish for a job to
+  its end, with `app/scripts/job-yes.mjs`. It needs two things an agent cannot make: words the owner wrote or said to that
+  same agent, found in AHI's own record, and the owner's passkey on a card that names each place. The places it knows are
+  a GitHub repository, a Vercel project and the functions of a Supabase project. It never covers money, a message, a turn
+  nobody sits with, another agent or another person. It lasts three days, seven at most, and is taken back in Review.
+- **Money and a go-ahead need a passkey**, always. Where a person has none, the answer is no, with what to do there.
+- **What this guards against is an ordinary mistake.** In "Act", a send, a payment or a publish made from inside a script it
+  runs is not seen, so an agent that hides what it does is not stopped by it.
 - An address where being opened does something (a vote, a list left, a thing confirmed or deleted) is asked about however
   it is fetched, and "Only look" refuses it (`app/scripts/deeds.mjs`). Known limit: where a fetched page leads on to by
   itself is not seen before it is fetched. In AHI's own browser and page reader it is.

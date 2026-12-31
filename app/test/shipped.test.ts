@@ -101,7 +101,7 @@ test("on Windows a path is one word to cmd, to PowerShell and to bash alike, and
     assert.deepEqual(cmd(shellPath(`C:\\${dir}`, true), env), [`C:/${dir}`], "at the end too");
   }
   // The lines that start the check and the memory go through the same quoting.
-  for (const line of [hookCommand({ script: "C:\\%TEMP%\\$TEMP\\a b\\ask-gate.mjs", mode: "act" }, "win32"), claudeSettings({ gatewayRoot: "C:\\%TEMP%\\$TEMP\\a b", aiRoot: "C:\\x", platform: "win32" }).hooks.UserPromptSubmit[0].hooks[0].command]) for (const [name, read] of [["cmd", cmd], ["PowerShell", powershell], ["bash", bash]] as const) assert.match(read(line, env)[1], /^C:\/%TEMP%\/\$TEMP\/a b\/(?:ask-gate|hooks\/ahi-retrieval)\.mjs$/, `${name}: ${line}`);
+  for (const line of [hookCommand({ script: "C:\\%TEMP%\\$TEMP\\a b\\ask-start.mjs", mode: "act" }, "win32"), claudeSettings({ gatewayRoot: "C:\\%TEMP%\\$TEMP\\a b", aiRoot: "C:\\x", platform: "win32" }).hooks.UserPromptSubmit[0].hooks[0].command]) for (const [name, read] of [["cmd", cmd], ["PowerShell", powershell], ["bash", bash]] as const) assert.match(read(line, env)[1], /^C:\/%TEMP%\/\$TEMP\/a b\/(?:ask-start|hooks\/ahi-retrieval)\.mjs$/, `${name}: ${line}`);
 });
 test("on Windows no line is written for a folder that one of the three shells would act on: AHI says to move it", () => {
   for (const dir of ["`touch gone`", "a`b & calc & c", "$(touch gone)", "$(x) & calc", "${x}", "$$", "$-", "$é", 'a"b & calc']) {

@@ -58,7 +58,7 @@ export function useCue(): void {
   const last: Record<string, string> = {};
   for (const [bot, list] of Object.entries(s.threads)) {
     const m = list[list.length - 1];
-    if (m?.direction === "out") last[bot] = m.timestamp;
+    if (m?.direction === "out" && !m.meta?.aloud) last[bot] = m.timestamp;
   }
   const key = JSON.stringify(last);
   useEffect(() => {

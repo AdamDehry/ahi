@@ -4,8 +4,8 @@ description: Put every old screen of a web app into a new design's look in one m
 version: 1.1.0
 category: design
 private: false
-last_verified: 2026-12-16
-verified_by: zali
+last_verified: 2026-12-30
+verified_by: skills-audit
 ---
 
 # redesign-theme-bridge

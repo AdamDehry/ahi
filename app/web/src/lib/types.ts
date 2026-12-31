@@ -135,6 +135,8 @@ export interface MessageEvent {
     about?: MessageAbout;
     /** On an agent's reply: the message it answers. */
     replyTo?: { messageId: string; clientMessageId?: string };
+    /** Played out loud on the computer that asked: the app makes no sound for it. */
+    aloud?: true;
     steps?: { id: string; n: number };
     /** A routine sent this: its name, and its card. */
     routine?: FromRoutine;

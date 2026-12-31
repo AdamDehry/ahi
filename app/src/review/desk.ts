@@ -1270,7 +1270,8 @@ function stripCode(title: string): string {
 
 export function announcementText(item: Pick<ReviewItem, "lane" | "title" | "desk">): string {
   const title = speakableTitle(item.title).replace(/[.!?]+$/, "") || `A new card from ${item.desk}`;
-  if (item.lane === "GREEN") return `${title} — done, and logged in Reviews.`;
+  // A check that failed is a card like this too: it says what came in, never that it is done.
+  if (item.lane === "GREEN") return `${title}. It's in Reviews, with nothing to decide.`;
   if (item.lane === "RED") return `${title} is ready for you in Reviews. It needs your fingerprint.`;
   return `${title} is ready for you in Reviews.`;
 }

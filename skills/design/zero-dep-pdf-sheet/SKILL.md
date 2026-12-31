@@ -4,7 +4,7 @@ description: Typeset a print-quality PDF (worksheet, quote, certificate, invoice
 version: 1.1.0
 category: design
 private: false
-last_verified: 2026-12-21
+last_verified: 2026-12-29
 verified_by: skills-audit
 ---
 

@@ -28,21 +28,21 @@ const page: GateAsk = { tool: "Page: shop.example", title: "On shop.example: let
 const other: GateAsk = { tool: "Bash", input: { command: "curl https://api.vercel.com/v13/deployments -d x" }, kind: "publish", to: [] };
 const soon = () => new Promise<void>((ok) => setImmediate(ok)), GONE = (e: { status?: number; message: string }) => e.status === 404 && e.message === "That is already settled.";
 const turns: Array<() => void> = [];
-let resumed: string[] = [], finger: ((ok: boolean) => void) | null = null, keys = 0;
+let resumed: string[] = [], finger: ((ok: boolean) => void) | null = null, slow = false;
 function gateNow() {
   const gate = new AskGate({
     notify() {}, push() {}, user: () => omer, url: () => "", wrote: async () => false, setting: () => ({ perm: "act", runtime: "claude" }), resume: (_u, _b, text) => void resumed.push(text),
-    passkeys: { count: () => keys, authOptions: async () => ({}), verifyAssertion: () => new Promise((ok) => (finger = (yes) => ok({ ok: yes }))) },
+    passkeys: { count: () => 1, authOptions: async () => ({}), verifyAssertion: () => (slow ? new Promise((ok) => (finger = (yes) => ok({ ok: yes }))) : Promise.resolve({ ok: true })) },
   });
   const needs = new Needs({ gate, may: () => false, changed() {} } as never);
   /** A turn of his, and a question in it. */
   const turn = (from?: TurnFrom) => { const open = gate.open("omer", "michael", "act", undefined, from); turns.push(open.close); const t = gate.turnFor(`Bearer ${open.childEnv.AHI_GATE_TOKEN}`)!; return { close: open.close, ask: (a: GateAsk) => { const r = { got: null as { allow: boolean; message?: string } | null }; void gate.askFor(t, a).then((x) => (r.got = x)); return r; }, t }; };
-  return { gate, needs, turn, tap: (id: string, answer: "yes" | "no" = "yes") => needs.answer(omer, `ask:${id}`, answer, keys ? {} : undefined), open: () => gate.openFor("omer") };
+  return { gate, needs, turn, tap: (id: string, answer: "yes" | "no" = "yes") => needs.answer(omer, `ask:${id}`, answer, {}), open: () => gate.openFor("omer") };
 }
 const wait8 = (t: TestContext) => t.mock.timers.enable({ apis: ["setTimeout"] });
 
 describe("a question about a real page", () => {
-  beforeEach(() => { rmSync(asksFile, { force: true }); (resumed = []), (finger = null), (keys = 0); });
+  beforeEach(() => { rmSync(asksFile, { force: true }); (resumed = []), (finger = null), (slow = false); });
   afterEach(async () => { for (const end of turns.splice(0)) end(); await soon(); });
 
   test("late: once its step has stopped waiting it is gone, a tap does nothing, and the same thing is asked anew", async (t) => {
@@ -91,7 +91,7 @@ describe("a question about a real page", () => {
 
   test("late: a tap whose fingerprint is still being read when the wait ends does nothing either", async (t) => {
     wait8(t);
-    keys = 1;
+    slow = true;
     const g = gateNow(), one = g.turn(), first = one.ask(page), id = g.open()[0].id;
     // The very moment: its step has just let go, and the card has not been taken off yet.
     const tap = g.tap(id).then(() => "it counted", (e: Error) => e);

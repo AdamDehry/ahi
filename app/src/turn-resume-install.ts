@@ -17,7 +17,8 @@ import { lookupByUserId, type UserConfig } from "./users.js";
 import { invokeAgent } from "./claude-invoke.js";
 import { ConcurrencyCapError, withBotSlot } from "./concurrency.js";
 import { isManualTurnCancel, runDashboardTurn } from "./dashboard-turns.js";
-import { broadcastDashboardAgentReply } from "./dashboard.js";
+import { broadcastDashboardAgentReply, talkTurnOver } from "./dashboard.js";
+import { findMessageById, StoreUnreadable } from "./message-store.js";
 import { restrictionAt } from "./review/sacred-time.js";
 import { scheduleConfigFromEnv } from "./review/schedule.js";
 import { isShuttingDown, turnJournal, turnResumeEnabled, type InflightTurn } from "./turn-journal.js";
@@ -69,10 +70,10 @@ async function tell(target: number, text: string, bot: BotInstance["bot"]): Prom
 }
 
 /** A reply that was taken up again lands as the first one would have: its lines are taken out and held to what its turn was allowed (reply-lines.ts). Gives what is shown, or null where it was only such lines. */
-export async function landReply(m: InflightTurn, response: string, may: LineOpts["may"], instance: BotInstance, user: UserConfig | null): Promise<string | null> {
+export async function landReply(m: InflightTurn, response: string, may: LineOpts["may"], instance: BotInstance, user: UserConfig | null, replyTo?: MessageEvent): Promise<string | null> {
   if (m.surface === "app-reply") {
     if (!user) throw new Error(`unknown user ${m.userId}`);
-    return (await broadcastDashboardAgentReply({ instance, botName: m.bot, response, inputWasVoice: m.inputWasVoice, user, chatId: m.chatId, source: "app", may }))?.text ?? null;
+    return (await broadcastDashboardAgentReply({ instance, botName: m.bot, response, inputWasVoice: m.inputWasVoice, user, chatId: m.chatId, source: "app", may, replyTo }))?.text ?? null;
   }
   const shown = takeSentinelFiles(response, { userId: m.userId, admin: user?.admin, bot: m.bot, may });
   let unsent: string | null = null;
@@ -99,6 +100,16 @@ export function installTurnResume(instances: BotInstance[], config: GatewayConfi
       return i;
     };
 
+    /** The message this turn answers, live or archived. While that cannot be looked up, the turn waits. */
+    const noteOf = (m: InflightTurn): MessageEvent | undefined => {
+      try {
+        return (m.messageId && findMessageById(m.bot, m.userId, m.messageId)) || undefined;
+      } catch (err) {
+        if (err instanceof StoreUnreadable) throw new TransientResumeError(err.message);
+        throw err;
+      }
+    };
+
     const resumer = new TurnResumer({
       journal: turnJournal(),
       restriction: (at) => {
@@ -110,12 +121,15 @@ export function installTurnResume(instances: BotInstance[], config: GatewayConfi
       run: async (m, prompt) => {
         const instance = instanceFor(m.bot);
         const user = lookupByUserId(m.userId);
+        // Before the turn runs: without it an answer meant for a computer's talk key would go everywhere.
+        const replyTo = m.surface === "app-reply" ? noteOf(m) : undefined;
         // An app turn comes back in the mode it is set to now, with what it was about read again.
         const plan: TurnPlan | null = user ? planTurn(user, m.bot, m.surface === "telegram" ? { aside: { call: null } } : { approved: m.approved, yes: m.yes }) : null;
         const about = user && m.about ? await sourceContext(user, m.bot, m.about) : "";
         const invoke = (abortSignal?: AbortSignal) =>
           invokeAgent({
             ...plan?.options,
+            ...(m.note ? { extraSystemHint: [m.note, plan?.options.extraSystemHint].filter(Boolean).join("\n\n") } : {}),
             chatId: m.chatId,
             botName: m.bot,
             message: about + prompt,
@@ -145,7 +159,8 @@ export function installTurnResume(instances: BotInstance[], config: GatewayConfi
         // the marker for the next boot rather than deliver a cut-short line.
         if (isShuttingDown()) throw new Error("gateway shutting down");
 
-        await landReply(m, response, plan?.may, instance, user);
+        await landReply(m, response, plan?.may, instance, user, replyTo);
+        if (replyTo) talkTurnOver(m.userId, m.bot, replyTo.meta?.clientMessageId);
         return "delivered";
       },
       notice: (m, text) => land(m, text, instanceFor(m.bot)),

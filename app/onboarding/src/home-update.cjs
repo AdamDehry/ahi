@@ -24,7 +24,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { createReadStream, constants: { COPYFILE_FICLONE_FORCE } } = require('node:fs');
 const { parseEnv } = require('node:util');
-const { atomic, exists, flush, flushDir } = require('./system.cjs');
+const { atomic, exists, flush, flushDir, move } = require('./system.cjs');
 
 /** What an update can change, inside AHI_OS. Sign-ins, keys, tools and skills are never touched by one. */
 const COVERED = ['state', 'agents', 'mission-control', 'soul', 'setup-handoff.json'];
@@ -258,7 +258,7 @@ async function putBack({ managed, backup, sum, created = [], log }) {
     if (!kept) for (let n = 1; ; n++) { kept = path.join(dir, n === 1 ? 'replaced' : `replaced-${n}`); if (!await exists(kept)) break; }
     const to = path.join(kept, st.isDirectory() ? `${rel}.folder` : rel);
     await fs.mkdir(path.dirname(to), { recursive: true, mode: 0o700 });
-    await fs.rename(live, to);
+    await move(live, to);
     moved.push(live, to);
   };
   for (const rel of since) await aside(rel);
@@ -269,7 +269,7 @@ async function putBack({ managed, backup, sum, created = [], log }) {
     await copyInto(saved, half);
     await aside(rel);
     await fs.mkdir(path.dirname(live), { recursive: true, mode: 0o700 });
-    await fs.rename(half, live);
+    await move(half, live);
     moved.push(live);
   }
   await flushFolders(moved.filter((p) => path.dirname(p).startsWith(managed)), managed);

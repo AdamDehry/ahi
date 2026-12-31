@@ -8,7 +8,7 @@ import { pushSupport, subscribeThisDevice, unsubscribeThisDevice } from "../lib/
 import { qr } from "../../../src/qr";
 import { stays, staysIn, type Stays } from "../lib/releaseCheck";
 import { signOut } from "../lib/session";
-import { addThisDevice, removePasskey, type Passkey } from "../lib/review";
+import { addThisDevice, removePasskey, webauthnSupported, type Passkey } from "../lib/review";
 import { playTone } from "../lib/tones";
 import { IGNORE_ALL_KEY, canIgnoreAll } from "../lib/voicemode";
 import { actions } from "../store";
@@ -17,9 +17,9 @@ import { alerts, alertsHere, groupsHere, lookHere, setAlerts } from "./alerts";
 import { captions } from "./calls";
 import { S, act, bioName, closeSheet, count, go, openSheet, phone, places, render, save, sheets, spaceW, startMessage, toast, when, whyStays } from "./core";
 import { Icon } from "./icons";
-import { Linked, Updates } from "./linked";
+import { HoldToTalk, holdsToTalk, Linked, Updates } from "./linked";
 import { LiveRow } from "./live";
-import { finger, openNeeds } from "./needs";
+import { GoAheads, finger, openNeeds } from "./needs";
 import { type HttpError, post, put, reload, use } from "./net";
 import { Loaded, Row, Sec, Switch, Tag, confirm, form, link } from "./parts";
 import { classicUntil, lastDay } from "./news";
@@ -159,15 +159,21 @@ act["quiet-edit"] = () => {
 };
 interface Keys { passkeys: Passkey[]; enroll_open_until: string | null }
 const keys = () => use<Keys>("/app/review/passkeys", 10_000);
+/** Can this page register one? Never over plain http, nor at a number for an address. */
+const canAdd = () => isSecureContext && webauthnSupported() && !/^[\d.]+$|:/.test(location.hostname);
 const Approvals = () => (
   <>
     <p className="t-meta lead">{trx("One tap settles almost everything. Three kinds of action also ask for your {0}:", bioName())}</p>
-    <div className="list">{[tr("Anything that spends money"), tr("A message to someone you have not emailed yourself"), tr("Anything that publishes")].map((t) => <Row key={t} lead={<Icon name="finger" size={18} />} title={t} />)}</div>
+    <div className="list">{[tr("Anything that spends money"), tr("A message to someone you have not emailed yourself"), tr("Anything that goes live, unless you gave that job a go-ahead")].map((t) => <Row key={t} lead={<Icon name="finger" size={18} />} title={t} />)}</div>
+    <p className="t-meta">{tr("In a conversation set to work without asking, commands run without a question. Putting something live asks, unless you told them to take that job all the way and gave it one yes; then it runs until the day on that card. Money and messages to someone new always ask.")}</p>
+    <p className="t-meta">{tr("This check guards against ordinary mistakes. It reads what an agent is about to run, not what a script it wrote does inside, so it does not hold back an agent that hides what it does.")}</p>
+    <GoAheads />
     <Sec>{tr("Passkeys")}</Sec>
     <Loaded res={keys()} n={2}>{(v) => <>
-      {v.passkeys.length ? <div className="list" id="pklist">{v.passkeys.map((p) => <Row key={p.id} lead={<Icon name="lock" size={18} />} title={p.label} sub={p.last_used ? tr("Last used {0}", when(p.last_used)) : tr("Added {0}", when(p.created))} trail={<button className="btn ghost sm" data-a="passkey-rm" data-x={p.id}>{tr("Remove")}</button>} />)}</div> : <p className="quiet-line">{tr("No passkey yet. Without one, those three wait.")}</p>}
+      {v.passkeys.length ? <div className="list" id="pklist">{v.passkeys.map((p) => <Row key={p.id} lead={<Icon name="lock" size={18} />} title={p.label} sub={p.last_used ? tr("Last used {0}", when(p.last_used)) : tr("Added {0}", when(p.created))} trail={<button className="btn ghost sm" data-a="passkey-rm" data-x={p.id}>{tr("Remove")}</button>} />)}</div> : <p className="quiet-line">{tr("No passkey yet. Until you add one, nothing that spends money and no go-ahead for a whole job can be approved. The other two take one tap.")}</p>}
+      {!canAdd() && <p className="quiet-line" id="pk-where">{trx("None can be added on this page. A browser allows it only where AHI is open at an https address, or at {0} on the computer AHI runs on. AHI Setup gives it an https address, under Access anywhere.", <bdi dir="ltr">localhost</bdi>)}</p>}
       {!v.passkeys.length && !v.enroll_open_until && <p className="t-meta">{trx("The first one needs a window {0} opens for fifteen minutes.", agent(lead()).name)}{" "}<button className="btn ghost sm" data-a="passkey-ask">{trx("Ask {0}", agent(lead()).name)}</button></p>}
-      <button className="btn quiet wide" data-a="passkey-add" disabled={S.sub.busyKey}><Icon name="plus" size={16} />{" "}{tr("Add this device")}</button>
+      <button className="btn quiet wide" data-a="passkey-add" disabled={S.sub.busyKey || !canAdd()}><Icon name="plus" size={16} />{" "}{tr("Add this device")}</button>
     </>}</Loaded>
     {can("builds") && <>
       <Sec>{tr("Standing yes")}</Sec>
@@ -219,6 +225,7 @@ const SET: Record<string, () => ReactNode> = {
         <St k="hum" title={tr("Small listening sounds")} sub={tr("A quiet “mm-hm” so you know you are heard.")} />
         <IgnoreAll />
         {can("ring") && <St k="ring" title={tr("{0} may ring your phone", name)} sub={tr("For wake-up calls and things that cannot wait.")} />}
+        <HoldToTalk />
         <Row title={tr("Voice notes")} sub={tr("Recording continues if you leave the screen. A failed send keeps the audio here.")} />
       </div>
     </>;
@@ -285,7 +292,7 @@ const long = (sec: number) => (sec < 3600 ? count(Math.max(1, Math.round(sec / 6
 const SECTIONS: Array<[string, string, string]> = [["appearance", tr("Appearance"), "sun"], ["calls", tr("Calls and voice"), "call"], ["notifications", tr("Notifications"), "bell"], ["approvals", tr("Approvals"), "finger"], ["privacy", tr("Privacy"), "eye"], ["devices", tr("Devices"), "phone"], ["account", tr("Account"), "user"], ["linked", tr("What is set up"), "plug"], ["about", tr("Status"), "info"], ["advanced", tr("Advanced"), "gear"]];
 /** What each section holds, for Search: the same words the rows carry. */
 const holds = (): Record<string, string[]> => ({
-  appearance: [tr("Light or dark"), tr("Text size"), tr("Motion"), tr("The team’s messages"), tr("Language")], calls: [tr("Keep the screen awake on a call"), tr("Captions"), tr("Light up each word as it is spoken"), tr("Standby wakes on"), tr("Call engine"), tr("Small listening sounds"), tr("Ignore sound from other apps", "Voice notes")],
+  appearance: [tr("Light or dark"), tr("Text size"), tr("Motion"), tr("The team’s messages"), tr("Language")], calls: [tr("Keep the screen awake on a call"), tr("Captions"), tr("Light up each word as it is spoken"), tr("Standby wakes on"), tr("Call engine"), tr("Small listening sounds"), tr("Ignore sound from other apps", "Voice notes"), ...(holdsToTalk() ? [tr("Hold to talk")] : [])],
   notifications: [tr("Alerts on this device"), tr("What may alert you"), tr("Sound"), tr("Tone"), tr("Vibration"), tr("Quiet hours"), ...(can("restDays") ? [tr("Hold everything over Shabbat and Yom Tov")] : []), tr("Let through what cannot wait")], approvals: [tr("Passkeys and fingerprints"), tr("Shipping always waits for you")],
   privacy: [tr("Hide money while you share your screen"), tr("Lock Money when you leave it"), tr("Keep a copy of chats on this device"), tr("Private agents stay private")], devices: [tr("Install the app on this device"), tr("Give another device its own access"), tr("Your recovery key"), tr("Signed-in devices")], account: [tr("Invite someone"), tr("Sign out")],
   linked: [tr("AIs"), tr("Voices")], about: [tr("Updates"), tr("The team’s server"), tr("Connection"), tr("Storage"), tr("Version"), tr("Reload the app"), tr("What is new"), ...(classicUntil() ? [tr("Use the old view")] : [])], advanced: [tr("Typed commands"), tr("Past sessions"), tr("Start every conversation fresh"), tr("Tidy long sessions automatically")],

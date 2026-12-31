@@ -62,6 +62,7 @@ import {
   liveCallCount,
   restoreLiveCalls,
   liveAppCall,
+  onCallStop,
   liveCallFor,
   callUnanswered,
   setCallUnanswered,
@@ -133,6 +134,8 @@ import { acquireSingletonLockOrExit } from "./singleton.js";
 import { installShutdownGuard } from "./turn-journal.js";
 import { installTurnResume } from "./turn-resume-install.js";
 import { installAppNext } from "./app-next/index.js";
+import type { AskRecord } from "./app-next/gate.js";
+import { approvedNote } from "./app-next/take-up.js";
 import { isOwner } from "./app-next/kit.js";
 import { Live } from "./browser/live.js";
 import { APP_URL } from "./app-url.js";
@@ -616,6 +619,20 @@ const appNext = installAppNext(app, {
       if (call && on && on.voiceStreamId === call.voiceStreamId) spokenAsksFor(call.voiceStreamId, bot, userId, on.transport).add(ask);
     },
     over: (id) => callAsks.forEach((c) => c.settled(id)),
+  },
+  onCall: (voiceStreamId, ask) => {
+    const call = liveAppCall(ask.userId), user = lookupByUserId(ask.userId);
+    if (call?.voiceStreamId !== voiceStreamId || !user) return;
+    // He said nothing: a turn of its own, behind whatever runs.
+    handleVoiceTurn(
+      { botName: ask.bot, transcript: "", voiceStreamId, transport: call.transport, user, audioRoute: "app", speculationEnabled: false, forceSpeculationOnBluetooth: false, voiceStartedAt: Date.now(), tentativeFiredAt: null },
+      0,
+      { mode: "queue", approved: ask },
+    );
+  },
+  sayOnCall: (voiceStreamId, ask, line) => {
+    const call = liveAppCall(ask.userId);
+    if (call?.voiceStreamId === voiceStreamId) void speakFixedLine(voiceStreamId, ask.bot, call.transport, line);
   },
   can: {
     ...Object.fromEntries((["review", "builds", "calendar", "money", "vault", "banks", "files", "allFiles", "search", "studio", "push", "fingerprint", "calls"] as const).map((p) => [p, ready(p)])),
@@ -1173,6 +1190,8 @@ setVoiceInterruptHandler(({ voiceStreamId, reason, heardSec, stop }) => {
  */
 const callSayers = new Map<string, (text: string, ask?: number) => boolean>();
 
+onCallStop((voiceStreamId) => appNext.takeUp.stop(voiceStreamId));
+
 /** The question each call is asking out loud (voice/spoken-ask.ts). */
 const callAsks = new Map<string, SpokenAsks>();
 /** Gives the running turn a voice again after only its voice was cut. */
@@ -1448,8 +1467,9 @@ function handleVoiceTurn(
    * `submit` (default) supersedes a running turn, as always. `queue` is an
    * addition said into running work, delivered after it. `classified` skips
    * the work gate — this utterance was already judged (his "yes" to the ask).
+   * `approved`: nothing was said; the turn is for what he approved on the screen (app-next/take-up.ts).
    */
-  how: { mode?: "submit" | "queue"; classified?: boolean } = {},
+  how: { mode?: "submit" | "queue"; classified?: boolean; approved?: AskRecord } = {},
 ): void {
   const { botName, transcript: heardText, voiceStreamId, transport, user, audioRoute, voiceStartedAt, screenFrame, drops = [], speechEndedAt = null } = args;
   /** What this turn answers: what he just said, or — merged — the whole thought. */
@@ -1517,7 +1537,8 @@ function handleVoiceTurn(
       sayOnCall(voiceStreamId, botName, transport, sound);
       return;
     }
-    // stop: supersede, as today — straight through to the gate below.
+    // stop: supersede, as today — straight through to the gate below. What he approved and it had begun is off with it.
+    appNext.takeUp.stop(voiceStreamId);
   }
 
   // The barge-in ledger (talker build): every turn he starts — a wordless drop too — carries every word he
@@ -1571,7 +1592,7 @@ function handleVoiceTurn(
   const agentMessage =
     (drops.length ? dropMessage(said, drops, user.name) : said) +
     (screenPick?.note ? `\n\n${screenPick.note}` : "") +
-    (mode === "queue" ? `\n\n${QUEUED_NOTE}` : turnNote ? `\n\n${turnNote}` : "") +
+    (mode === "queue" && !how.approved ? `\n\n${QUEUED_NOTE}` : turnNote ? `\n\n${turnNote}` : "") +
     (doorNote ? `\n\n${doorNote}` : "");
   // This turn's record for turn-taking: a dispatched turn supersedes what ran,
   // so it is the running one from now; a queued turn becomes it when it starts.
@@ -1600,7 +1621,7 @@ function handleVoiceTurn(
         }
       : {}),
   };
-  transport.event({ type: "voice-thinking", voiceStreamId, bot: botName });
+  if (!how.approved) transport.event({ type: "voice-thinking", voiceStreamId, bot: botName });
   // What this surface adds to every turn (the phone: its rules, its denials).
   const hints = transport.turnHints?.() ?? null;
 
@@ -1661,6 +1682,9 @@ function handleVoiceTurn(
     closeDownlink(): void;
   }
 
+  /** What he approved on the screen that this turn carries on (app-next/take-up.ts), how that went, and what was said of it. */
+  let approvals: AskRecord[] = [];
+  let carried: { how: "done" | "cut" | "failed"; said: string } = { how: "cut", said: "" };
   /** This turn's liveness toward the listener, while it runs (voice/turn-liveness.ts). */
   let live: WorkingTurn | null = null;
   /** The spoken turn in progress, for the check-in line; null on the degraded path. */
@@ -2319,7 +2343,8 @@ function handleVoiceTurn(
       turnLadder = ladder;
       // The front voice starts with the answer, not after it: its line is
       // being written while the main model is still reading the prompt.
-      front = startFrontVoice(spoken, true, ladder ?? undefined);
+      // It answers what he said: nothing, where the turn is only for what he approved; and it is never the whole answer where the turn has that to do too.
+      front = how.approved ? null : startFrontVoice(spoken, !approvals.length, ladder ?? undefined);
       const talking = !!front?.mainGo;
       /** The talker's line the main brain is told he heard (talkerNote), and whether it played: false = it never will. */
       let toldLine: string | null = null;
@@ -2391,13 +2416,13 @@ function handleVoiceTurn(
       };
       try {
         result = await withBotSlot(botName, () =>
-          heldTurn(user, botName, hints?.extraSystemHint, (held) => invokeAgent({
+          heldTurn(user, botName, [hints?.extraSystemHint, ...approvals.map((a) => approvedNote(a, !how.approved))].filter(Boolean).join("\n\n"), (held) => invokeAgent({
             ...held,
             // Same brain, same memory as chat — see voice/voice-invoke.ts.
             ...voiceTurnInvokeOptions(instance.config, user, voiceStreamId),
             // Miriam serves two people: the call tells her who is on it, as Telegram does.
             message: tagDashboardMessageForBot(
-              fastAnswersNote(fastBefore) + agentMessage + (talking ? talkerNote(heardQuick(opened), restate.work, callFrontVoices.get(voiceStreamId)?.gate?.persona.user ?? "the caller") : ""),
+              fastAnswersNote(fastBefore) + (how.approved ? `Approved in the app: “${how.approved.title}”.${agentMessage}` : agentMessage) + (talking ? talkerNote(heardQuick(opened), restate.work, callFrontVoices.get(voiceStreamId)?.gate?.persona.user ?? "the caller") : ""),
               botName,
               user,
             ),
@@ -2407,7 +2432,7 @@ function handleVoiceTurn(
             config,
             onStreamEvent,
             abortSignal: controller.signal,
-          }), voiceStreamId),
+          }), voiceStreamId, approvals.map((a) => a.id)),
         );
       } catch (err) {
         // Cancelled for the fast voice's full reply: that line was the turn.
@@ -2415,6 +2440,7 @@ function handleVoiceTurn(
         throw err;
       }
       if (fastTook !== null && controller.signal.reason === FRONT_FULL) return await finishFast(spoken);
+      if (!controller.signal.aborted) carried = { how: result.failed ? "failed" : "done", said: result.response };
       // The main brain has these in its session now.
       if (fastBefore.length) callFastNotes.get(voiceStreamId)?.splice(0, fastBefore.length);
       // Short replies sometimes arrive whole with no deltas at all. Without
@@ -2475,6 +2501,13 @@ function handleVoiceTurn(
       console.log(`[voice-turn] ${voiceStreamId} dropped — the call has ended`);
       return;
     }
+    approvals = appNext.takeUp.begin(voiceStreamId, how.approved?.id);
+    if (how.approved) {
+      // It ran in the meantime, or somebody else has it.
+      if (!approvals.length) return;
+      // Not over a reply he still hears: this stops what plays.
+      if (!mouthFor(voiceStreamId)?.audible) transport.event({ type: "voice-thinking", voiceStreamId, bot: botName });
+    }
     // For as long as this turn runs, the listener is told it is alive — one
     // content-free `voice-working` every few seconds — and after a long
     // silence hears one calm line. The app's watchdog counts the beats as
@@ -2482,6 +2515,8 @@ function handleVoiceTurn(
     // (voice-call-drop). Ends with the turn, however it ends.
     // A queued turn is the running one from the moment it starts.
     rt ??= book.begin(transcript, finalAt, pieces, covers);
+    // Work from its first moment: a remark of his waits for it, only a cut-in or a "stop" ends it.
+    if (how.approved) rt.toolStarted = true;
     live = beginWorkingTurn({
       voiceStreamId,
       bot: botName,
@@ -2509,6 +2544,7 @@ function handleVoiceTurn(
       if (rt) book.end(rt);
       // The floor stays open for a while after his last line (voice/floor.ts).
       voiceAgentTurnEnded(voiceStreamId);
+      appNext.takeUp.end(voiceStreamId, approvals, carried.how, carried.said);
     }
   };
 
@@ -2516,7 +2552,7 @@ function handleVoiceTurn(
     // A speculative answer was written without the fast voice's "already answered" note:
     // while one is pending, the turn runs cold so the note reaches it.
     const fastPending = (callFastNotes.get(voiceStreamId)?.length ?? 0) > 0;
-    if (spec && !fastPending && !screenImages.length && !drops.length && distance !== undefined && distance <= specEditDistanceMax()) {
+    if (spec && !fastPending && !approvals.length && !screenImages.length && !drops.length && distance !== undefined && distance <= specEditDistanceMax()) {
       await Promise.race([
         spec.invokePromise,
         new Promise<null>((resolve) => setTimeout(() => resolve(null), 1000)),
@@ -2609,6 +2645,7 @@ function handleVoiceTurn(
       console.log(`[voice-turn] superseded ${voiceStreamId}`);
       return;
     }
+    carried.how = "failed";
     if (err instanceof ConcurrencyCapError) {
       console.warn("[voice-turn] dropped — cap hit:", err.message);
       const msg = "I'm handling another message right now. One sec.";
@@ -2690,6 +2727,8 @@ const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
 function resumeWork() {
   // Calls the last process died under: held for the app to resume, else carded.
   restoreLiveCalls();
+  // What he approved and no turn has taken up yet: to his call when it comes back, else to the chat.
+  appNext.takeUp.start();
   if (turnResumer) {
     const delay = Number(process.env.TURN_RESUME_BOOT_DELAY_MS ?? 5_000);
     setTimeout(() => {

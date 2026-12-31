@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="theme-color" content="#fffbf1"><title>AHI</title>
+  <link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="talk.css"><script src="look.js"></script><script src="i18n.js" defer></script><script src="talk.js" defer></script>
+</head>
+<body>
+  <main class="talk">
+    <div class="eyebrow" data-i18n="talk.kicker">YOUR VOICE</div>
+    <h1 data-i18n="talk.title">Hold to talk</h1>
+    <p class="intro" data-i18n="talk.intro"></p>
+    <section class="card talk-switch">
+      <div><h2 id="switch-name" data-i18n="talk.switch">Hold to talk</h2><small id="state" role="status"></small></div>
+      <button type="button" id="switch" role="switch" aria-checked="false" aria-labelledby="switch-name"><span></span></button>
+    </section>
+    <p class="hint" id="error" role="alert" hidden></p>
+    <section class="card" id="needs" hidden><h2 data-i18n="talk.needs"></h2><ul id="rows"></ul>
+      <form id="sign-in" hidden><p class="muted" data-i18n="talk.account.type"></p>
+        <div class="grid"><label><span data-i18n="talk.address"></span><input type="text" id="address" dir="ltr" autocomplete="off" spellcheck="false" placeholder="https://" required></label><label><span data-i18n="talk.code"></span><input type="text" id="code" dir="ltr" autocomplete="off" spellcheck="false" required></label></div>
+        <button class="primary" data-i18n="talk.connect"></button></form>
+    </section>
+    <fieldset class="card" id="keys"><legend class="sr" data-i18n="talk.key"></legend><h2 aria-hidden="true" data-i18n="talk.key"></h2><div id="choices"></div><small id="key-note"></small></fieldset>
+    <section class="card" id="kept" hidden><h2 data-i18n="talk.kept"></h2><small data-i18n="talk.kept.note"></small><ul id="notes"></ul></section>
+    <p class="privacy-note" data-i18n="talk.privacy"></p>
+    <footer><span data-i18n="brand.footer">AHI · Artificial Harmonious Intelligence</span><button type="button" class="text" id="look"><span class="to-dark" data-i18n="look.dark">Dark mode</span><span class="to-light" data-i18n="look.light">Light mode</span></button></footer>
+  </main>
+</body>
+</html>

@@ -245,10 +245,12 @@ test('stop asks the server to exit cleanly over IPC, and kills one that ignores 
   const { spawn } = require('node:child_process');
   const polite = spawn(process.execPath, ['-e', 'process.on("message",m=>{if(m==="ahi:stop"){require("fs").writeFileSync(process.argv[1],"clean");process.exit(0);}});setInterval(()=>{},1000);', path.join(os.tmpdir(), `ahi-stop-${process.pid}`)], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
   t.after(() => fs.rm(path.join(os.tmpdir(), `ahi-stop-${process.pid}`), { force: true }));
+  t.after(() => polite.kill());
   await stop(polite);
   assert.equal(polite.exitCode, 0);
   assert.equal(await fs.readFile(path.join(os.tmpdir(), `ahi-stop-${process.pid}`), 'utf8'), 'clean');
   const stubborn = spawn(process.execPath, ['-e', 'process.on("message",()=>{});setInterval(()=>{},1000);'], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  t.after(() => stubborn.kill());
   await stop(stubborn, 300);
   assert.ok(stubborn.signalCode || stubborn.exitCode !== null);
 });
@@ -274,6 +276,7 @@ test('a start cancelled mid-way stops the server it spawned, which was owned fro
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const abort = new AbortController();
   let owned = null;
+  t.after(() => owned?.kill());
   const pending = start({ node: process.execPath, serverDir: dir, managed: dir, root: dir, port: await freePort(), token: 'k', signal: abort.signal, onSpawn: (c) => { owned = c; abort.abort(); } });
   await assert.rejects(pending, /cancelled/);
   assert.ok(owned, 'ownership was handed over at spawn');

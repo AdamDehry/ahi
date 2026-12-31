@@ -1,10 +1,10 @@
 ---
 name: codex-consult
 description: Consult OpenAI's Codex CLI (GPT-5 / Codex Plus) non-interactively for a second opinion, alternative architecture, deep-reasoning sanity check, or to cross-validate a tricky bug fix. Use when you want another frontier model's take before committing — especially on hard debugging, security review, algorithm choices, or when stuck on something for >10 minutes. NOT a replacement for your own reasoning — it's a peer reviewer. Skip for trivial tasks; each call burns Codex Plus quota.
-version: 1.1.1
+version: 1.2.0
 category: code-quality
 private: false
-last_verified: 2026-11-06
+last_verified: 2026-12-22
 verified_by: skills-audit
 ---
 
@@ -63,6 +63,13 @@ The close-out second opinion on a finished build's diff. Whoever built it does n
 6. Keep `review.md` with the build (not in `/tmp`, which does not survive a reboot).
 7. Use the Codex binary and model your install pins; a stale second `codex` earlier on PATH can refuse
    current models — check `command -v codex`.
+8. If it answers `400 model_not_found ... not supported when using Codex with a ChatGPT account`, the account's
+   catalog changed under the slug pinned in config.toml.
+   Don't guess slugs: read what the account offers, `grep -o '"slug": *"[^"]*"' ~/.codex/models_cache.json`, and pass
+   that with `-m` (one that listed only `codex-auto-review` reviewed fine). Say in the report which model ran.
+9. Start Codex with an empty environment, `env -i PATH=$PATH HOME=$HOME codex exec ...`: it writes the
+   environment it inherits into its logs, and a build shell carries live keys. `HOME` is enough for its
+   own login in `~/.codex`.
 
 ## Examples
 

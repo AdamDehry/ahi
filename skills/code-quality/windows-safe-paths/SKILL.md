@@ -4,8 +4,8 @@ description: Make Node server code that checks, stores or serves user files work
 version: 1.0.0
 category: code-quality
 private: false
-last_verified: 2026-11-25
-verified_by: zali
+last_verified: 2026-12-30
+verified_by: skills-audit
 ---
 
 # windows-safe-paths

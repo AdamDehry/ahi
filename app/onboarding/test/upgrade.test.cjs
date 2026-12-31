@@ -126,6 +126,9 @@ test('an owner who finished setup on 0.2.5 installs this version over it: AHI op
   assert.equal(firstWindow({ completed: app.state.completed, hiddenStart: false }), 'start', 'the start screen, which opens his chat');
   assert.equal(firstWindow({ completed: app.state.completed, hiddenStart: true }), 'hidden', 'at login: AHI starts hidden, no setup');
   assert.equal(firstWindow({ completed: false, hiddenStart: false }), 'setup', 'only an unfinished setup shows the setup screens');
+  assert.equal(firstWindow({ completed: false, hiddenStart: true, talks: true }), 'none', 'at login, only for hold to talk: nothing opens');
+  assert.equal(firstWindow({ completed: false, hiddenStart: false, talks: true, again: true }), 'talk', 'opened again while it runs for that: its window');
+  assert.equal(firstWindow({ completed: true, hiddenStart: false, talks: true, again: true }), 'start', 'with AHI on this computer: AHI');
   assert.equal(app.language, 'he');
 
   // He opens Setup from the tray and looks around: nothing changed, so it stays finished.

@@ -4,7 +4,7 @@ description: Avi's live studio — how Avi makes films, ad campaigns and marketi
 version: 1.4.1
 category: video
 private: false
-last_verified: 2026-12-15
+last_verified: 2026-12-29
 verified_by: avi
 owner: avi
 ---

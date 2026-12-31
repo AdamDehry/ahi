@@ -4,8 +4,8 @@ description: Run an app that only ships as a Docker image/compose stack on a Lin
 version: 1.0.0
 category: ops-infra
 private: false
-last_verified: 2026-11-24
-verified_by: zali
+last_verified: 2026-12-30
+verified_by: skills-audit
 ---
 
 # docker-app-without-root

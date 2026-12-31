@@ -13,9 +13,12 @@ const {Hostinger,ALLOWED,plainUbuntu,nearest}=require('../src/hostinger.cjs');
 const {serverScript,caddyfile}=require('../src/server-script.cjs');
 const {startServerAgent,hash}=require('../src/server-agent.cjs');
 const {OfficialPrompt,plain}=require('../src/official-prompt.cjs');
-const {atomic}=require('../src/system.cjs');
+const {atomic,run}=require('../src/system.cjs');
+const {ownOnly}=require('../src/vault-key.cjs');
 const TOKEN='made-up-hostinger-token-0123456789',HOST='srv1234567.hstgr.cloud',SHA='a'.repeat(64);
 const tmp=async name=>{const d=path.join(__dirname,'../.tmp/tests',`${name}-${process.pid}-${Math.random().toString(36).slice(2)}`);await fs.mkdir(d,{recursive:true});return d;};
+/** What a test opened, ended after it whether it passed or not: a server left open keeps the whole run waiting. */
+const opened=[];test.afterEach(async()=>{for(const end of opened.splice(0))await end();});
 const until=async(what,ok)=>{for(let i=0;i<400;i++){if(await ok())return;await new Promise(r=>setTimeout(r,10));}assert.fail(`never: ${what}`);};
 /** Hostinger as its published description has it. vms: the account's servers. */
 function hostinger(vms,{lose=false,refuse=false}={}){
@@ -54,24 +57,25 @@ async function far(claim){
   Object.assign(x.service,{installTool:async()=>({installed:true}),ownerToken:async()=>'owner-key',
     complete:async()=>{x.service.state.completed=true;x.service.freshToken='owner-key';return x.service.save();},
     ensureAhi:async()=>{starts++;x.service.ahiUrl='http://localhost';x.service.ahiChild=new Child();},stopAhi:async()=>{}});
-  return {...x,dir,home,heard,starts:()=>starts,close:async()=>{await x.agent.stop();await new Promise(ok=>ahi.close(ok));}};
+  const close=async()=>{await x.agent.stop();await new Promise(ok=>ahi.close(ok));};opened.push(close);
+  return {...x,dir,home,heard,starts:()=>starts,close};
 }
 /** As a browser or app out there reaches it: by name, with whatever headers it likes. */
 const reach=(port,url,{method='GET',headers={},body}={})=>new Promise((ok,no)=>{const u=new URL(url);const q=http.request({port,host:'127.0.0.1',path:u.pathname,method,headers:{Host:u.host,...headers}},r=>{let b='';r.on('data',d=>b+=d);r.on('end',()=>ok(new Response(b,{status:r.statusCode})));});q.on('error',no);q.end(body);});
 async function near(api,{port=null,repo=true}={}){
   const dir=await tmp('near'),home=path.join(dir,'home'),serverDir=path.join(dir,'server');await fs.mkdir(home,{recursive:true});await fs.mkdir(serverDir,{recursive:true});
   if(repo)await fs.writeFile(path.join(serverDir,'release.json'),'{"repo":"someone/ahi","tag":"v0.3.0"}');
-  const opened=[],net={port};
+  const pages=[],net={port};
   const fetcher=async(url,o)=>{
     if(url.startsWith('https://api.github.com/'))return new Response(JSON.stringify({assets:[{name:'AHI-Setup-0.3.0-linux-x86_64.AppImage',digest:`sha256:${SHA}`,browser_download_url:'https://github.com/someone/ahi/releases/download/v0.3.0/AHI-Setup-0.3.0-linux-x86_64.AppImage'}]}));
     if(url.startsWith(`https://${HOST}/`)){if(!net.port)throw new TypeError('no such host');return reach(net.port,url,o);}
     return api.fetcher(url,o);
   };
   const make=async({offered=true,...more}={})=>{
-    const service=new SetupService({dataDir:path.join(dir,'setup'),chooseFolder:async()=>null,openExternal:async u=>{opened.push(u);},ahi:{serverDir,seed:dir,port:1}});await service.init();
-    const up=new SignUp(service,{config:{on:true,serverOffered:offered,hostinger:{...require('../src/signup-config.cjs').hostinger}},fetcher,pollMs:10,home,...more});await up.init();return up;
+    const service=new SetupService({dataDir:path.join(dir,'setup'),chooseFolder:async()=>null,openExternal:async u=>{pages.push(u);},ahi:{serverDir,seed:dir,port:1}});await service.init();
+    const up=new SignUp(service,{config:{on:true,serverOffered:offered,hostinger:{...require('../src/signup-config.cjs').hostinger}},fetcher,pollMs:10,home,...more});opened.push(()=>up.stop());await up.init();return up;
   };
-  return {dir,home,opened,net,make};
+  return {dir,home,pages,net,make};
 }
 const files=async dir=>(await fs.readdir(dir,{recursive:true,withFileTypes:true})).filter(f=>f.isFile()).map(f=>path.join(f.parentPath||f.path,f.name));
 
@@ -111,19 +115,19 @@ test('a new server, start to finish: set up once, claimed once, and the token is
   assert.deepEqual([v.ais.find(a=>a.id==='codex').main,v.canFinish],[true,true]);
   await assert.rejects(up.connect('gemini'),/Gemini/);
   up.prompts={codex:{running:true,text:'open https://auth.openai.com/codex/device or https://openai.com.evil.example/x'}};
-  await up.link('https://auth.openai.com/codex/device');assert.equal(n.opened.at(-1),'https://auth.openai.com/codex/device');
+  await up.link('https://auth.openai.com/codex/device');assert.equal(n.pages.at(-1),'https://auth.openai.com/codex/device');
   for(const bad of ['https://openai.com.evil.example/x','https://auth.openai.com/other','javascript:alert(1)'])await assert.rejects(up.link(bad),undefined,bad);
   v=await up.finish();assert.deepEqual([v.screen,v.finished],['ready',true]);
   assert.equal(f.service.freshToken,undefined);assert.ok(!JSON.stringify(v).includes('owner-key'));
-  Child.asked.length=0;await up.open();assert.equal(n.opened.at(-1),`https://${HOST}/?pair=ABCD-EFGH`);await up.forPhone().catch(()=>{});
+  Child.asked.length=0;await up.open();assert.equal(n.pages.at(-1),`https://${HOST}/?pair=ABCD-EFGH`);await up.forPhone().catch(()=>{});
   assert.deepEqual(Child.asked,[true,false],'the browser gets a code of its own kind, the phone the usual one');
   assert.deepEqual(f.heard,[],'the port was not asked: whoever sits on it learns nothing');
   // A server that has been taken over cannot send this computer anywhere but to its own address.
-  const step=f.agent.step.bind(f.agent),before=n.opened.length;
+  const step=f.agent.step.bind(f.agent),before=n.pages.length;
   f.agent.step=async(name,arg)=>name==='code'?{url:'file:///etc/passwd',code:'ABCD-EFGH'}:step(name,arg);
-  await up.open();assert.deepEqual(n.opened.slice(before),[`https://${HOST}/?pair=ABCD-EFGH`]);
+  await up.open();assert.deepEqual(n.pages.slice(before),[`https://${HOST}/?pair=ABCD-EFGH`]);
   for(const code of [undefined,'','x@evil.example/','A&next=1',{}]){f.agent.step=async()=>({url:'https://evil.example/',code});await assert.rejects(up.open());await assert.rejects(up.forPhone());}
-  assert.equal(n.opened.length,before+1);f.agent.step=step;
+  assert.equal(n.pages.length,before+1);f.agent.step=step;
   for(const file of [...await files(n.dir),...await files(f.dir)])assert.ok(!(await fs.readFile(file,'utf8')).includes(TOKEN),file);
   assert.ok(api.calls.every(c=>!/recreate|DELETE \/virtual|POST \/virtual-machines$/.test(c)));
   up.stop();await f.close();
@@ -231,13 +235,15 @@ test('the server script is whole, carries nothing it should not, and refuses any
 
 test('the SSH key is one ssh itself accepts',async t=>{
   const dir=await tmp('ssh'),k=sshKey(),file=path.join(dir,'key');await atomic(file,k.private);
+  // Windows: ssh refuses a key that others can read, and this checkout's folder lets them. The app keeps its own in the owner's profile (main.cjs), which does not.
+  if(process.platform==='win32')assert.ok(await ownOnly(run,file,dir,'F'));
   let out;try{out=execFileSync('ssh-keygen',['-y','-f',file],{encoding:'utf8',stdio:['ignore','pipe','pipe']});}catch(e){if(e.code==='ENOENT')return t.skip('no ssh-keygen here');throw e;}
   assert.equal(out.trim().split(' ').slice(0,2).join(' '),k.public.split(' ').slice(0,2).join(' '));
 });
 
 test('an official program is shown in its own words, typed to as it is, and forgotten when it ends',{skip:process.platform!=='linux'},async()=>{
   assert.equal(plain('\x1b]8;;https://a.example/x\x07\x1b[94mhttps://a.example/x\x1b[39m\x1b]8;;\x07\r\nold\rnew\r\n'),'https://a.example/x\nnew\n');
-  const home=await tmp('prompt'),p=new OfficialPrompt({command:'/bin/sh',args:['-c','printf "Paste code here > "; read a; [ "$a" = "it\'s me" ] && echo yes; sleep 5'],home});
+  const home=await tmp('prompt'),p=new OfficialPrompt({command:'/bin/sh',args:['-c','printf "Paste code here > "; read a; [ "$a" = "it\'s me" ] && echo yes; sleep 5'],home});opened.push(()=>p.stop());
   await until('the question',()=>p.view().text.includes('Paste code here >'));
   assert.throws(()=>p.type('\x00'));p.type("it's me\n");
   await until('the answer',()=>/yes/.test(p.view().text));
@@ -348,6 +354,32 @@ test('closed midway on this computer: every screen is where it was',async()=>{
   await s.invoke('signup:you',{owner:'Dana',language:'he'});await s.invoke('signup:go','where');assert.deepEqual([(await again()).screen,s.state.owner,s.language],['where','Dana','he']);
   await s.invoke('signup:here');await s.invoke('signup:go','ais');let v=await again();assert.deepEqual([v.screen,v.where.chosen,v.folderReady],['ais','computer',true]);
   await s.invoke('signup:check','claude');v=await again();assert.deepEqual([v.screen,v.canFinish],['ais',true]);
+});
+
+test('two saves at once: one after the other, so the later one is what stays, and one that fails holds up nothing',async()=>{
+  const n=await near(hostinger([])),up=await n.make(),real=fs.rename;await up.you({owner:'Dana'});let first=true;
+  fs.rename=async(...a)=>{if(first){first=false;await new Promise(r=>setTimeout(r,80));}return real(...a);};
+  try{
+    const early=up.go('where');await new Promise(r=>setTimeout(r,40));await Promise.all([early,up.go('you')]);
+    assert.equal(JSON.parse(await fs.readFile(up.file,'utf8')).screen,'you');
+    fs.rename=async(...a)=>{fs.rename=real;throw Object.assign(Error('full'),{code:'ENOSPC'});};
+    const [bad,good]=await Promise.allSettled([up.go('where'),up.go('where')]);assert.deepEqual([bad.reason?.code,good.status],['ENOSPC','fulfilled']);
+    assert.equal(JSON.parse(await fs.readFile(up.file,'utf8')).screen,'where');
+  }finally{fs.rename=real;}
+});
+
+test('Windows: a file another program has for a moment is tried again, not lost; one it keeps is said, with nothing left behind',async()=>{
+  const dir=await tmp('held'),file=path.join(dir,'signup.json'),real=fs.rename,os=Object.getOwnPropertyDescriptor(process,'platform');let left;
+  await Promise.all(Array.from({length:8},(_,i)=>atomic(file,{i}))); // on Windows these are in each other's way
+  fs.rename=async(...a)=>{if(left-->0)throw Object.assign(Error('held'),{code:['EPERM','EACCES','EBUSY'][left%3]});return real(...a);};
+  const as=platform=>Object.defineProperty(process,'platform',{...os,value:platform});
+  try{
+    as('win32');left=5;await atomic(file,{mine:1});assert.deepEqual([JSON.parse(await fs.readFile(file,'utf8')),left],[{mine:1},-1]);
+    let tries=0;fs.rename=async()=>{tries++;throw Object.assign(Error('held'),{code:'EBUSY'});};
+    await assert.rejects(atomic(file,{mine:2}),{code:'EBUSY'});assert.equal(tries,9,'after 10 ms, 20, 40 and so on to 1280, and then no more');assert.deepEqual(await fs.readdir(dir),['signup.json']);
+    as('linux');tries=0;await assert.rejects(atomic(file,{mine:3}),{code:'EBUSY'});assert.equal(tries,1,'elsewhere it is no passing thing');
+  }finally{fs.rename=real;Object.defineProperty(process,'platform',os);}
+  assert.deepEqual(JSON.parse(await fs.readFile(file,'utf8')),{mine:1});
 });
 
 /* ── What a server can do wrong ── */

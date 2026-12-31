@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'">
+  <title>AHI</title>
+  <link rel="stylesheet" href="mark.css"><script src="mark.js" defer></script>
+</head>
+<body>
+  <div id="mark" role="status" aria-live="polite" data-is="none">
+    <span class="dot" aria-hidden="true"></span>
+    <svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.4 3.4L13 5"/></svg>
+    <svg class="sound" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6v4h2.6L8 13V3L4.6 6z"/><path class="waves" d="M10.4 5.4a3.6 3.6 0 010 5.2M12.4 3.4a6.4 6.4 0 010 9.2"/></svg>
+    <span id="words"></span><span id="aside"></span>
+    <button id="stop" type="button" tabindex="-1"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg></button>
+  </div>
+</body>
+</html>

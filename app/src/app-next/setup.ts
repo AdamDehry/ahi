@@ -54,7 +54,7 @@ const SPEED = [
 const PERM = [
   { id: "look", label: "Only look", sub: "Reads. Changes nothing." },
   { id: "ask", label: "Ask first", sub: "Asks before each change." },
-  { id: "act", label: "Work without asking", sub: "Still asks for money and anything that is your call." },
+  { id: "act", label: "Work without asking", sub: "Asks only for money, messages, going live, and what it does in your name on a web page." },
 ];
 /** Said where the mode is picked, when a brain's check in front of each step was not proven on this server. */
 const PERM_UNCHECKED = "Work without asking is not offered on this brain: this computer could not prove that money, messages and publishing would stop for your yes.";

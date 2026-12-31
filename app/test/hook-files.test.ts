@@ -10,9 +10,9 @@ test("every file the check brings in counts, and a change to any one of them is 
   const all = new Set<string>(), add = (f: string) => {
     if (all.has(f)) return;
     all.add(f);
-    for (const m of readFileSync(f, "utf8").matchAll(/(?:from|import\()\s*["'](\.[^"']+)["']/g)) add(resolve(dirname(f), m[1]));
+    for (const m of readFileSync(f, "utf8").matchAll(/(?:from|import\()\s*["'](\.[^"']+)["']|new URL\("([^"]+\.mjs)", import\.meta\.url\)/g)) add(resolve(dirname(f), m[1] ?? m[2]));
   };
-  add(resolve("scripts/ask-gate.mjs"));
+  add(resolve("scripts/ask-start.mjs"));
   assert.ok(all.size > 1);
   assert.deepEqual([...HOOK_FILES].sort(), [...all].sort());
   for (const f of all) {

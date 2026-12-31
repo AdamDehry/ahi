@@ -227,7 +227,8 @@ describe("GET /app/setup", () => {
   it("the owner opens a screen of AHI Setup from Settings; only its real screens", async () => {
     assert.equal((await as(0, "/app/setup/open", { method: "POST", body: '{"screen":"voice"}' })).status, 200);
     assert.equal((await as(0, "/app/setup/open", { method: "POST", body: '{"screen":"../x"}' })).status, 400);
-    assert.deepEqual(opened, ["voice"]);
+    assert.equal((await as(0, "/app/setup/open", { method: "POST", body: '{"screen":"talk"}' })).status, 200);
+    assert.deepEqual(opened, ["voice", "talk"]);
   });
 
   it("this install makes its own alert keys once", () => {

@@ -59,6 +59,8 @@ export interface InflightTurn {
   approved?: boolean;
   /** The question whose late yes started it. */
   yes?: string;
+  /** Given to the agent beside the prompt, never in it: its session file is read for memory, and this is not for that. */
+  note?: string;
   resume: {
     /** Resume runs started (each persisted BEFORE the run). */
     attempts: number;
@@ -86,7 +88,13 @@ function fileFor(key: string): string {
   return `${createHash("sha256").update(key).digest("hex").slice(0, 24)}.json`;
 }
 
+/** It is there and cannot be read just now. A file that can be read and is no marker is not that: nothing will come of it. */
+export const closedNow = (err: Error) => ![undefined, "ENOENT"].includes((err as NodeJS.ErrnoException).code);
+
 export class TurnJournal {
+  /** The turns this process began. Their start time cannot say so: a voice note picked up again keeps its own. */
+  private readonly mine = new Set<string>();
+
   constructor(readonly root: string) {}
 
   private path(key: string): string {
@@ -96,8 +104,14 @@ export class TurnJournal {
   begin(t: Omit<InflightTurn, "key" | "resume">): InflightTurn {
     const key = `${t.bot}:${t.userId}:${t.messageId ?? "no-id"}:${t.startedAt}`;
     const marker: InflightTurn = { ...t, key, resume: { attempts: 0, orphanedAt: null, notBefore: null, waiting: null } };
+    this.mine.add(key); // first: the turn runs here also when this cannot be written
     atomicWriteJson(this.path(key), marker);
     return marker;
+  }
+
+  /** Is it a turn of this process, and so no other's to take up while this one lives? */
+  isMine(key: string): boolean {
+    return this.mine.has(key);
   }
 
   clear(key: string): void {
@@ -106,6 +120,7 @@ export class TurnJournal {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
+    this.mine.delete(key); // only once the file is gone
   }
 
   get(key: string): InflightTurn | null {
@@ -124,9 +139,15 @@ export class TurnJournal {
 
   /** Every marker on disk, oldest first. Unreadable files are reported, not thrown. */
   list(onBad?: (file: string, err: Error) => void): InflightTurn[] {
-    if (!existsSync(this.root)) return [];
+    let names: string[];
+    try {
+      names = readdirSync(this.root);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw err;
+    }
     const out: InflightTurn[] = [];
-    for (const f of readdirSync(this.root)) {
+    for (const f of names) {
       if (!f.endsWith(".json") || f === LEDGER_FILE) continue;
       try {
         const m = JSON.parse(readFileSync(resolve(this.root, f), "utf8")) as InflightTurn;
@@ -137,6 +158,18 @@ export class TurnJournal {
       }
     }
     return out.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  }
+
+  /**
+   * Is there a turn on disk that carries this yes on after a restart? Throws when that cannot be told because a file cannot
+   * be read now. One that can be read and is no marker is never resumed (turn-resume.ts), so it carries nothing.
+   */
+  carries(yes: string): boolean {
+    if (!turnResumeEnabled()) return false;
+    let closed: Error | undefined;
+    const found = this.list((_f, err) => { if (closedNow(err)) closed = err; }).some((t) => t.yes === yes);
+    if (!found && closed) throw closed;
+    return found;
   }
 
   // ── the ledger: a marker is acted on once, ever ──────────────────────

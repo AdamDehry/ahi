@@ -4,8 +4,8 @@ description: Make an app's follow-up email land IN the recipient's original thre
 version: 1.3.1
 category: code-quality
 private: false
-last_verified: 2026-12-18
-verified_by: zali
+last_verified: 2026-12-30
+verified_by: skills-audit
 ---
 
 # transactional-email-threading

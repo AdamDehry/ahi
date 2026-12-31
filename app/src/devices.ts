@@ -6,6 +6,9 @@
  * A device signed in with the access token keeps it, so older code still knows it after a rollback. Signing one
  * out refuses its cookie; whoever copied the token itself keeps it until the token is changed. APP_DEVICE_TOKENS=on
  * trades that cookie for a key of the device's own the next time it opens the app.
+ *
+ * A computer's hold-to-talk key is not a sign-in at all: it opens the few calls in aloud.ts and nothing else, so it is
+ * kept in a field of its own that no other lookup (nor an older server) reads.
  */
 import { isRecords, readState } from "./state-read.js";
 import { createHash, randomBytes, randomInt } from "node:crypto";
@@ -22,6 +25,8 @@ export interface Device {
   seen: string;
   /** SHA-256 of its own key; none while it holds the access token. */
   key?: string;
+  /** SHA-256 of a key that only talks (aloud.ts). */
+  talkKey?: string;
   /** When it was signed out. Kept, so its cookie stays refused. */
   out?: string;
 }
@@ -47,6 +52,14 @@ export function deviceOfKey(token: string): Device | null {
   const h = hash(token);
   return all().find((d) => d.key === h && !d.out) ?? null;
 }
+/** The computer this talk key was given to, or null. */
+export function talkDevice(token: string | undefined): Device | null {
+  if (!token?.startsWith(KEY)) return null;
+  const h = hash(token);
+  return all().find((d) => d.talkKey === h && !d.out) ?? null;
+}
+/** This device may still come in. */
+export const isIn = (id: string): boolean => all().some((d) => d.id === id && !d.out);
 /** Whose key this is. Asked on every request that does not carry a person's own token. */
 export const deviceKeyUser = (token: string): string | null => deviceOfKey(token)?.userId ?? null;
 /** A device that was signed out: its cookies no longer open anything. */
@@ -55,16 +68,18 @@ export function isOut(id: string | undefined): boolean {
 }
 export const devicesOf = (userId: string): Device[] => all().filter((d) => d.userId === userId && !d.out).sort((a, b) => b.seen.localeCompare(a.seen));
 
-export function nameOf(ua: string): { name: string; kind: Device["kind"] } {
+/** `talk`: it holds a key that only talks. That is known here, so it is never taken from what the device says it is. */
+export function nameOf(ua: string, talk = false): { name: string; kind: Device["kind"] } {
+  if (talk) return { name: `${/Windows/.test(ua) ? "Windows PC" : /Mac/.test(ua) ? "Mac" : "Computer"}, hold to talk`, kind: "laptop" };
   const on = /Edg\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet" : /Firefox|FxiOS/.test(ua) ? "Firefox" : /Chrome|CriOS/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "";
   const what = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android phone" : /Windows/.test(ua) ? "Windows PC" : /Mac OS X/.test(ua) ? "Mac" : /Linux|X11|CrOS/.test(ua) ? "Computer" : "A device";
   return { name: on ? `${what}, ${on}` : what, kind: /iPhone|iPad|Android/.test(ua) ? "phone" : "laptop" };
 }
 
 /** Lets a device in. `key` is shown to it once and never kept. */
-export function letIn(userId: string, ua: string, via: Device["via"], ownKey: boolean): { device: Device; key: string | null } {
+export function letIn(userId: string, ua: string, via: Device["via"], ownKey: boolean, only?: "talk"): { device: Device; key: string | null } {
   const key = ownKey ? KEY + randomBytes(32).toString("base64url") : null, at = new Date().toISOString();
-  const device: Device = { id: randomBytes(16).toString("base64url"), userId, ...nameOf(ua), via, made: at, seen: at, ...(key ? { key: hash(key) } : {}) };
+  const device: Device = { id: randomBytes(16).toString("base64url"), userId, ...nameOf(ua, !!only), via, made: at, seen: at, ...(key ? { [only ? "talkKey" : "key"]: hash(key) } : {}) };
   save([...all(), device]);
   return { device, key };
 }
@@ -72,7 +87,7 @@ export function letIn(userId: string, ua: string, via: Device["via"], ownKey: bo
 export function seen(id: string | undefined, userId: string, ua: string): Device | null {
   const d = id ? all().find((x) => x.id === id && x.userId === userId && !x.out) : undefined;
   if (!d) return null;
-  if (Date.now() - Date.parse(d.seen) > SEEN_EVERY) save(all().map((x) => (x === d ? { ...x, ...nameOf(ua), seen: new Date().toISOString() } : x)));
+  if (Date.now() - Date.parse(d.seen) > SEEN_EVERY) save(all().map((x) => (x === d ? { ...x, ...nameOf(ua, !!x.talkKey), seen: new Date().toISOString() } : x)));
   return d;
 }
 /** Gives a device that holds the access token a key of its own. */
@@ -85,7 +100,7 @@ export function signOut(userId: string, id: string): Device | null {
   const d = all().find((x) => x.id === id && x.userId === userId && !x.out);
   if (!d) return null;
   // The key goes; what is left is the refusal.
-  save(all().map((x) => (x === d ? { ...x, key: undefined, out: new Date().toISOString() } : x)));
+  save(all().map((x) => (x === d ? { ...x, key: undefined, talkKey: undefined, out: new Date().toISOString() } : x)));
   return d;
 }
 

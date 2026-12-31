@@ -34,6 +34,24 @@ describe("devices", () => {
     assert.equal(d.isOut(device.id), true);
     assert.equal(d.isOut(undefined), false);
   });
+  it("what a device is called goes by the key it holds, not by what it says it is", () => {
+    const talks = "AHI-Talk/0.3.0 (Mac OS X)", name = (id: string) => d.devicesOf("omer").find((x) => x.id === id)?.name;
+    /** The same device, not seen for so long that its name is written again. */
+    const later = (id: string, ua: string) => {
+      const real = Date.now;
+      Date.now = () => real() + 3_600_000;
+      try {
+        d.seen(id, "omer", ua);
+      } finally {
+        Date.now = real;
+      }
+      return name(id);
+    };
+    const mac = d.letIn("omer", talks, "code", true, "talk").device.id, pc = d.letIn("omer", "AHI-Talk/0.3.0 (Windows)", "code", true, "talk").device.id, full = d.letIn("omer", talks, "code", true).device.id;
+    assert.deepEqual([name(mac), name(pc), name(full)], ["Mac, hold to talk", "Windows PC, hold to talk", "Mac"]);
+    assert.deepEqual([later(mac, UA), later(full, UA)], ["Computer, hold to talk", "Android phone, Chrome"], "a talk key never passes for a browser");
+    for (const id of [mac, pc, full]) d.signOut("omer", id);
+  });
   it("a code works once, for ten minutes, and a new one replaces the old", () => {
     const now = Date.now(), one = d.newCode("omer", now), two = d.newCode("omer", now);
     assert.equal(d.useCode(one.code, now), null);

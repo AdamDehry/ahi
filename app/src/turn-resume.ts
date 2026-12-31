@@ -15,9 +15,10 @@
  * up loudly (a line in the thread + an error in the log).
  * Inside Shabbat / Yom Tov everything waits for nightfall, as approval wakes do.
  *
- * Markers created after this boot belong to live turns and are never touched.
+ * Markers this process began belong to live turns and are never touched.
+ * One that cannot be read just now, or their whole folder, is looked for again.
  */
-import type { InflightTurn, TurnJournal } from "./turn-journal.js";
+import { closedNow, type InflightTurn, type TurnJournal } from "./turn-journal.js";
 import { DEFAULT_TIMEZONE, formatClock, formatShortDay, isValidTimeZone, localDateKey } from "./local-time.js";
 
 export interface ResumeRestriction {
@@ -82,6 +83,10 @@ export class TurnResumer {
   private readonly inProgress = new Set<string>();
   private draining: Promise<ResumeSummary> | null = null;
   private timer: NodeJS.Timeout | null = null;
+  /** Every marker the previous process left has its stamp. */
+  private claimed = false;
+  /** Something could not be read or stamped since the last drain began. */
+  private missed = false;
   private noticeTries = new Map<string, number>();
   private transientTries = new Map<string, number>();
 
@@ -129,20 +134,39 @@ export class TurnResumer {
     return `I couldn't finish my reply to your ${this.clockFor(m.startedAt, m.userId)} message after a restart — tried twice. Send it again and I'll take it from the top.`;
   }
 
-  /**
-   * Boot: claim every marker the previous process left (stamp orphanedAt
-   * once — a deferred marker keeps its first stamp), then drain.
-   */
-  async boot(): Promise<ResumeSummary> {
-    const markers = this.deps.journal.list((f, e) => this.err(`unreadable marker ${f}: ${e.message}`));
-    const stamp = this.bootAt.toISOString();
-    for (const m of markers) {
-      if (Date.parse(m.startedAt) > this.bootAt.getTime()) continue; // a live turn of this process
-      if (!m.resume.orphanedAt) this.deps.journal.update(m.key, { orphanedAt: stamp });
-    }
-    const orphans = markers.filter((m) => Date.parse(m.startedAt) <= this.bootAt.getTime()).length;
-    if (orphans) this.log(`boot: ${orphans} interrupted turn(s) found`);
+  /** Boot: claim what the previous process left, and drain. */
+  boot(): Promise<ResumeSummary> {
     return this.drain();
+  }
+
+  /** What the previous process left, as far as it can be read now. The rest is looked for again (schedule). */
+  private markers(): InflightTurn[] {
+    const bad = (f: string, e: Error) => {
+      this.err(`unreadable marker ${f}: ${e.message}`);
+      if (closedNow(e)) this.missed = true;
+    };
+    try {
+      return this.deps.journal.list(bad).filter((m) => !this.deps.journal.isMine(m.key));
+    } catch (e) {
+      bad("folder", e as Error);
+      return [];
+    }
+  }
+
+  /** Stamp orphanedAt once on each; a deferred one keeps its first stamp. */
+  private claim(): void {
+    const left = this.markers();
+    for (const m of left) {
+      if (m.resume.orphanedAt) continue;
+      try {
+        this.deps.journal.update(m.key, { orphanedAt: this.bootAt.toISOString() });
+      } catch (e) {
+        this.err(`could not claim ${m.bot}/${m.userId} (sent ${m.startedAt}): ${(e as Error).message}`);
+        this.missed = true;
+      }
+    }
+    if (left.length) this.log(`boot: ${left.length} interrupted turn(s) found`);
+    this.claimed = !this.missed;
   }
 
   /** One drain at a time; a second caller gets the running one. */
@@ -161,15 +185,14 @@ export class TurnResumer {
   }
 
   private orphans(): InflightTurn[] {
-    return this.deps.journal
-      .list((f, e) => this.err(`unreadable marker ${f}: ${e.message}`))
-      .filter((m) => m.resume.orphanedAt !== null && !this.inProgress.has(m.key));
+    return this.markers().filter((m) => m.resume.orphanedAt !== null && !this.inProgress.has(m.key));
   }
 
   private schedule(): void {
     this.stop();
-    const next = this.orphans()
-      .map((m) => (m.resume.notBefore ? Date.parse(m.resume.notBefore) : NaN))
+    const due = this.orphans().map((m) => (m.resume.notBefore ? Date.parse(m.resume.notBefore) : NaN));
+    if (this.missed) due.push(this.clock().getTime() + TRANSIENT_RETRY_MS);
+    const next = due
       .filter((t) => Number.isFinite(t))
       .sort((a, b) => a - b)[0];
     if (next === undefined) return;
@@ -182,6 +205,8 @@ export class TurnResumer {
     const out: ResumeSummary = { resumed: 0, noticed: 0, deferred: 0, failed: 0, gaveUp: 0, skipped: 0 };
     const maxAge = this.deps.maxAgeMs ?? resumeMaxAgeMs();
     const maxAttempts = this.deps.maxAttempts ?? 2;
+    this.missed = false;
+    if (!this.claimed) this.claim();
 
     for (const m of this.orphans()) {
       const now = this.clock();

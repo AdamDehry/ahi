@@ -335,7 +335,7 @@ class SetupService {
     // after AHI opened, remote access set up), restart it.
     if(this.ahiChild&&this.ahiEnvId!==given.envId)await this.stopAhi();
     // Ownership is recorded the moment a server is spawned, so a Quit during a slow start still stops it.
-    let spawned=null;const onSpawn=child=>{spawned=this.ahiChild=child;this.ahiEnvId=given.envId;this.ahiGiven=given;child.on?.('message',m=>{if(m?.type==='ahi:open-setup'&&['models','voice'].includes(m.screen))this.openScreen?.(m.screen);});};
+    let spawned=null;const onSpawn=child=>{spawned=this.ahiChild=child;this.ahiEnvId=given.envId;this.ahiGiven=given;child.on?.('message',m=>{if(m?.type==='ahi:open-setup'&&['models','voice','talk'].includes(m.screen))this.openScreen?.(m.screen);});};
     const once=async()=>{
       try{const r=await runtime.start({node:this.node,serverDir:plan.serverDir,cwd:plan.cwd,window:!!this.openScreen,pending:plan.updating,managed,root,port:this.ahi.port,claude,extra:given.extra,settings:given.settings,vaultKey:this.state.vaultKey,here:this.ahi.env,token:given.token,signal,onSpawn,unchanged,lang:this.language});if(spawned&&!r.child&&this.ahiChild===spawned)this.ahiChild=null;return r;} // no child: ours lost the home to another AHI's, and is gone
       catch(e){if(spawned&&this.ahiChild===spawned)this.ahiChild=null;await log(`AHI could not start: ${e.message}`);throw e;} // a failed start stopped (or never ran) it

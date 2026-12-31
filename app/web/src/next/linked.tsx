@@ -8,7 +8,7 @@ import { S, act, count, go, render, toast } from "./core";
 import { Icon } from "./icons";
 import { post, put, use } from "./net";
 import { Row, Sec, Tag } from "./parts";
-import { agent, setup, type Setup } from "./setup";
+import { agent, can, setup, type Setup } from "./setup";
 import { LOC, tr } from "./tr";
 
 type State = NonNullable<Setup["links"]>["brains"][number]["state"];
@@ -49,6 +49,19 @@ export function Linked() {
     <button className="btn quiet wide" data-a="setup-check" disabled={!!S.sub.checking}><Icon name="refresh" size={16} /> {S.sub.checking ? tr("Checking…") : tr("Check again")}</button>
   </>;
 }
+/** Is there a row for Hold to talk? For the owner, where AHI can hear; the AHI app for Linux has none. */
+export const holdsToTalk = () => {
+  const s = setup();
+  return can("listen") && !!s?.links && !(s.links.canOpenSetup && s.install.system === "linux");
+};
+/** Hold to talk belongs to the AHI app on a computer, not to this page: where it can be opened, or where it is found. */
+export function HoldToTalk() {
+  const l = setup()?.links;
+  if (!l || !holdsToTalk()) return null;
+  return <Row title={tr("Hold to talk")} sub={l.canOpenSetup ? tr("Hold a key on your computer, speak, and let go. The answer is spoken there.") : tr("Hold a key on your computer, speak, and let go. It is in the AHI app for Mac and Windows: AHI’s icon, then Hold to talk.")}
+    trail={l.canOpenSetup ? <button className="btn quiet sm" data-a="talk-open">{tr("Open")}</button> : null} />;
+}
+act["talk-open"] = async () => toast(await post("/app/setup/open", { screen: "talk" }).then(() => tr("It is open on the computer that runs AHI."), () => tr("It did not open. Choose Hold to talk from AHI’s icon on that computer.")));
 act.linked = () => go("settings", { set: "linked" });
 act["setup-open"] = async (d) => toast(await post("/app/setup/open", { screen: d.x }).then(() => tr("AHI Setup is open on the computer that runs AHI."), () => tr("AHI Setup did not open. Open it from the AHI icon in the tray.")));
 act["setup-check"] = async () => {

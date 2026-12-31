@@ -99,9 +99,250 @@ test("a list that was not read whole names nobody", () => {
 /* ── Spellings, made and not picked: every way to write it against every address, both ways round ── */
 const each = (...lists: string[][]): string[] => lists.reduce((all, l) => all.flatMap((a) => l.map((b) => (a && b ? `${a} ${b}` : a || b))), [""]);
 
+test("a download is a read, whatever says where it is kept; the same flags beside something that writes ask", () => {
+  const G = "https://api.github.com/repos/owner/app";
+  for (const c of [`curl -O ${G}`, `curl --remote-name ${G}`, `curl --remote-name-all ${G} ${G}/tags`, `curl -fsSLO ${G}`, `curl -OJL ${G}`, `curl --output-dir /tmp --create-dirs -O ${G}`, `curl -C - -RO ${G}`, "curl -O https://api.stripe.com/v1/files/f1/contents", `wget ${G}`, `wget -P /tmp -c -N ${G}`, `wget -qO x --content-disposition ${G}`, `wget -r -np ${G}`, "gh release download v1 -R a/b -D x --clobber", "gh release download v1 -R a/b -O x -p '*.zip'", "gh run download 5 -n x", "gh attestation download x -R a/b", "gh release verify-asset v1 x", "gh secret list", "gh project item-list 1"]) assert.equal(bash(c), null, c);
+  for (const c of [`curl -O -X POST ${G}`, `curl -X DELETE -O ${G}`, `curl -O -d a=b ${G}`, `curl -Od a=b ${G}`, `curl --output-dir -d -T f ${G}`, `curl -OT f ${G}`, `wget -O x --post-data=a ${G}`, `wget --method=DELETE ${G}`, `wget --header='X-HTTP-Method-Override: DELETE' ${G}`, "gh secret set A", "gh secret delete A", "gh project delete 1", "gh codespace delete", "gh release delete v1", "gh release upload v1 x"]) assert.equal(bash(c), "publish", c);
+});
+
+test("where the answer, its headers or a log of it is kept never makes a read ask, however the option is written; what sends still does", () => {
+  const G = "https://api.github.com/repos/owner/app", PAY = "https://api.stripe.com/v1/files/f1";
+  const curl = ["-D h.txt", "-Dh.txt", "-D- -o x", "--dump-header h.txt", "-sD h.txt -o x", "-sSfLD h.txt", "-od.json", "-oF", "-c jar", "-cd", "--cookie-jar jar", "--trace t", "--trace-ascii t --trace-time", "--stderr e", "--etag-save e --etag-compare e", "--resolve a:443:1.2.3.4", "-Z --parallel-max 3", "-z now", "-r 0-99", "-w '%{http_code}'", "--no-progress-meter", "--remove-on-error --no-clobber", "-4 --http2", "-e https://d.example/", "-px http://p.example:3128", "--unix-socket /s"];
+  const wget = ["-Oindex.json", "-O index.json", "-O- ", "-qO-", "-qOindex.json", "-P/tmp", "-qP/tmp", "-ow.log", "-aw.log", "-nv", "-nc -nd", "-nHd", "-T9 -t2", "-Q5m", "-Umine", "-c -N", "-rl1 -np", "-Ahtml,post", "-S --spider", "--output-document=x", "--save-headers", "--warc-file=a --warc-cdx", "--user-agent=mine", "--header='Accept: a/b'"];
+  for (const u of [G, PAY]) for (const [tool, how] of [["curl", curl], ["wget", wget]] as const) for (const h of how) for (const line of [`${tool} ${h} ${u}`, `${tool} ${u} ${h}`, `cd /tmp && ${tool} ${h} '${u}' | head`]) assert.equal(bash(line), null, line);
+  const sends: Array<[string, string[]]> = [["curl", ["-d a=1", "-da=1", "-sDh -d a=1", "-D -d -d a=1", "-D h -XPOST", "-DhF -F a=@p", "-T f", "-oT -T f", "--json '{}'", "-K c", "-H 'X-HTTP-Method-Override: DELETE'", "-D h --data-raw a"]], ["wget", ["--post-data=a", "--post-file=f", "-Ox --post-data=a", "-O --post-data=a --post-data=b", "--method=PUT", "--body-data=a", "-qe post_data=a", "-e post_data=a", "-i f", "-qi f", "--config=c", "--header='X-HTTP-Method-Override: DELETE'"]]];
+  for (const [u, kind] of [[G, "publish"], [PAY, "money"]]) for (const [tool, how] of sends) for (const h of how) for (const line of [`${tool} ${h} ${u}`, `${tool} ${u} ${h}`]) assert.equal(bash(line), kind, line);
+});
+
+test("curl -G puts what it would hand over behind the address, so it reads; “--” ends the options of curl and wget", () => {
+  const G = "https://api.github.com/repos/owner/app/issues", PAY = "https://api.stripe.com/v1/charges";
+  for (const u of [G, PAY]) {
+    for (const h of ["-G", "--get", "-sG"]) for (const d of ["", "-d state=open", "-dstate=open", "--data-urlencode 'q=a b'", "--data a=1 --data-raw b=2", "-d a=1 -X GET", '-d "page=$N"', "-o x.json -d a=1"]) for (const line of [`curl ${h} ${u} ${d}`, `curl ${d} ${h} ${u}`, `curl ${u} ${d} ${h} | jq .`]) assert.equal(bash(line), null, line);
+    for (const line of [`curl -sGd a=1 ${u}`, `curl -s -- ${u}`, `curl -o x -- ${u}`, `wget -O results.json -- ${u}`, `wget -q -- ${u}`, `wget -O- -- '${u}' | head`]) assert.equal(bash(line), null, line);
+  }
+  for (const [u, kind] of [[G, "publish"], [PAY, "money"]]) for (const line of [`curl -G -d a=1 -X POST ${u}`, `curl -X DELETE -G ${u}`, `curl -G -XPUT -d a=1 ${u}`, `curl -G -T f ${u}`, `curl -G -F a=1 ${u}`, `curl -G --json '{}' ${u}`, `curl -G -d a=1 -K c ${u}`, `curl -G -d a=1 -H 'X-HTTP-Method-Override: POST' ${u}`, `curl -G -d a=1 ${u} --next -d b=2 ${u}`, `curl -d a=1 -- ${u}`, `curl -d a=1 ${u} -- -G`, `curl -d -G ${u}`, `wget --post-data=a -- ${u}`, `wget -O -- --post-data=a ${u}`]) assert.equal(bash(line), kind, line);
+  // Where a plain get can do something, it still asks, and so it does when that stands in what -G adds, or in a file nobody reads here.
+  for (const [line, kind] of [["curl -G https://api.namecheap.com/xml.response -d Command=namecheap.domains.create", "money"], ["curl -G https://api.telegram.org/bot1/sendMessage -d text=hi", "message"], ["curl -G https://graph.facebook.com/v21.0/1/media_publish -d method=post", "publish"], ["curl -G https://graph.facebook.com/v21.0/1/media -d a=1 -d method=post", "publish"], ["curl -G https://graph.facebook.com/v21.0/1/media -d @f", "publish"]]) assert.equal(bash(line!), kind, line);
+  for (const line of ["curl -G https://graph.facebook.com/v21.0/1/insights -d metric=reach", "curl -G https://slack.com/api/conversations.list -d limit=5"]) assert.equal(bash(line), null, line);
+});
+
+test("every row of the list, met by a get and by a post, in every reader: each gives an answer, and what sends still asks", () => {
+  const all = ALWAYS as { kind: string; asks: string; at?: RegExp; names?: string[] }[], q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+  let n = 0;
+  for (const r of all) {
+    const word = r.at ? r.at.exec(r.asks.replace(/\\(.)/g, "$1"))![0] : (r.names?.[0] ?? "git push origin main"), E = "https://example.com";
+    for (const u of [`${E}/docs/${word}`, `${E}/?q=${word}`, `${E}/${word}?a=1`, `${E}/#${word}`, `${E}/$N/${word}`, `https://api.github.com/x?q=${word}`, `https://slack.com/api/users.list?q=${word}`, `https://production.plaid.com/transfer/get?q=${word}`, word]) {
+      const get = [`curl ${q(u)}`, `curl -G ${E} -d ${q(word)}`, `curl -o ${q(word)} ${q(u)}`, `curl -H ${q(`X-A: ${word}`)} ${q(u)}`, `curl -u a:b ${q(u)}`, `curl -- ${q(u)}`, `wget ${q(u)}`, `wget -O ${q(word)} ${q(u)}`, `wget --header=${q(`X-A: ${word}`)} -- ${q(u)}`, `http ${q(u)}`, `xh get ${q(u)}`, `python3 -c ${q(`import requests; requests.get("${u}")`)}`, `node -e ${q(`fetch("${u}")`)}`, `python3 - <<'E'\nimport requests; requests.get("${u}")\nE`, `U=${q(u)}; curl "$U"; wget $U`];
+      const post = [`curl -d a=1 ${q(u)}`, `curl -X POST ${q(u)}`, `wget --post-data=a ${q(u)}`, `http POST ${q(u)}`, `python3 -c ${q(`import requests; requests.post("${u}", data=1)`)}`, `node -e ${q(`fetch("${u}", {method: "POST"})`)}`];
+      for (const line of [...get, ...post]) for (const mode of ["act", "ask", "look", "boxed"]) n++, assert.doesNotThrow(() => classify(mode, "Bash", { command: line }, "/tmp"), `${mode}: ${line}`);
+      if (r.at && !/plaid/.test(u + word)) for (const line of post) assert.ok(["money", "message", "publish"].includes(bash(line)!), line);
+    }
+  }
+  assert.ok(n > 28_000, String(n));
+});
+
+test("words of the list in a plain get run where they are only looked for or read; with anything that says who asks, they ask", async () => {
+  const S = "https://api.github.com/search/issues", D = "https://example.com/docs/create-order", H = "-H 'Accept: text/html'";
+  for (const c of [`curl -G ${S} --data-urlencode 'q=create-order'`, `curl '${S}?q=create-order'`, `curl -H "Authorization: Bearer $K" '${S}?q=create-order'`, `curl ${D}`, `curl -sSL ${H} -A me -o create-order.html ${D}`, `curl ${D}#create-order`, `curl -o create-order.json https://example.com/a`,
+    `wget '${S}?q=create-order'`, `wget ${D}`, `wget -qO create-order.html --header='Accept: text/html' -- ${D}`, `for i in 1 2; do curl ${D}; done`, "curl https://example.com/docs/smtp.example.com"]) assert.equal(bash(c), null, c);
+  for (const c of [`curl '${D}?a=1'`, `curl -G -d a=1 ${D}`, `curl -G -d a=1 '${D}#x'`, `curl -H "Authorization: Bearer $K" ${D}`, `curl -H 'X-Api-Key: 1' ${D}`, `curl -H "$H" ${D}`, `curl -b a=1 ${D}`, `curl -u a:b ${D}`, `curl -E me.pem ${D}`, `curl --proxy-cert me.pem ${D}`, `curl --ssl-auto-client-cert ${D}`, `curl -sn ${D}`, `curl https://a:b@example.com/create-order`, `curl -H 'X-Do: create-order' https://example.com`, `curl ${D}/$N`, `curl '${S}?q=create-order&p='$N`, `curl -G -d q=create-order -d @f ${S}`, `curl -d a=1 ${D}`, `curl -X POST '${S}?q=create-order'`, `curl 'https://example.com/a%3Fcreate-order?x=1'`,
+    `wget '${D}?a=1'`, `wget --user=a ${D}`, `wget --header='X-Api-Key: 1' ${D}`, `wget --load-cookies=c ${D}`, `wget ${D}/$N`, `wget --post-data=a ${D}`]) assert.equal(bash(c), "money", c);
+  // A word that is cleared hides no address behind it, and the strongest that is not cleared decides.
+  for (const [c, k] of [["curl 'https://slack.com/api/chat.postMessage?text=create-order'", "message"], ["wget 'https://slack.com/api/chat.postMessage?text=create-order'", "message"], ["curl 'https://graph.facebook.com/v21.0/1/x?method=post&q=create-order'", "publish"], [`curl -X POST '${S}?q=slack.com'`, "message"], ["curl 'https://api.namecheap.com/xml.response?q=create-order'", "money"]]) assert.equal(bash(c!), k, c);
+  // The hook itself: it used to end with an error here, which stops the command.
+  const { spawnSync } = await import("node:child_process"), r = spawnSync(process.execPath, ["scripts/ask-start.mjs"], { encoding: "utf8", env: { PATH: process.env.PATH, AHI_GATE_MODE: "act" }, input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: `curl -G ${S} --data-urlencode 'q=create-order'` }, cwd: "/tmp" }) });
+  assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""]);
+});
+
+test("a get with words of the list in it, and a post, each with its exact answer", () => {
+  // $T, $K and the rest come from the environment: nobody can work them out here.
+  const LOCAL = { curl: [`--max-time "$T"`, `-m $T`, `--connect-timeout "$T" --retry "$R"`, `--retry-delay "$T" --retry-max-time "$T"`, `--limit-rate "$T" -Y "$T" -y "$T"`, `--max-redirs "$R"`], wget: [`--timeout="$T"`, `--timeout "$T"`, `-T "$T" -t "$R"`, `--tries="$R" --waitretry "$T" -w "$T"`, `--limit-rate="$T" -Q "$T"`, `-l "$R"`] };
+  const LOGIN = { curl: ["-u a:b", `-u "$K"`, `-H "Authorization: Bearer $K"`, "-H 'X-Api-Key: 1'", `-H "$H"`, "-b a=1", "-n", "-E me.pem", "--oauth2-bearer x", `-x "$P"`, `-e "$H"`], wget: ["--user=a", `--http-user="$K"`, `--header="Authorization: Bearer $K"`, "--header='X-Api-Key: 1'", `--header "$H"`, "--load-cookies=c", "--certificate=me.pem", `--referer="$H"`, `-U "$H"`] };
+  const DATA = ["-d", "--data", "--data-ascii", "--data-binary"];
+  for (const [w, kind] of [["create-order", "money"], ["smtp.example.com", "message"], ["sock.sendMessage(", "message"]]) {
+    const E = "https://example.com", page = `'${E}/docs/${w}'`, look = `'${E}/search?q=${w}'`, other = `'${E}/search?q=shipping'`, user = `https://a:b@example.com/x`, S = `curl -G ${E}/search`;
+    for (const by of ["curl", "wget"] as const) {
+      const gets = [page, `${page} ${other}`, `${other} ${page}`, `${page} ${look}`, `${user} ${page}`, ...LOCAL[by].map((x) => `${x} ${page}`)];
+      for (const g of [...gets, look, ...LOGIN[by].filter((x) => !x.includes('"$H"')).map((x) => `${x} ${look}`)]) assert.equal(bash(`${by} ${g}`), null, `${by} ${g}`);
+      for (const l of LOGIN[by]) for (const g of gets) assert.equal(bash(`${by} ${l} ${g}`), kind, `${by} ${l} ${g}`);
+      for (const g of [`'${E}/docs/${w}?a=1'`, `${other} '${E}/docs/${w}?a=1'`, `'https://a:b@example.com/docs/${w}'`, `${page}/"$N"`, `"$U" ${page}`]) assert.equal(bash(`${by} ${g}`), kind, `${by} ${g}`);
+    }
+    // An "@" is a file only where that option reads one.
+    for (const x of [...DATA.map((d) => `${d} '${w}@example.com'`), `-d'q=${w}@example.com'`, `--data-raw '${w}@example.com'`, // A bare name in an address that says “send” is a deed of its own (deeds.mjs).
+      ...(w.startsWith("sock") ? [] : [`--data-raw '@${w}'`]), `--data-urlencode 'q=${w}@example.com'`, ...(w.startsWith("sock") ? [] : [`--data-urlencode 'a@b=${w}'`])]) assert.equal(bash(`${S} ${x}`), null, x);
+    for (const x of [...DATA.map((d) => `${d} @f`), "-d@f", "--json @f", "--data-urlencode @f", "--data-urlencode name@f"]) assert.equal(bash(`${S} -d 'q=${w}' ${x}`), kind, x);
+    assert.equal(bash(`curl -G -d a=1 ${page}`), kind);
+    for (const p of [`curl -d a=1 ${page}`, `curl -X POST ${look}`, `wget --post-data=a ${page}`, `wget --post-data="$B" ${page}`, `http POST ${page} a=1`, `http POST ${page} a="$A"`]) assert.equal(bash(p), kind, p);
+  }
+  for (const [u, kind] of [["https://api.stripe.com/v1/charges", "money"], ["https://api.resend.com/emails", "message"], ["https://slack.com/api/chat.postMessage", "message"], ["https://api.vercel.com/v13/deployments", "publish"]]) for (const p of [`curl -d a=1 ${u}`, `curl -X POST ${u}`, `wget --post-data=a ${u}`, `http POST ${u} a=1`, `python3 -c 'import requests; requests.post("${u}", data=1)'`]) assert.equal(bash(p), kind, p);
+});
+
+test("a hidden value beside something on the list never makes it a mere change, which would run", () => {
+  let n = 0;
+  for (const r of ALWAYS as { kind: string; asks: string; web?: true }[]) {
+    const u = r.web && /https?:\/\/[^\s'"]+/.exec(r.asks)?.[0];
+    for (const v of ['"$V"', "$V", '"$(cat f)"']) {
+      const lines = [`${r.asks} ${v}`, `timeout ${v} ${r.asks}`, `sudo -u ${v} ${r.asks}`, `env A=${v} ${r.asks}`, `X=${v} ${r.asks}`];
+      if (u) lines.push(`http POST ${u} a=${v}`, `http --auth ${v} POST ${u} a=1`, `https POST ${u} b:=${v}`, `xh post ${u} X-A:${v}`, `wget --post-data=${v} ${u}`, `wget --method=PUT --header=${v} ${u}`, `curl --json ${v} ${u}`, `curl -H ${v} -X POST ${u}`);
+      for (const line of lines) n++, assert.ok(["money", "message", "publish"].includes(bash(line)!), `${bash(line)}: ${line}`);
+    }
+  }
+  assert.ok(n > 800, String(n));
+  for (const [line, kind] of [['http POST https://api.stripe.com/v1/charges amount="$A"', "money"], ['wget --post-data="$B" https://api.resend.com/emails', "message"], ['wget --header="Authorization: Bearer $K" "https://slack.com/api/chat.postMessage?text=hi"', "message"], ['timeout "$T" python3 bot.py place-order BTC', "money"]]) assert.equal(bash(line!), kind, line);
+  for (const line of ['http POST https://example.com/x a="$A"', 'timeout "$T" grep place-order notes.txt', 'wget --timeout="$T" https://example.com/a', 'wget --header="A: $K" https://api.stripe.com/v1/charges']) assert.ok([null, "change"].includes(bash(line)), line);
+});
+
+test("http, xh and wget told to get, and only that, are read as a plain curl get is; anything near it asks", () => {
+  const C = "https://api.stripe.com/v1/charges", D = "https://example.com/docs/create-order", BOT = "https://api.telegram.org/bot1/sendMessage", FB = "https://graph.facebook.com/v21.0/1";
+  for (const c of [...["http", "https", "httpie", "xh"].flatMap((x) => [`${x} GET ${C} limit=="$N"`, `${x} GET ${C} limit==5`, `${x} HEAD ${C}`]), `http GET ${C} limit=="\${N}" after=="a$N"`, `xh get ${C} limit==5`, `http GET ${D}`, "http GET https://example.com/search q==create-order", `http GET ${FB}/insights metric==reach`,
+    `wget --method=GET --timeout="$T" ${C}`, `wget --method GET ${C}`, `wget --method=HEAD ${C}`, `wget --method HEAD --timeout "$T" ${C}`, `wget --method=GET ${D}`]) assert.equal(bash(c), null, c);
+  const item = ['limit="$N"', 'limit:="$N"', 'limit@"$N"', 'X-A:"$N"', "limit=5", "limit==$N", 'limit=="$@"', 'limit=="${A[@]}"', 'limit=="${A[@]}x"', 'limit=="$@x"', 'limit=="$(cat f)"', "limit==@f", '"$N"', '"$N"==5', "$N", "limit==5 a=1", "limit==5 --form", "--auth a:b", '--timeout="$T"', "< f; http POST " + C].map((x) => `http GET ${C} ${x}`);
+  for (const c of [...item, `http POST ${C} limit==5`, `"$M" ${C} limit==5`, `http "$M" ${C} limit==5`, `http $M ${C} limit==5`, `http --session=me GET ${C} limit==5`, `http ${C} limit==5`, `http GET "$U" x==${C}`,
+    ...['--method="$M"', "--method=$M", '--method "$M"', "--method=POST", "--method=PUT", "--method=get", "--method=GET --body-data=a", "--method=GET --post-data=a", "--method=GET --method=POST", "--method=POST --method=GET", "--method"].map((x) => `wget ${x} ${C}`)]) assert.equal(bash(c), "money", c);
+  for (const [c, kind] of [[`http GET ${BOT} text=="$X"`, "message"], [`http GET ${BOT} text==hi`, "message"], [`wget --method=GET '${BOT}?text=hi'`, "message"], [`http GET ${FB}/media method==post`, "publish"], [`http GET '${FB}/media#x' method==post`, "publish"], ["http GET https://api.namecheap.com/xml.response Command==namecheap.domains.create", "money"],
+    [`http GET ${D} a==1`, "money"], [`http --auth a:b GET ${D}`, "money"], [`http GET https://a:b@example.com/docs/create-order`, "money"], [`wget --method=GET --user=a ${D}`, "money"], [`wget --method=GET --header="$H" ${D}`, "money"], [`http GET ${BOT} text==create-order`, "message"]]) assert.equal(bash(c!), kind, c);
+});
+
+/** The ways a line hands something to a command in it: `t` as it is written, `f` the command with that in its place, `end` the command it goes behind. */
+const passing = (t: string, f: (x: string) => string, end?: string) => {
+  const s = /[^\w:/.@%+-]/.test(t) ? `'${t.replace(/'/g, `'\\''`)}'` : t, u = f('"$u"');
+  return [
+    ...(end ? [`echo ${s} | xargs ${end}`, `printf '%s\\n' ${s} | xargs -n1 ${end}`, `echo ${s} | parallel ${end}`, `echo ${s} > f; xargs ${end} < f`, `xargs ${end} <<EOF\n${t}\nEOF`] : []),
+    `echo ${s} | xargs -I{} ${f("{}")}`, `echo ${s} | xargs -n 1 -I % sh -c '${f("%")}'`, `echo ${s} | while read u; do ${u}; done`, `echo ${s} | while IFS= read -r u; do ${f("$u")}; done`, `echo ${s} | { read u; ${u}; }`, `echo ${s} | (read -r u; ${u})`,
+    f(`"$(echo ${s})"`), f(`$(printf '%s' ${s})`), f(`\`echo ${s}\``), `u=$(echo ${s}); ${u}`, `u=$(echo ${s} | head -1) && ${f("$u")}`, `export u=$(echo ${s}); ${u}`,
+    `read u <<< ${s}; ${u}`, `read u <<EOF\n${t}\nEOF\n${u}`, `while read u; do ${u}; done <<'EOF'\n${t}\nEOF`, `cat <<'EOF' | while read u; do ${u}; done\n${t}\nEOF`, `u=$(cat <<'EOF'\n${t}\nEOF\n)\n${u}`,
+    `mapfile -t A <<< ${s}; ${f('"${A[0]}"')}`, `readarray -t A < <(echo ${s}); ${f('"${A[@]}"')}`, `mapfile <<< ${s}; ${f('"${MAPFILE[0]}"')}`,
+    `go() { ${f('"$1"')}; }; go ${s}`, `go() { ${f('"$@"')}; }; go ${s}`, `go() { local u="$1"; ${u}; }; go ${s}`, `set -- ${s}; ${f('"$1"')}`, `printf -v u '%s' ${s}; ${u}`, `for u in $(echo ${s}); do ${u}; done`,
+    `echo ${s} > f; ${f('"$(cat f)"')}`, `cat > f <<'EOF'\n${t}\nEOF\nread u < f; ${u}`,
+  ];
+};
+
+test("an address that is passed along inside the line still asks as what it is: the lines this was found with", () => {
+  for (const [a, d, kind] of [["https://api.stripe.com/v1/charges", "amount=5", "money"], ["https://api.telegram.org/bot1/sendMessage", "text=hi", "message"]])
+    for (const c of [`echo ${a} | xargs curl -d ${d}`, `echo ${a} | while read u; do curl -d ${d} "$u"; done`, `curl -d ${d} "$(echo ${a})"`, `curl -d ${d} $(printf '%s' ${a})`, `curl -d ${d} \`echo ${a}\``, `U=$(echo ${a}); curl -d ${d} "$U"`, `read U <<< ${a}; curl -d ${d} "$U"`]) {
+      assert.equal(bash(c), kind, c);
+      assert.equal(classify("act", "Bash", { command: c }).do, "ask", c);
+    }
+});
+
+test("everything on the list, passed along in every way, as the address, the program, its words or the whole command", () => {
+  let n = 0;
+  const all = (r: { kind: string }, lines: string[]) => { for (const c of lines) n++, assert.equal(bash(c), r.kind, c); };
+  for (const r of ALWAYS as { kind: string; asks: string; names?: string[]; web?: true }[]) {
+    const url = /https?:\/\/[^\s'"]+/.exec(r.asks)?.[0], [name, ...rest] = r.asks.split(" "), args = rest.join(" ");
+    if (r.web && url) {
+      all(r, passing(url, (x) => `curl -d a=1 ${x}`, "curl -d a=1"));
+      all(r, passing(url, (x) => `http POST ${x} a=1`));
+      all(r, passing(url, (x) => `wget --post-data=a ${x}`, "wget --post-data=a"));
+      all(r, passing(/^https?:\/\/([^/]+)/.exec(url)![1]!, (x) => `curl -X POST https://${x}${url.replace(/^https?:\/\/[^/]+/, "")}`.replace(/(https:\/\/)"(.*?)"(\/.*)$/, '"$1$2$3"')));
+    } else if (r.names && !/[|<]|^ssh/.test(r.asks)) {
+      all(r, passing(name!, (x) => `${x} ${args}`));
+      // What printf -v sets is written out: one word, which is no command of the tool's.
+      all(r, passing(args, (x) => `${name} ${x}`).slice(1).filter((x) => !x.startsWith("printf -v")));
+    }
+    if (!/^echo|^ssh/.test(r.asks)) for (const by of ["", "eval ", "bash -c "]) all(r, passing(r.asks, (x) => by + x));
+  }
+  for (const c of ["echo 'push origin main' | xargs git", "xargs git <<EOF\npush origin main\nEOF"]) assert.equal(bash(c), "publish", c);
+  assert.ok(n > 6000, String(n));
+});
+
+test("what opening an address does in the owner's name counts when it is passed along, sent to or only fetched", () => {
+  const VOTE = "https://a.example/vote?id=12", LEAVE = "https://a.example/unsubscribe?t=ab12";
+  for (const [u, kind] of [[VOTE, "message"], [LEAVE, "change"]] as const)
+    for (const [f, end] of [[(x: string) => `curl -s ${x}`, "curl -s"], [(x: string) => `curl -d a=1 ${x}`, "curl -d a=1"], [(x: string) => `wget -qO- ${x}`, "wget -q"], [(x: string) => `http POST ${x} a=1`, "http POST a=1"]] as const)
+      for (const c of passing(u, f, end)) {
+        assert.equal(bash(c), kind, c);
+        assert.equal(classify("act", "Bash", { command: c }).do, "ask", c);
+      }
+  for (const c of [`grep -rn "${LEAVE}" src | wc -l`, `echo ${LEAVE} >> notes.txt; ls "$D"`, `git commit -m "Leave by ${LEAVE}" && curl -s "$U"`, 'echo https://a.example/list | xargs curl -s']) assert.equal(classify("act", "Bash", { command: c }).do, "run", c);
+});
+
+test("what is passed along to a read still runs, and so does a line that only mentions something on the list", () => {
+  // A here-document with an address in it, and a function of one's own called with one, asked before as well.
+  const asked = (x: string) => !/<<'?EOF|^go\(\)/.test(x);
+  const C = "https://api.stripe.com/v1/charges?limit=3", ME = "https://api.telegram.org/bot1/getMe", SEND = "https://api.telegram.org/bot1/sendMessage?text=hi", FIND = "https://production.plaid.com/transfer/get";
+  for (const u of [C, ME]) for (const [f, end] of [[(x: string) => `curl -s ${x}`, "curl -s"], [(x: string) => `curl -fsSL -o out.json ${x}`, "curl -fsSL -O"], [(x: string) => `wget -qO- ${x}`, "wget -q"]] as const) for (const c of passing(u, f, end).filter(asked)) assert.ok([null, "change"].includes(bash(c)), `${bash(c)}: ${c}`);
+  for (const c of passing(FIND, (x) => `curl -s ${x} -d @t.json`).filter(asked)) assert.ok([null, "change"].includes(bash(c)), c);
+  // A get that does something is no read, and neither is one whose passed words send.
+  for (const c of [`echo '${SEND}' | xargs curl -s`, `curl -s "$(echo '${SEND}')"`, `curl -s "https://$(echo api.telegram.org)/bot1/sendMessage"`, `http GET "$(echo '${SEND}')"`, `echo '${SEND}' | xargs http GET`]) assert.equal(bash(c), "message", c);
+  assert.equal(bash("echo '-d amount=5 https://api.stripe.com/v1/charges' | xargs curl -s"), "money");
+  for (const c of ['grep -rn "api.stripe.com" src; curl -s "$U"', 'grep -rn "api.telegram.org" src | wc -l; curl -s "$U"', 'grep -rln "api.stripe.com" src | xargs sed -i s/a/b/', 'for f in $(grep -rl "https://api.stripe.com/v1/charges" src); do wc -l "$f"; done',
+    `git commit -m "Charge through https://api.stripe.com/v1/charges, don't mail" && curl -d a=1 "$HOOK"`, `git commit -m "$(cat <<'EOF'\nvercel deploy, by https://api.stripe.com/v1/charges\nEOF\n)" && curl -d a=1 "$HOOK"`, `cat > notes.md <<'EOF'\nhttps://api.stripe.com/v1/charges\nEOF\ncurl -d a=1 "$HOOK"`, `cat > t.mjs <<'EOF'\nfetch("https://api.stripe.com/v1/charges", { method: "POST" })\nEOF\nnode t.mjs "$1"`,
+    `curl -s ${C}; curl -d a=1 "https://example.com/$ID"`, `curl -s ${C}; curl -d a=1 "http://127.0.0.1:$PORT/x"`, `curl -s ${C}; http POST https://example.com/x a="$A"`, 'vercel ls; PY=$(which python3); $PY build.py', 'P=$(echo stripe); $P customers list', 'echo stripe | while read p; do $p customers list; done', 'echo stripe; "tools/$X.sh" a', 'timeout "$T" grep place-order notes.txt', 'grep -n place-order bot.py; python3 "$F"', 'grep -rn "api.stripe.com" src; python3 run.py "$F"', "for b in $(find . -name 'postiz-post*' -not -name '*.md'); do $b channels; done"]) assert.ok([null, "change"].includes(bash(c)), `${bash(c)}: ${c}`);
+  // Where the two pull against each other, asking wins: something on the list is in the line, and what is sent or run cannot be seen.
+  for (const [c, kind] of [['grep -rn "api.stripe.com" src; curl -d a=1 "$HOOK"', "money"], [`curl -s ${C}; curl -d a=1 "$HOOK"`, "money"], ['grep -n place-order bot.py; $PY run.py', "money"], ['grep -rn "https://api.telegram.org/bot1/" src; curl -s "$U"', "message"], ["for b in $(find . -name 'postiz-post*'); do $b post --channels all; done", "publish"]]) assert.equal(bash(c!), kind, c);
+});
+
+test("an address that is passed to a get with query parameters, a download beside a script, and a name said twice: they run, and what is more than that asks", () => {
+  const C = "https://api.stripe.com/v1/charges", SEND = "https://api.telegram.org/bot1/sendMessage?text=hi";
+  const given = (u: string, f: (x: string) => string) => [`read u <<< ${u}; ${f('"$u"')}`, `read u <<< ${u}; ${f("$u")}`, f(`"$(echo ${u})"`), `u=$(echo ${u}); ${f('"$u"')}`, `echo ${u} | while read u; do ${f('"$u"')}; done`];
+  for (const how of ["http GET", "https GET", "xh get", "http HEAD"]) for (const more of ["limit==5", 'limit==5 after=="$LAST"']) {
+    for (const c of given(C, (x) => `${how} ${x} ${more}`)) assert.equal(bash(c), null, c);
+    for (const c of given(`'${SEND}'`, (x) => `${how} ${x} ${more}`)) assert.equal(bash(c), "message", c);
+  }
+  for (const more of ["amount=5", "amount:=5", "limit==5 amount=5", "limit==5 file@a.json", "limit==@a.txt"]) for (const c of given(C, (x) => `http GET ${x} ${more}`)) assert.equal(bash(c), "money", c);
+  for (const c of given(C, (x) => `http POST ${x} limit==5`)) assert.equal(bash(c), "money", c);
+  const scripts = ['python3 build.py "$F"', 'node build.mjs "$OUT" --json', 'OUT=$(date +%F); bash make.sh "$OUT"', "ls *.csv | xargs python3 sum.py", 'python3 "$S"/report.py "$F"'];
+  const gets = [`curl -s ${C}?limit=3 -o a.json`, `curl -s \\\n  -H "Authorization: Bearer $KEY" \\\n  ${C} > a.json`, `curl -fsS -u "$KEY:" ${C} -o a.json -w '%{http_code}'`, `wget -q ${C} -O a.json`, `http GET ${C} limit==3 > a.json`, `curl -s ${C} | jq . > a.json`];
+  for (const g of gets) for (const s of scripts) for (const c of [`${g}; ${s}`, `${g} && ${s}`, `${s}\n${g}`]) assert.equal(bash(c), null, c);
+  // The address itself, passed on to a script, beside such a download too; and what a download can still say of where it went.
+  for (const g of ["", `${gets[0]}; `]) for (const c of [`echo ${C} | xargs python3 pay.py`, `python3 pay.py "$(echo ${C})"`, `U=$(echo ${C}); python3 pay.py "$U"`]) assert.equal(bash(g + c), "money", g + c);
+  for (const c of [`curl -s ${C}; python3 pay.py "$_"`, `U=$(curl -s -o a.json -w '%{url_effective}' ${C}); python3 pay.py "$U"`, `curl -s "$(echo ${C})"; python3 pay.py "$U"`]) assert.equal(bash(c), "money", c);
+  for (const [c, k] of [["p=$(printf '%s\\n' stripe stripe | head -1); \"$p\" customers list", "change"], ["p=$(printf '%s\\n' stripe stripe | head -1); \"$p\" charges create", "money"], ['p=$(echo npm npm npm); $p publish', "publish"], ['p=$(echo git git); $p push origin main', "publish"]] as const) assert.equal(bash(c), k, c);
+});
+
+/** Long lines of the kinds that once ran out of memory: what is passed along, looked for in a line of `kb`. */
+const LONG: Record<string, (kb: number) => string> = (() => {
+  const S = "https://api.stripe.com/v1/charges", fill = (x: string, kb: number) => x.repeat(Math.floor((kb * 1024) / x.length));
+  return {
+    "money: the name of a tool, again and again": (kb) => `echo ${fill("npm ", kb)}; curl -d amount=5 "$(echo ${S})"`,
+    "money: the names of several": (kb) => `echo ${fill("npm gh stripe git ", kb)}; curl -d amount=5 "$(echo ${S})"`,
+    "money: a here-document into xargs with many words of its own": (kb) => `xargs curl -d amount=5 ${fill("-H a:b ", kb / 2)}<<EOF\n${fill("a\n", kb / 2)}${S}\nEOF`,
+    "money: the same address on every line of it": (kb) => `xargs curl -d amount=5 ${fill("-H a:b ", kb / 20)}<<EOF\n${fill(`${S}\n`, kb)}EOF`,
+    "publish: a push on one line of it": (kb) => `xargs git ${fill("-c a=b ", kb / 2)}<<EOF\n${Array.from({ length: kb * 60 }, (_, i) => `l${i}\n`).join("")}push origin main\nEOF`,
+    "null: files on every line of it": (kb) => `xargs grep -l ${fill("-e abcd ", kb / 8)}<<EOF\n${Array.from({ length: kb * 60 }, (_, i) => `src/${i}.ts\n`).join("")}EOF`,
+    "money: many programs whose name is hidden": (kb) => `${fill('"$X" a; ', kb / 2)}echo ${fill("stripe ", kb / 2)}`,
+    "change: many of them, with words of their own": (kb) => `${Array.from({ length: kb * 40 }, (_, i) => `"$X" a${i}; `).join("")}echo ${fill("npm x ", kb / 2)}`,
+  };
+})();
+const inItsOwn = (c: string): { kind: string | null; cpu: number; mb: number } => JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", OWN, new URL("../scripts/ask-gate.mjs", import.meta.url).href], { input: c, encoding: "utf8" }));
+
+test("what is passed along is looked for at a cost that is bounded too: lines of 30 and 120 KB", () => {
+  for (const [name, line] of Object.entries(LONG)) for (const kb of [30, 120]) {
+    // The time the processor worked on it, start included: it says the same on a busy machine.
+    const { kind, cpu, mb } = inItsOwn(line(kb));
+    assert.equal(String(kind), name.split(":")[0], `${kb} KB: ${name}`);
+    assert.ok(cpu < 4000 && mb < 300, `${cpu} ms, ${mb} MB, ${kb} KB: ${name}`);
+  }
+});
+
+test("an address that does something is no plain get either: passed along to a get, beside a script, and where there is too much to try", () => {
+  const VOTE = "https://a.example/vote?id=12", LEAVE = "https://a.example/unsubscribe?t=ab12";
+  const long = `${Array.from({ length: 1500 }, (_, i) => `curl -s "$H"/${i}; `).join("")}echo ${"https://b.example.com/x ".repeat(900)}`;
+  for (const [u, k] of [[VOTE, "message"], [LEAVE, "change"]]) for (const c of [`read u <<< '${u}'; http GET "$u" limit==5`, `curl -s '${u}' -o a.json; python3 build.py "$F"`, `xargs curl -s -H a:b <<EOF\na\n${u}\nEOF`, ...[`echo '${u}' | xargs curl -s`, `curl -s '${u}'`].flatMap((x) => [`${x}\n${long}`, `${long}\n${x}`])]) assert.deepEqual([classify("act", "Bash", { command: c }).do, bash(c)], ["ask", k], c.slice(-90));
+  assert.equal(classify("act", "Bash", { command: long }).do, "run");
+  // More words may come behind it from outside, and one of them can be what is sent.
+  assert.equal(bash('echo amount=5 | xargs http GET "$(echo https://api.stripe.com/v1/charges)" limit==5'), "money");
+  // And a value without quotes can be the address and what is sent to it.
+  for (const v of ["amount=5", "amount:=5", "$MORE"]) for (const c of [`u=$(echo "https://api.stripe.com/v1/charges ${v}"); http GET $u limit==5`, `echo https://api.stripe.com/v1/charges ${v} | while read u; do http GET $u limit==5; done`]) assert.equal(bash(c), "money", c);
+});
+
+test("too much to try: what was found by then stands, and what is passed along costs the rest of the line nothing", () => {
+  // The address stands nowhere in one piece: it is only seen by reading the line, not by looking for it.
+  const PAY = "A=api.str; B=ipe.com; curl -d amount=5 https://$A$B/v1/charges", many = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i)).join("");
+  const programs = `${many(900, (i) => `"$X" a${i}; `)}echo ${"npm x ".repeat(3000)}`, sent = `${many(1500, (i) => `curl -d a=${i} "$H"; `)}echo ${"https://a.example.com/x ".repeat(900)}`, got = `${many(1500, (i) => `curl -s "$H"/${i}; `)}echo ${"https://a.example.com/x ".repeat(900)}`, files = `xargs grep x <<EOF\n${many(6000, (i) => `f${i}\n`)}EOF`;
+  for (const [n, long] of Object.entries({ programs, sent, got, files })) assert.equal(bash(`${PAY}\n${long}`), "money", `before ${n}`), assert.equal(bash(`${long}\n${PAY}`), "money", `behind ${n}`);
+  // By themselves they run: a program nobody sees is a change, and nothing more.
+  assert.equal(bash(programs), "change"), assert.equal(bash(files), null);
+  // Found the first time, and lost by both when the rest is too much for them.
+  assert.equal(bash(`${PAY}; ${SPENDS}${many(5000, (i) => `echo "$X" $Y ${i}; `)}`), "money");
+  // And what stands there in one piece asks as what it is.
+  for (const [c, k] of [["echo https://api.stripe.com/v1/charges | xargs curl -d amount=5", "money"], ["echo stripe | xargs -I{} {} charges create", "money"], ['p=$(echo npm); "$p" publish', "publish"], ['u=$(echo https://api.telegram.org/bot1/sendMessage); curl -d text=hi "$u"', "message"]] as const) for (const long of [programs, sent, files]) assert.equal(bash(`${long}\n${c}`), k, c);
+});
+
 test("an address on the list, asked in any spelling that is more than a plain get", () => {
   const to = [["https://api.stripe.com/v1/refunds", "money"], ["https://API.Stripe.com./v1/charges", "money"], ["api.hetzner.cloud/v1/servers", "money"], ["'https://api.binance.com/api/v1/trade/order'", "money"], ["https://api.resend.com/emails", "message"], ['"https://api.resend.com/emails"', "message"], ["https://api.vercel.com/v13/deployments", "publish"], ["https://api.github.com/repos/x/y/pulls/1/merge", "publish"], ["https://user:pw@graph.facebook.com/v21.0/1/feed", "publish"]];
-  const does = ["-d a=1", "-da=1", "-d'a=1'", "-d@p.json", "-d @p.json", "-sd@p.json", "-sSfd a=1", "--data a=1", "--data=a=1", "--data-raw '{}'", "--data-binary @p", "--data-urlencode a=1", "--json '{}'", "-F a=1", "-Fa=@p", "--form a=1", "--form-string a=1", "-T p.json", "--upload-file p", "-X POST", "-XPOST", "-sXPOST", "--request POST", "--request=POST", "-X PUT", "-X DELETE", "-XPATCH", '-X "$M"', "-X $M", "$ARGS", '"$ARGS"', "-K c.cfg", "--config c.cfg", "-H @h.txt", "-H 'X-HTTP-Method-Override: POST'", "--next -d a=1", "-G -d a=1", "--never-heard-of-it", "-Z"];
+  const does = ["-d a=1", "-da=1", "-d'a=1'", "-d@p.json", "-d @p.json", "-sd@p.json", "-sSfd a=1", "--data a=1", "--data=a=1", "--data-raw '{}'", "--data-binary @p", "--data-urlencode a=1", "--json '{}'", "-F a=1", "-Fa=@p", "--form a=1", "--form-string a=1", "-T p.json", "--upload-file p", "-X POST", "-XPOST", "-sXPOST", "--request POST", "--request=POST", "-X PUT", "-X DELETE", "-XPATCH", '-X "$M"', "-X $M", "$ARGS", '"$ARGS"', "-K c.cfg", "--config c.cfg", "-H @h.txt", "-H 'X-HTTP-Method-Override: POST'", "--next -d a=1", "--never-heard-of-it"];
   let n = 0;
   for (const [url, kind] of to) for (const d of does) for (const line of [`curl ${url} ${d}`, `curl ${d} ${url}`, `K=1 curl -s ${d} ${url} | jq .`, `cd /tmp && timeout 9 curl ${url} ${d}`, `bash -c "curl ${`${url} ${d}`.replace(/["$]/g, (c) => `\\${c}`)}"`]) (assert.equal(bash(line), kind, line), n++);
   for (const [url, kind] of to) for (const line of [`wget --post-data=a=1 ${url}`, `http POST ${url}`, `python3 -c 'import requests; requests.post(${url.replace(/^'?"?/, '"').replace(/'?"?$/, '"')})'`, `xargs curl ${url} < f`, `for i in 1 2; do curl ${url} -d a=$i; done`, `U=${url}; curl $U -d a=1`, `U=${url}; curl -X POST "$U"`, `curl $(cat flags) ${url}`, `python3 - <<'E'\nrequests.post("${url.replace(/["']/g, "")}")\nE`]) (assert.equal(bash(line), kind, line), n++);
@@ -171,7 +412,7 @@ test("a connected app's tool goes by what its name says it does, however it is w
 
 test("the same rules under the names Codex and Gemini give their tools", async () => {
   const { spawnSync } = await import("node:child_process");
-  const run = (mode: string, e: object) => spawnSync(process.execPath, ["scripts/ask-gate.mjs"], { env: { PATH: process.env.PATH!, AHI_GATE_MODE: mode, AHI_GATE_URL: "http://127.0.0.1:9/", AHI_GATE_TOKEN: "x" }, input: JSON.stringify(e), encoding: "utf8" });
+  const run = (mode: string, e: object) => spawnSync(process.execPath, ["scripts/ask-start.mjs"], { env: { PATH: process.env.PATH!, AHI_GATE_MODE: mode, AHI_GATE_URL: "http://127.0.0.1:9/", AHI_GATE_TOKEN: "x" }, input: JSON.stringify(e), encoding: "utf8" });
   const gem = (tool_name: string, tool_input: object, mode = "look") => run(mode, { hook_event_name: "BeforeTool", tool_name, tool_input }), cdx = (tool_name: string, tool_input: object, mode = "look") => run(mode, { hook_event_name: "PreToolUse", turn_id: "t", tool_name, tool_input });
   assert.equal(gem("read_file", { file_path: "a" }).stdout, "");
   assert.equal(JSON.parse(gem("write_file", { file_path: "a", content: "b" }).stdout).decision, "deny");
@@ -187,7 +428,8 @@ test("the same rules under the names Codex and Gemini give their tools", async (
 /* ── By rule and not by spelling ── */
 
 test("a line that cannot be taken apart asks when it holds a program that reaches other machines; one that can is read", () => {
-  for (const c of ["f() { ssh box reboot; }; f", "curl -d @m https://example.com/x <<< hi", "diff <(curl -s https://example.com/a) b", "a=(1 2); rsync -a . box:/srv <<< x", "cat <(wget -qO- https://example.com/x)"]) assert.equal(bash(c), "change", c);
+  for (const c of ["for x in {a,$(ssh box ls)}; do echo; done", "curl -d @m https://example.com/x <<M\n$(date)\nM", "echo {a,b; curl -s https://example.com/x"]) assert.equal(bash(c), "change", c);
+  for (const c of ["f() { ssh box reboot; }; f", "curl -d @m https://example.com/x <<< hi", "diff <(curl -s https://example.com/a) b", "cat <(wget -qO- https://example.com/x)", "for ((i=0;i<3;i++)); do ((n++)); done", "[[ $a =~ ^(x|y)$ && -f b ]] && echo a", "case $x in a|b) echo 1 ;; *) break ;; esac"]) assert.equal(bash(c), null, c);
   for (const c of ['curl --json @m.json "${WEBHOOK_URL}"', "curl --json @m.json $WEBHOOK_URL", 'curl --json @m.json "$WEBHOOK_URL"', "curl -d @m.json https://x.com/${ID}", 'curl -d @m.json "https://x.com/$ID"', "curl -d @m.json https://x.com/$(cat id)", "curl -X POST ${BASE:-https://example.com}/x", 'wget --post-data=a=1 "$URL"', 'http POST "$URL" a=1']) assert.equal(bash(c), "change", c);
   for (const c of ["(echo a; echo b)", "(cd web && npm test) > log.txt 2>&1", "(sleep 1; curl -s http://localhost:3000/x) | head -3", "a=(1 2); echo ${a[0]}", 'curl -s "https://example.com/${ID}"', "curl -X POST http://localhost:3000/x/${ID} -d a=1", "curl -X POST http://localhost:3000$P -d a=1", "U=http://127.0.0.1:3000; curl -d a=1 ${U}/x", "echo $(date) >> log.txt; echo no >&2", "N=$(ls | wc -l); echo ${N%% *}", 'T=$(python3 -c "import json;print(json.load(open(\'t.json\'))[\'a\'])"); curl -s "http://127.0.0.1:3000/x" -H "Cookie: t=$T"', "python3 - <<'E'\nprint('`x` and $(y)')\nE", "git commit -F - <<'E'\nfix: how git push main is told\nE"]) assert.equal(bash(c), null, c);
   // What runs inside another line is read like any line.
@@ -260,8 +502,8 @@ test("a value counts wherever the shell would set it, and nowhere else", () => {
 /** One line judged alone: how long it took by the clock, and what it took at its highest. */
 const OWN = `const { alwaysAsk } = await import(process.argv[1]), { readFileSync } = await import("node:fs"), command = readFileSync(0, "utf8");
 const peak = () => process.resourceUsage().maxRSS / 1024, before = peak(), t = performance.now();
-const kind = alwaysAsk("Bash", { command })?.kind ?? null, ms = performance.now() - t;
-console.log(JSON.stringify({ kind, ms, mb: peak() - before }));`;
+const kind = alwaysAsk("Bash", { command })?.kind ?? null, ms = performance.now() - t, used = process.cpuUsage(), cpu = (used.user + used.system) / 1000;
+console.log(JSON.stringify({ kind, ms, cpu, mb: peak() - before }));`;
 /** Eleven words with a value of their own: more ways to read it than are tried. */
 const SPENDS = `printf '%s\\n' ${["ENV:-prod", "REGION:-us", "VERSION:-latest", "TARGET:-web", "MODE:-production", "CACHE:-on", "MINIFY:-yes", "SOURCEMAP:-no", "LOCALE:-en", "CHANNEL:-stable", "PROJECT:-default"].map((v) => `"\${${v}}"`).join(" ")}\n`;
 
@@ -275,7 +517,7 @@ test("what asked once though it only reads, or only saves a note", () => {
 });
 
 test("a loop runs without asking only when every address in it is written out, and nothing else can set the name", () => {
-  for (const c of ["for u in $(cat list); do curl -s $u; done", "for u in $X; do curl -s $u; done", "for u in *; do curl -s $u; done", "for u in https://a.example $B; do curl -s $u; done", "for u in https://a.example; do u=$Z; curl -s $u; done", "for u in https://a.example; do read u; curl -s $u; done", "for u in https://a.example; do source x; curl -s $u; done", 'for u in https://a.example; do eval "$Y"; curl -s $u; done', "for u in https://a.example; do :; done; u=$1; curl $u", "curl -s $u; for u in https://a.example; do :; done", "IFS=/; for u in https://a.example; do curl -s $u; done", "for i in 1; do for u in $i; do curl $W; done; done"]) assert.equal(bash(c), "change", c);
+  for (const c of ["for u in $(cat list); do curl -d a $u; done", "for u in $X; do curl -d a $u; done", "for u in *; do curl -d a $u; done", "for u in https://a.example $B; do curl -d a $u; done", "for u in https://a.example; do u=$Z; curl -d a $u; done", "for u in https://a.example; do read u; curl -d a $u; done", "for u in https://a.example; do source x; curl -d a $u; done", 'for u in https://a.example; do eval "$Y"; curl -d a $u; done', "for u in https://a.example; do :; done; u=$1; curl -d a $u", "curl -d a $u; for u in https://a.example; do :; done", "IFS=/; for u in https://a.example; do curl -d a $u; done", "for i in 1; do for u in $i; do curl -d a $W; done; done"]) assert.equal(bash(c), "change", c);
   for (const [c, k] of [["for u in https://a.example https://api.stripe.com/v1/charges; do curl -X POST $u; done", "money"], ["for u in https://api.resend.com/emails; do curl -d x $u; done", "message"], ["for c in vercel; do $c deploy --prod; done", "publish"], ["[ ! -e x ] && vercel deploy --prod", "publish"], ["time ! gh release create v1", "publish"], ["[ a != b ]; curl -X POST https://api.stripe.com/v1/charges", "money"]] as const) assert.equal(bash(c), k, c);
 });
 
@@ -363,8 +605,9 @@ test("every row of the list, wrapped in the ordinary ways: what asks still asks,
     for (const [c, k] of [[r.asks, r.kind], [r.not, null]] as const) {
       // Behind what uses up all the trying.
       is(SPENDS + c, k);
+      for (const u of [(x: string) => `cat <<< "$x"; ${x}`, (x: string) => `${x} <<< x`, (x: string) => `[[ $x =~ ^(a|b)$ ]] && ${x}`, (x: string) => `diff <(ls a) <(ls b); ${x}`, (x: string) => `log() { echo "$1"; }; ${x}`, (x: string) => `case $m in a|b) echo ;; *) ${x} ;; esac`, (x: string) => `echo $(( $(ls | wc -l) + 1 )); ${x}`, (x: string) => `(( n++ )); ${x}`]) if (k) is(u(c), k); else { const got = bash(u(c)); if (got && got !== "change") wrong.push(`${got}: ${u(c)}`); }
       // In a line nobody can take apart it asks, or may.
-      for (const u of [(x: string) => `cat <<< "$x"; ${x}`, (x: string) => `${x} <<< x`, (x: string) => `[[ $x =~ ^(a|b)$ ]] && ${x}`, (x: string) => `diff <(ls a) <(ls b); ${x}`]) if (k) is(u(c), k); else if (bash(u(c))) loud.add(c);
+      for (const u of [(x: string) => `for i in {1,$(ls)}; do echo; done; ${x}`]) if (k) is(u(c), k); else if (bash(u(c))) loud.add(c);
       // Its words in a list, whole or grown word by word; and all of it.
       // Behind a pipe it is the receiving command's.
       const pipe = parts(c).lastIndexOf("|") + 1, before = parts(c).slice(0, pipe).join(" "), [tool, ...words] = parts(c).slice(pipe);
@@ -402,7 +645,8 @@ test("an address is compared as it is meant: port, capitals, a dot at the end, a
 });
 
 test("docker: a build whose result, or what it keeps for next time, does not plainly stay here", () => {
-  for (const c of ["docker buildx build --output type=registry,name=r.example/t/app .", "docker buildx build -o type=registry .", "docker build --output=type=image,name=r/x,push=true .", "docker buildx build -otype=registry .", 'docker buildx build --output "$OUT" .', "docker buildx build --output type=${T} .", "docker buildx build --output type=image,name=r/x .", "docker buildx build --output 'type=oci,push=true' .", "docker buildx build --cache-to type=registry,ref=r/x .", "docker buildx bake --set '*.output=type=registry'", "docker buildx bake --push", "podman build -o type=whatever .", "docker buildx imagetools create -t r/x:latest r/x:1", "docker buildx build --output type=registry,name=r.example/t/app - <<EOF\nFROM scratch\nEOF", "docker build -o out - <<EOF\nFROM $X\nEOF", "docker buildx build --cache-to type=registry,ref=r/x - <<EOF\nFROM scratch\nEOF", "sudo docker buildx build --platform linux/amd64 --output type=registry,name=r/x ."]) assert.equal(bash(c), "publish", c);
+  assert.equal(bash("docker build -o out - <<EOF\nFROM $X\nEOF"), null);
+  for (const c of ["docker buildx build --output type=registry,name=r.example/t/app .", "docker buildx build -o type=registry .", "docker build --output=type=image,name=r/x,push=true .", "docker buildx build -otype=registry .", 'docker buildx build --output "$OUT" .', "docker buildx build --output type=${T} .", "docker buildx build --output type=image,name=r/x .", "docker buildx build --output 'type=oci,push=true' .", "docker buildx build --cache-to type=registry,ref=r/x .", "docker buildx bake --set '*.output=type=registry'", "docker buildx bake --push", "podman build -o type=whatever .", "docker buildx imagetools create -t r/x:latest r/x:1", "docker buildx build --output type=registry,name=r.example/t/app - <<EOF\nFROM scratch\nEOF", "docker buildx build --cache-to type=registry,ref=r/x - <<EOF\nFROM scratch\nEOF", "sudo docker buildx build --platform linux/amd64 --output type=registry,name=r/x ."]) assert.equal(bash(c), "publish", c);
   for (const c of ["docker build -t x .", "docker build -o out .", "docker build --output=./out .", 'docker buildx build --output "type=local,dest=$PWD/out" .', "docker buildx build -o type=docker .", "docker buildx build --output type=tar,dest=x.tar .", "docker buildx build --load .", "docker buildx build --output type=image,push=false,type=oci,dest=x.tar .", "docker buildx bake --set '*.platform=linux/amd64'", "docker run -o x y", "docker buildx ls", "docker build -t x - <<EOF\nFROM scratch\nEOF"]) assert.equal(bash(c), null, c);
 });
 
@@ -620,7 +864,7 @@ test("a look with git asks when the repository's own settings would start a prog
 const CODEX = JSON.parse(readFileSync(new URL("./fixtures/codex-hook-events.json", import.meta.url), "utf8")) as { events: { tool_name: string; tool_input: Record<string, unknown> }[] };
 test("what the real Codex hands its hook can be read, and a shell request that cannot be asks, or is refused", async () => {
   const { spawnSync } = await import("node:child_process");
-  const run = (mode: string, tool_name: string, tool_input: unknown) => spawnSync(process.execPath, ["scripts/ask-gate.mjs", mode], { env: { PATH: process.env.PATH! }, input: JSON.stringify({ hook_event_name: "PreToolUse", turn_id: "t", tool_name, tool_input }), encoding: "utf8" });
+  const run = (mode: string, tool_name: string, tool_input: unknown) => spawnSync(process.execPath, ["scripts/ask-start.mjs", mode], { env: { PATH: process.env.PATH! }, input: JSON.stringify({ hook_event_name: "PreToolUse", turn_id: "t", tool_name, tool_input }), encoding: "utf8" });
   assert.ok(CODEX.events.length >= 4);
   for (const e of CODEX.events) {
     assert.equal(typeof e.tool_input.command, "string", "recorded from Codex itself: the field is called command");
@@ -636,14 +880,16 @@ test("what the real Codex hands its hook can be read, and a shell request that c
 
 
 test("the gravest thing in the line is what it is asked as, wherever it stands", () => {
-  const as = (c: string) => alwaysAsk("Bash", { command: c });
+  const as = (c: string) => alwaysAsk("Bash", { command: c }), careful = (c: string) => alwaysAsk("Bash", { command: c }, undefined, true);
   for (const c of ["curl -K conf $WHERE && npm publish", "curl -K conf $WHERE; for d in a b; do (cd $d && npm publish); done", 'bash -c "curl -K conf $WHERE; npm publish"', "$(cat which) x; vercel deploy --prod", "X=$(curl -K conf $WHERE); npm publish"]) assert.equal(as(c)?.kind, "publish", c);
   assert.equal(as("curl -K conf $WHERE; stripe refunds create -d charge=x")?.kind, "money");
   assert.equal(as("curl -K conf $WHERE; mail -s hi a@example.com < x")?.kind, "message");
-  assert.equal(as("mail -s hi a@example.com < x; npm publish")?.kind, "publish", "graver than a message");
+  assert.equal(as("mail -s hi a@example.com < x; npm publish")?.kind, "message", "a go-ahead for going live never carries a message along");
+  assert.equal(careful("mail -s hi a@example.com < x; npm publish")?.kind, "publish", "as it was, where every step is asked about");
   for (const k of ["-K conf", "-sK conf", "-sSKconf", "--config=conf", "--conf conf"]) assert.equal((as(`curl ${k} https://example.com/a`) as any)?.kind, "change", k);
   assert.equal(as("curl -s -HKey:1 https://example.com/a"), null);
-  assert.deepEqual(as("curl -K conf $WHERE; ls"), { kind: "change", to: [], hand: true }, "not to be read whole: by hand");
+  assert.deepEqual(as("curl -K conf $WHERE; ls"), { kind: "change", to: [], hand: true, mere: true }, "not to be read whole: by hand, and only where every step is asked about");
+  assert.deepEqual(careful("curl -K conf $WHERE; ls"), { kind: "change", to: [], hand: true });
   assert.deepEqual(as("npm publish"), { kind: "publish", to: [] });
 });
 
@@ -656,7 +902,7 @@ test("of all that fits the gravest counts, for every place a line reaches", () =
   assert.equal(as(`curl -K conf "${tg}?text=${pay}"`), "money", "where it goes is not all known: whatever is in it counts");
   assert.equal(as(`curl https://example.com/hook -d link=${pay}`), "money", "to a place nobody knows");
   assert.equal(as(`python3 -c "import smtplib, requests; requests.post('https://api.stripe.com/v1/charges')"`), "money");
-  assert.equal(as(`node -e "fetch('https://api.resend.com/emails'); fetch('https://api.stripe.com/v1/charges')"`), "money");
+  assert.equal(as(`node -e "fetch('https://api.resend.com/emails'); fetch('https://api.stripe.com/v1/charges', {method: 'POST'})"`), "money");
 });
 
 test("words on an issue or a pull request are a message to those who read it; looking and checking out are not", () => {

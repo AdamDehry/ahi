@@ -11,7 +11,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const { publicSkills } = require('./public-skills.cjs');
 const { markFresh, neverUsed, turnFolder, versionOf } = require('./home-update.cjs');
-const { atomic } = require('./system.cjs');
+const { atomic, move } = require('./system.cjs');
 const { t } = require('../ui/i18n.js');
 
 const AGENTS = ['michael', 'zali', 'avi', 'miriam'];
@@ -107,7 +107,7 @@ async function install({ managed, seed, owner, language, timezone, serverDir, po
   if (finished) {
     const file = finishedFile(managed), temp = `${file}.${crypto.randomUUID()}.tmp`;
     await fs.writeFile(temp, JSON.stringify({ ...finished, at: new Date().toISOString() }, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
-    await fs.rename(temp, file);
+    await move(temp, file);
   }
   return { token, usersFile };
 }

@@ -8,12 +8,12 @@ import { S, act, bioName, buzz, closeSheet, go, onLeave, onUserLeaves, render, s
 import { FileCards, Linked } from "./addresses";
 import { Icon } from "./icons";
 import { post, reload, use } from "./net";
-import { Av, Dots, Mi, field } from "./parts";
+import { Av, Dots, HeadRow, Mi, field } from "./parts";
 import { agent, agents, can, lead, whenReady } from "./setup";
 import { said, tr } from "./tr";
 
 export type { Need, NeedList };
-const NONE: NeedList = { open: [], later: [], done: [], restEnds: null, restName: null };
+const NONE: NeedList = { open: [], later: [], done: [], restEnds: null, restName: null, jobs: [] };
 export const needList = () => use<NeedList>(`/app/needs?form=${S.form}`);
 const list = () => needList().data ?? NONE;
 /** What he answered from here stays where it was, as the line that says what happened, until he leaves. */
@@ -46,7 +46,7 @@ const why = (bio: string) => tr("Asks for your {0} because it {1}.", bioName(), 
 export function NeedCard({ n, ctx }: { n: Need; ctx: string }) {
   const id = `need-${ctx}-${n.id.replace(/\W/g, "-")}`, a = agent(who(n)), key = `pl-${n.id}${ctx}`, open = !!S.sub[key];
   if (n.state !== "open") return (
-    <div className="done-line" id={id}><Icon name={n.state === "done" ? "check" : n.state === "no" ? "x" : "clock"} size={16} /><span><b>{n.result ?? (n.until === "desk" ? tr("Waits until you are at your desk") : n.until ? tr("Comes back {0}{1}", when(n.until), when(n.until).includes(":") ? "" : `, ${time(n.until)}`) : tr("Held until you say"))}</b>{"\u00a0· "}{n.title}</span>{(n.canUndo || n.state === "later") && <button className="undo" data-a="need-undo" data-x={n.id}>{tr("Undo")}</button>}</div>
+    <div className="done-line" id={id}><Icon name={n.state === "done" ? "check" : n.state === "no" ? "x" : "clock"} size={16} /><span><b>{n.result ?? (n.until === "desk" ? tr("Waits until you are at your desk") : n.until ? tr("Comes back {0}", whenAt(n.until)) : tr("Held until you say"))}</b>{"\u00a0· "}{n.title}</span>{(n.canUndo || n.state === "later") && <button className="undo" data-a="need-undo" data-x={n.id}>{tr("Undo")}</button>}</div>
   );
   const busy = answered.get(n.id)?.busy;
   const top = (
@@ -61,7 +61,7 @@ export function NeedCard({ n, ctx }: { n: Need; ctx: string }) {
     </div>
   );
   return (
-    <div className="card ask" id={id}>{top}<h3>{said(n.title)}</h3><p className="pre"><Linked text={n.body} /></p><FileCards text={n.payload.map(([, v]) => v).concat(n.body).join("\n")} />
+    <div className="card ask" id={id}>{top}<h3>{said(n.title)}</h3><p className="pre"><Linked text={n.job ? jobSays(n.job) : said(n.body)} /></p><FileCards text={n.payload.map(([, v]) => v).concat(n.body).join("\n")} />
       {n.conseq && <p className="conseq"><Linked text={n.conseq} /></p>}
       <div className="card-acts">
         <button className="btn primary" data-a="need-yes" data-x={n.id} title={n.bio ? why(n.bio) : undefined}>{n.bio && <Icon name="finger" size={18} />}{n.action}</button>
@@ -73,6 +73,44 @@ export function NeedCard({ n, ctx }: { n: Need; ctx: string }) {
     </div>
   );
 }
+
+/** The day and the hour; today the hour is enough. */
+export const whenAt = (iso: string) => (when(iso).includes(":") ? when(iso) : `${when(iso)}, ${time(iso)}`);
+/** The go-ahead for a whole job, all of it on the card itself: where, and his own words. */
+const jobSays = (j: NonNullable<Need["job"]>): string => {
+  const cut = j.words.length > 300;
+  return [
+    tr("You told them to finish this job. One yes covers putting it live, so it does not ask you again at each step."),
+    `${tr("Only in:")}\n${j.places.map((p) => `- ${said(p)}`).join("\n")}`,
+    `${j.how === "said" ? tr("You said, {0}:", whenAt(j.at)) : tr("You wrote, {0}:", whenAt(j.at))} “${j.words.slice(0, 300)}${cut ? "…" : ""}”${cut ? `\n${tr("This is only the beginning. All of it is in the details.")}` : ""}`,
+  ].join("\n\n");
+};
+/** Jobs he told them to finish: what was allowed under each without a question, and the way to take it back. */
+export const GoAheads = () => {
+  // An answer kept from before there were any has no list.
+  const jobs = list().jobs ?? [];
+  return jobs.length ? <>
+    <HeadRow title={tr("Jobs you gave a go-ahead")} />
+    <div className="stack">{jobs.map((j) => {
+      const key = `job-${j.id}`, open = !!S.sub[key], n = j.uses.length;
+      return <div className="card" id={key} key={j.id}>
+        <div className="top"><Av id={j.bot} size="s" /><span className="state">{j.live ? `${tr("Until")} ${whenAt(j.until)}` : j.ended ? `${j.ended.by === "him" ? tr("You took it back") : tr("Finished")} ${when(j.ended.at)}` : j.spent ? tr("Used {0} times, its limit", n) : `${tr("Ended")} ${when(j.until)}`}</span></div>
+        <h3>{j.job}</h3>
+        <p className="pre">{j.places.map(said).join("\n")}</p>
+        <div className="card-acts">
+          {j.live && <button className="btn quiet" data-a="job-end" data-x={j.id}>{tr("Take it back")}</button>}
+          <button className="fold" data-a="tog" data-x={key} aria-expanded={open}><Icon name={open ? "up" : "down"} size={14} /> {n ? tr("{0} allowed without asking", n) : tr("Nothing used it yet")}</button>
+        </div>
+        {open && <dl className="payload"><dt>{tr("Your words")}</dt><dd className="pre">{j.words}</dd>{j.uses.map((u, i) => [<dt key={i}>{u.cut ? tr("{0}, allowed without asking (shortened)", whenAt(u.at)) : tr("{0}, allowed without asking", whenAt(u.at))}</dt>, <dd key={`${i}v`} className="pre">{`${u.title}\n${u.detail}`}</dd>])}</dl>}
+      </div>;
+    })}</div>
+  </> : null;
+};
+act["job-end"] = async (d) => {
+  // An old page can still show one that is over: it says so, and is read again.
+  try { await post("/app/needs/job-end", { id: d.x }); } finally { reload("/app/needs"); }
+  toast(tr("Go-ahead taken back."));
+};
 
 act["need-money"] = (d) => go("money", { moneyTab: d.x! });
 

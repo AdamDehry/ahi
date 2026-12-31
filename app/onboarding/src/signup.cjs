@@ -47,7 +47,8 @@ class SignUp{
     this.follow(); // a server was asked for: go on watching it, with or without the token
     return this.view();
   }
-  async save(){await atomic(this.file,this.state);}
+  /** One after the other, each as things were when it was asked for: what is watching the server saves too. */
+  async save(){const record=structuredClone(this.state);this.saveChain=(this.saveChain||Promise.resolve()).catch(()=>{}).then(()=>atomic(this.file,record));await this.saveChain;}
   get language(){return this.s.language;}
   get onServer(){return this.state.where==='server';}
   /** Is a server on offer here at all? Without it nothing is asked of one, not even of one begun earlier: it waits. */

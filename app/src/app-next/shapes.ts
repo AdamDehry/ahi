@@ -14,6 +14,8 @@ export interface Need {
   /** The yes button. */
   action: string;
   payload: Array<[string, string]>;
+  /** It asks for the go-ahead of a whole job: what `body` says, for the page to say in his language. */
+  job?: { places: string[]; words: string; how: "wrote" | "said"; at: string };
   /** Why it takes a fingerprint, or null. */
   bio: string | null;
   /** Finished work to look at: Review shows it. */
@@ -39,6 +41,24 @@ export interface NeedList {
   /** The end of the Shabbat or Yom Tov that is on or near, and its name. */
   restEnds: string | null;
   restName: string | null;
+  /** Jobs he gave the go-ahead (go-ahead.ts): the ones that run, and those that ended this week. */
+  jobs: GoAhead[];
+}
+export interface GoAhead {
+  id: string;
+  bot: string;
+  job: string;
+  /** In words. */
+  places: string[];
+  words: string;
+  saidAt: string;
+  until: string;
+  live: boolean;
+  /** It was used as often as one go-ahead can be. */
+  spent?: boolean;
+  ended?: { at: string; by: "him" | "agent" };
+  /** What was allowed under it without asking, newest first; how it went is not known here. `cut`: only the beginning is shown. */
+  uses: Array<{ at: string; title: string; detail: string; cut?: boolean }>;
 }
 
 export type Speed = "standard" | "fast";
