@@ -55,11 +55,9 @@ The `.blockmap` files and `ahi-skills.json` on the release page are for automati
 Open AHI Setup and answer four screens. No terminal, no code. On your computer it takes about ten minutes, on a server of your own about half an hour, most of it waiting.
 
 <p align="center">
-  <a href="docs/videos/set-up-ahi.mp4">
-    <img src="docs/images/setup-video-cover.png" alt="Set up AHI: a one-minute video, from the first click to hello" width="240">
-  </a>
+  <img src="docs/images/setup-video.webp" alt="Set up AHI, from the first click to hello: a one-minute video with captions" width="300">
   <br>
-  <a href="docs/videos/set-up-ahi.mp4"><b>▶ Watch the setup in one minute</b></a>
+  <sub>Plays here without sound. <a href="docs/videos/set-up-ahi.mp4?raw=true">Get it with the voice</a>.</sub>
 </p>
 
 Or follow the four screens here:
